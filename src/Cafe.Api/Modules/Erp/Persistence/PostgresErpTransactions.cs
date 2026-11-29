@@ -39,6 +39,8 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
     {
         public Guid Branch { get; } = Required(work.Scope.BranchId);
         public Guid Actor { get; } = Required(work.Scope.ActorId);
+        public IBranchAccess Access { get; } = new BranchAccess(work.Db);
+        public CancellationToken Token => ct;
         private DbCommand Command(string statement, (string Name, object? Value)[] args)
         {
             var transaction = work.Db.Database.CurrentTransaction ?? throw new InvalidOperationException("ERP requires caller transaction");
@@ -138,12 +140,38 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
 
     // The calling Sales/ERP approval workflow still binds the durable approval to the exact
     // operation, actor, expiry and payload. This check independently denies unqualified managers.
-    private static async Task RequireApprover(Sql s, Guid approver, Guid approval, string feature)
+    private static async Task RequireUnusedApproval(Sql s,Guid approval)
     {
-        var allowed=await s.One("SELECT EXISTS (SELECT 1 FROM branch_members m JOIN branch_grants g ON g.\"BranchId\"=m.\"BranchId\" AND g.\"ActorId\"=m.\"ActorId\" WHERE m.\"BranchId\"=@branch AND m.\"ActorId\"=@actor AND m.\"Enabled\" AND g.\"Feature\"=@feature AND ((@feature='erp' AND g.\"Action\"='approve_return') OR (@feature='sales' AND g.\"Action\" IN ('approve_void','approve_refund'))))",r=>r.GetBoolean(0),("actor",approver),("feature",feature));
-        if(!allowed) throw new UnauthorizedAccessException("Current scoped manager grant required");
         var used=await s.One("SELECT EXISTS (SELECT 1 FROM erp_journal WHERE branch_id=@branch AND approval_id=@approval UNION ALL SELECT 1 FROM erp_stock_movement WHERE branch_id=@branch AND approval_id=@approval)",r=>r.GetBoolean(0),("approval",approval));
         if(used) throw new InvalidOperationException("Approval effect already consumed");
+    }
+
+    private static async Task RequireReturnApprover(Sql s,Guid approver,Guid approval)
+    {
+        // ERP return issuance remains gated pending W04's dedicated persisted approval registry.
+        // Internal diagnostic work still requires a live manager session and effective grant.
+        var sessions=await s.Read("SELECT \"Id\" FROM sessions WHERE \"ActorId\"=@actor AND NOT \"Revoked\" AND \"ExpiresAt\">now()",r=>r.GetGuid(0),("actor",approver));
+        bool allowed=false;
+        foreach(var session in sessions)
+        {
+            var scope=await s.Access.RequireAsync(session,s.Branch,"erp","approve_return",s.Token);
+            if(scope?.ActorId==approver){allowed=true;break;}
+        }
+        if(!allowed) throw new UnauthorizedAccessException("Current scoped manager session and grant required");
+        await RequireUnusedApproval(s,approval);
+    }
+
+    private static async Task RequireCashApproval(Sql s,ReverseTender command)
+    {
+        // W01 validates the complete request digest, custody and amount and consumes approval
+        // immediately before calling ERP in this SAME transaction. Reject invented approval IDs,
+        // stale prior-transaction consumption, wrong sale/requester/manager or revoked session.
+        var rows=await s.Read("SELECT approved_session_id FROM sales_approval WHERE branch_id=@branch AND approval_id=@approval AND sale_id=@sale AND action='void' AND requested_by=@actor AND approved_by=@manager AND consumed_at=transaction_timestamp() AND expires_at>transaction_timestamp() FOR UPDATE",
+            r=>r.GetGuid(0),("approval",command.ApprovalId),("sale",command.SaleId),("actor",s.Actor),("manager",command.ApproverId));
+        if(rows.Count!=1) throw new UnauthorizedAccessException("Same-transaction scoped cash approval required");
+        var scope=await s.Access.RequireAsync(rows[0],s.Branch,"sales","approve_void",s.Token);
+        if(scope?.ActorId!=command.ApproverId) throw new UnauthorizedAccessException("Manager session or effective grant revoked");
+        await RequireUnusedApproval(s,command.ApprovalId);
     }
 
     private static Task<Mapping> Mapped(Sql s,string kind) => s.One(
@@ -278,7 +306,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent return approval required");
         c=c with {ApprovedQuantity=Quantity(c.ApprovedQuantity),Reason=c.Reason.Trim()};
         return Execute(w,"return",c.SourceId,c,async s=>{
-            await RequireApprover(s,c.ApproverId,c.ApprovalId,"erp");
+            await RequireReturnApprover(s,c.ApproverId,c.ApprovalId);
             var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
                 r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4),r.GetGuid(5),r.GetGuid(6)),("id",c.OriginalMovementId));
             if(c.ApprovedQuantity!=original.Quantity) throw new InvalidOperationException("Only full original movement return enabled");
@@ -323,7 +351,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent approval required");
         c=c with {Reason=c.Reason.Trim()};
         return Execute(w,"reverse_tender",c.SourceId,c,async s=>{
-            await RequireApprover(s,c.ApproverId,c.ApprovalId,"sales");
+            await RequireCashApproval(s,c);
             var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",
                 r=>new Header(r.GetString(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetGuid(2)),("id",c.OriginalJournalId));
             if(h.Kind!="tender_cash" || h.Reversal is not null || h.Subject!=c.SaleId) throw new InvalidOperationException("Only original cash tender full reversal enabled");
