@@ -85,7 +85,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         Func<Sql,Task<ErpResult>> action, CancellationToken ct)
     {
         Required(source); Required(work.Scope.SessionId);
-        if (work.Scope.Feature is not ("sales" or "erp")) throw new UnauthorizedAccessException();
+        if (work.Scope.Feature != (operation is "receive" or "return" ? "erp" : "sales")) throw new UnauthorizedAccessException();
         var sql = new Sql(work,ct);
         // Conservative first slice: serialize ERP changes per branch. All caller operations must
         // acquire ERP before branch outbox sequencing. Serializable conflicts require full outer retry.
@@ -117,7 +117,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         if (b.Version != expected) throw new InvalidOperationException("Stock version conflict");
     }
     private static async Task<StockEffect> Move(Sql s, StockKey key, Balance old, StockBalance next, Guid source,
-        string kind, Guid? original, Guid? journal)
+        string kind, Guid subject, Guid? original, Guid? journal, Guid? approval=null, Guid? approver=null, string reason="")
     {
         if (next.OnHand < old.Allocated + next.Reserved || next.OnHand >= 1_000_000_000_000_000_000m)
             throw new InvalidOperationException("Allocated stock or quantity bound violated");
@@ -126,9 +126,9 @@ public sealed class PostgresErpTransactions : IErpTransactions
             checked(next.ValueCentavos-old.Stock.ValueCentavos),version);
         await s.Changed("UPDATE erp_stock_balance SET quantity=@q,reserved=@r,value_centavos=@v,version=@next WHERE branch_id=@branch AND location_id=@location AND item_id=@item AND version=@old",
             ("q",next.OnHand),("r",next.Reserved),("v",next.ValueCentavos),("next",version),("old",old.Version),("location",key.LocationId),("item",key.ItemId));
-        await s.Changed("INSERT INTO erp_stock_movement(branch_id,movement_id,location_id,item_id,event_source,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,original_movement_id,journal_id,actor,occurred_at) VALUES(@branch,@id,@location,@item,@source,@kind,@q,@r,@v,@version,@original,@journal,@actor,now())",
-            ("id",effect.MovementId),("location",key.LocationId),("item",key.ItemId),("source",source),("kind",kind),
-            ("q",effect.QuantityDelta),("r",effect.ReservedDelta),("v",effect.ValueDeltaCentavos),("version",version),("original",original),("journal",journal),("actor",s.Actor));
+        await s.Changed("INSERT INTO erp_stock_movement(branch_id,movement_id,location_id,item_id,event_source,subject_id,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,original_movement_id,journal_id,approval_id,approved_by,reason,actor,occurred_at) VALUES(@branch,@id,@location,@item,@source,@subject,@kind,@q,@r,@v,@version,@original,@journal,@approval,@approver,@reason,@actor,now())",
+            ("id",effect.MovementId),("location",key.LocationId),("item",key.ItemId),("source",source),("subject",subject),("kind",kind),
+            ("q",effect.QuantityDelta),("r",effect.ReservedDelta),("v",effect.ValueDeltaCentavos),("version",version),("original",original),("journal",journal),("approval",approval),("approver",approver),("reason",reason),("actor",s.Actor));
         return effect;
     }
 
@@ -174,7 +174,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
             var b=await Load(s,c.Key); Expect(b,c.ExpectedVersion);
             var next=StockRules.Receive(b.Stock,c.Quantity,c.CostCentavos);
             var j=await Automatic(s,c.SourceId,c.SourceId,"inventory_receipt",c.BusinessDate,c.CostCentavos);
-            return new(new[]{await Move(s,c.Key,b,next,c.SourceId,"receive",null,j)},j,c.CostCentavos);
+            return new(new[]{await Move(s,c.Key,b,next,c.SourceId,"receive",c.SourceId,null,j)},j,c.CostCentavos);
         },ct);
     }
 
@@ -201,7 +201,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
             {
                 await s.Changed("INSERT INTO erp_stock_reservation(branch_id,order_id,location_id,item_id,quantity,consumed,released) VALUES(@branch,@order,@location,@item,@q,0,0)",
                     ("order",c.OrderId),("location",d.Key.LocationId),("item",d.Key.ItemId),("q",d.Quantity));
-                effects.Add(await Move(s,d.Key,b,next,c.SourceId,"reserve",null,null));
+                effects.Add(await Move(s,d.Key,b,next,c.SourceId,"reserve",c.OrderId,null,null));
             }
             return new(effects,null,0);
         },ct);
@@ -233,7 +233,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
             {
                 await s.Changed("UPDATE erp_stock_reservation SET consumed=@consumed,released=@released WHERE branch_id=@branch AND order_id=@order AND location_id=@location AND item_id=@item AND consumed=0 AND released=0",
                     ("consumed",consume?row.Quantity:0m),("released",consume?0m:row.Quantity),("order",c.OrderId),("location",row.Key.LocationId),("item",row.Key.ItemId));
-                effects.Add(await Move(s,row.Key,b,next,c.SourceId,kind,null,j));
+                effects.Add(await Move(s,row.Key,b,next,c.SourceId,kind,c.OrderId,null,j));
             }
             await s.Changed("UPDATE erp_reservation_order SET state=@state WHERE branch_id=@branch AND order_id=@order AND state='reserved'",("state",consume?"consumed":"released"),("order",c.OrderId));
             return new(effects,j,cost);
@@ -242,11 +242,14 @@ public sealed class PostgresErpTransactions : IErpTransactions
 
     public Task<ErpResult> ReturnAsync(PlatformWork w,ReturnStock c,CancellationToken ct)
     {
-        Required(c.OriginalMovementId);Version(c.ExpectedVersion);
+        Required(c.OriginalMovementId);Version(c.ExpectedVersion);Required(c.ApprovalId);Required(c.ApproverId);
+        if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent return approval required");
+        c=c with {ApprovedQuantity=Quantity(c.ApprovedQuantity),Reason=c.Reason.Trim()};
         return Execute(w,"return",c.SourceId,c,async s=>{
             var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
                 r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4)),("id",c.OriginalMovementId));
-            if((await s.Read("SELECT movement_id FROM erp_stock_movement WHERE branch_id=@branch AND original_movement_id=@id AND effect_kind='return'",r=>r.GetGuid(0),("id",c.OriginalMovementId))).Count!=0)
+            if(c.ApprovedQuantity!=original.Quantity) throw new InvalidOperationException("Only full original movement return enabled");
+            if((await s.Read("SELECT movement_id FROM erp_stock_movement WHERE branch_id=@branch AND (original_movement_id=@id OR approval_id=@approval) AND effect_kind='return'",r=>r.GetGuid(0),("id",c.OriginalMovementId),("approval",c.ApprovalId))).Count!=0)
                 throw new InvalidOperationException("Original movement already returned");
             var b=await Load(s,original.Key);Expect(b,c.ExpectedVersion);
             var next=StockRules.ReturnConsumed(b.Stock,original.Quantity,original.Cost);
@@ -261,7 +264,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
                 var credit=lines.Single(x=>x.DebitCentavos>0).AccountId;
                 journal=await Journal(s,c.SourceId,c.OriginalMovementId,"stock_return",c.BusinessDate,Pair(new(debit,credit),original.Cost));
             }
-            return new(new[]{await Move(s,original.Key,b,next,c.SourceId,"return",c.OriginalMovementId,journal)},journal,original.Cost);
+            return new(new[]{await Move(s,original.Key,b,next,c.SourceId,"return",c.OriginalMovementId,c.OriginalMovementId,journal,c.ApprovalId,c.ApproverId,c.Reason)},journal,original.Cost);
         },ct);
     }
 
