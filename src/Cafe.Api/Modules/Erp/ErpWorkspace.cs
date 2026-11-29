@@ -18,9 +18,9 @@ public static class ErpWorkspace
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     public sealed record Envelope<T>(string Key,T Command);
-    private static Task<BranchScope?> Access(HttpContext http,IBranchAccess access,Guid branch,string action,CancellationToken ct)=>
+    private static Task<BranchScope?> Access(HttpContext http,IBranchAccess access,Guid branch,string action,CancellationToken ct,string feature="erp")=>
         Guid.TryParse(http.User.FindFirst("session_id")?.Value,out var session)
-            ?access.RequireAsync(session,branch,"erp",action,ct):Task.FromResult<BranchScope?>(null);
+            ?access.RequireAsync(session,branch,feature,action,ct):Task.FromResult<BranchScope?>(null);
     private static async Task<IResult> Safe(Func<Task<IResult>> action)
     {
         try{return await action();}
@@ -33,6 +33,10 @@ public static class ErpWorkspace
     public static void MapQualification(RouteGroupBuilder e)
     {
         e.RequireAuthorization();
+        Read<LocationRow>(e,"locations","stock_read",(s,w,n,o,t)=>s.LocationsAsync(w,n,o,t));
+        Read<ItemRow>(e,"items","stock_read",(s,w,n,o,t)=>s.ItemsAsync(w,n,o,t));
+        Read<RecipeRow>(e,"recipes","catalog_read",(s,w,n,o,t)=>s.RecipesAsync(w,n,o,t));
+        Read<MenuRow>(e,"menu","menu_read",(s,w,n,o,t)=>s.MenuAsync(w,n,o,t),"sales");
         Read<StockRow>(e,"stock","stock_read",(s,w,n,o,t)=>s.StockAsync(w,n,o,t));
         Read<CatalogRow>(e,"catalog","catalog_read",(s,w,n,o,t)=>s.CatalogAsync(w,n,o,t));
         Read<PartyRow>(e,"parties","party_read",(s,w,n,o,t)=>s.PartiesAsync(w,n,o,t));
@@ -47,14 +51,17 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.JournalDetailAsync(w,journalId,t),ct));
         }));
+        Write<SaveLocation>(e,"location","stock_setup",c=>c.SourceId,c=>c.LocationId,(s,w,c,t)=>s.SaveLocationAsync(w,c,t));
+        Write<SaveItem>(e,"item","stock_setup",c=>c.SourceId,c=>c.ItemId,(s,w,c,t)=>s.SaveItemAsync(w,c,t));
+        Write<PublishRecipe>(e,"recipe-version","catalog_write",c=>c.SourceId,c=>c.RecipeId,(s,w,c,t)=>s.PublishRecipeAsync(w,c,t));
         Write<CreateStockKey>(e,"stock-key","stock_setup",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(s,w,c,t)=>s.CreateStockKeyAsync(w,c,t));
         Write<SaveParty>(e,"party","party_write",c=>c.SourceId,c=>c.PartyId,(s,w,c,t)=>s.SavePartyAsync(w,c,t));
         Write<SaveCatalogVariant>(e,"catalog-variant","catalog_write",c=>c.SourceId,c=>c.VariantId,(s,w,c,t)=>s.SaveCatalogAsync(w,c,t));
     }
-    private static void Read<T>(RouteGroupBuilder group,string path,string permission,Func<PostgresErpTransactions,PlatformWork,int,int,CancellationToken,Task<List<T>>> read)
+    private static void Read<T>(RouteGroupBuilder group,string path,string permission,Func<PostgresErpTransactions,PlatformWork,int,int,CancellationToken,Task<List<T>>> read,string feature="erp")
     {
         group.MapGet("/"+path,(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,permission,ct);
+            var scope=await Access(http,access,branchId,permission,ct,feature);
             if(scope is null)return Results.Forbid();
             return Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>read(service,w,limit??50,offset??0,t),ct));
         }));
