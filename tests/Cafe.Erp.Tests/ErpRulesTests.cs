@@ -36,6 +36,17 @@ public class ErpRulesTests
     }
 
     [Fact]
+    public void ExactHalfEvenAtNonterminatingQuantityRatios()
+    {
+        var low = StockRules.ConsumeReserved(StockRules.Reserve(new(6, 0, 3), 1), 1);
+        var high = StockRules.ConsumeReserved(StockRules.Reserve(new(6, 0, 9), 1), 1);
+        Assert.Equal(0L, low.CostCentavos);
+        Assert.Equal(2L, high.CostCentavos);
+        Assert.Equal(3L, low.Balance.ValueCentavos);
+        Assert.Equal(7L, high.Balance.ValueCentavos);
+    }
+
+    [Fact]
     public void ShortageAndUnreservedConsumptionRefused()
     {
         var s = StockRules.Reserve(new(4, 0, 400), 3);
