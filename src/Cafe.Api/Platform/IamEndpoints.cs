@@ -129,7 +129,7 @@ public static class IamEndpoints
    db.Entry(a).CurrentValues.SetValues(a with{RoleId=req.RoleId});return null;
   },ct));
   admin.MapPut("/features/{feature}",(Guid branchId,string feature,FeatureRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,"feature.change",feature,async()=>{
-   if(feature!="platform")return Results.Conflict(new{code="feature_unavailable_or_required"});
+   if(feature=="iam"||!IamPolicy.Available(feature))return Results.Conflict(new{code="feature_unavailable_or_required"});
    var row=await db.Features.SingleOrDefaultAsync(f=>f.BranchId==branchId&&f.Feature==feature,ct);
    if(row is null)db.Features.Add(new(branchId,feature,req.Enabled));else db.Entry(row).CurrentValues.SetValues(row with{Enabled=req.Enabled});return null;
   },ct));

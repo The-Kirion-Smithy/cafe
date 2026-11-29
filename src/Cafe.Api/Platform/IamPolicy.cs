@@ -5,9 +5,21 @@ public sealed record PermissionDto(string Feature,string Action);
 public sealed record FeatureDto(string Feature,bool Enabled,bool Available);
 public static class IamPolicy
 {
- public static readonly PermissionDto[] Catalog = [new("platform","outbox.read"),new("iam","admin")];
+ public static readonly PermissionDto[] Catalog = [
+ new("platform","outbox.read"),new("iam","admin"),
+#if CAFE_QUALIFICATION_HOST && CAFE_SALES_MODULE
+ new("sales","open"),new("sales","confirm"),new("sales","cash-intent"),new("sales","cash-complete"),
+ new("sales","kitchen-ack"),new("sales","prepare"),new("sales","ready"),new("sales","fulfill"),
+ new("sales","blind-view"),new("sales","count"),new("sales","close-review"),new("sales","approve-close"),new("sales","close"),
+ new("sales","approve_void"),new("sales","void-intent"),new("sales","void-complete"),new("sales","void-unpaid"),
+ new("sales","approve-exchange-cancel"),new("sales","exchange-cancel"),
+#endif
+#if CAFE_QUALIFICATION_HOST && CAFE_ERP_MODULE
+ new("erp","execute"),new("erp","approve_purchase"),new("erp","approve_return"),
+#endif
+ ];
  public static readonly string[] Features = ["platform","iam","sales","erp","offline","native","fiscal"];
- public static bool Available(string feature)=>feature is "platform" or "iam";
+ public static bool Available(string feature)=>feature is "platform" or "iam" || Catalog.Any(p=>p.Feature==feature);
  public static async Task<bool> HasGrantAsync(CafeDbContext db,Guid actor,Guid branch,string feature,string action,CancellationToken ct)
  {
   // Direct grants exist for synthetic/internal module fixtures. HTTP sessions require a persisted named user.

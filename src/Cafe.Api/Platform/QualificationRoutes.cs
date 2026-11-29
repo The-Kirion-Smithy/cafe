@@ -1,0 +1,117 @@
+#if CAFE_QUALIFICATION_HOST
+using Cafe.Api.Persistence;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Npgsql;
+#if CAFE_SALES_MODULE
+using Cafe.Api.Modules.Sales;
+#endif
+#if CAFE_ERP_MODULE
+using Cafe.Api.Modules.Erp;
+#endif
+namespace Cafe.Api.Platform;
+public static class QualificationRoutes
+{
+ private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
+ private static Task<BranchScope?> Scope(HttpContext c,IBranchAccess access,Guid branch,string feature,string action,CancellationToken ct)
+  =>Guid.TryParse(c.User.FindFirst("session_id")?.Value,out var session)?access.RequireAsync(session,branch,feature,action,ct):Task.FromResult<BranchScope?>(null);
+ private static async Task<IResult> Safe(Func<Task<IResult>> f)
+ {
+  try{return await f();}
+  catch(UnauthorizedAccessException){return Results.Forbid();}
+  catch(ArgumentException){return Results.BadRequest(new{code="invalid_command"});}
+  catch(MutationConflictException){return Results.Conflict(new{code="mutation_conflict"});}
+  catch(InvalidOperationException){return Results.Conflict(new{code="state_conflict"});}
+  catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
+ }
+ private static IResult Outcome(MutationOutcome m)=>Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(m.Json),m.Replayed});
+ public static void Map(RouteGroupBuilder api)
+ {
+  var q=api.MapGroup("/qualification/branches/{branchId:guid}").RequireAuthorization();
+#if CAFE_SALES_MODULE
+  var s=q.MapGroup("/sales");
+  Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
+  Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<KitchenDelivery>(s,"kitchen-ack",(x,a,r,c,t)=>x.AcknowledgeAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"prepare",(x,a,r,c,t)=>x.PrepareAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"ready",(x,a,r,c,t)=>x.ReadyAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"fulfill",(x,a,r,c,t)=>x.FulfillAsync(a,r,c,t));
+  Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<ApproveClose>(s,"approve-close",(x,a,r,c,t)=>x.ApproveCloseAsync(a,r,c,t));
+  Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<ApproveVoid>(s,"approve_void",(x,a,r,c,t)=>x.ApproveVoidAsync(a,r,c,t));
+  Sale<VoidCash>(s,"void-intent",(x,a,r,c,t)=>x.BeginVoidAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<VoidCash>(s,"void-complete",(x,a,r,c,t)=>x.CompleteVoidAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<UnpaidVoid>(s,"void-unpaid",(x,a,r,c,t)=>x.VoidUnpaidAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<ApproveExchangeCancel>(s,"approve-exchange-cancel",(x,a,r,c,t)=>x.ApproveExchangeCancelAsync(a,r,c,t));
+  Sale<CancelExchange>(s,"exchange-cancel",(x,a,r,c,t)=>x.CancelExchangeAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
+   if(scope is null||!await Terminal(db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
+   return Results.Ok(await service.BlindViewAsync(scope,command,ct));
+  }));
+  s.MapGet("/close-review/{shiftId:guid}",(Guid branchId,Guid shiftId,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","close-review",ct);
+   return scope is null?Results.Forbid():Results.Ok(await service.ReviewCountAsync(scope,shiftId,ct));
+  }));
+#endif
+#if CAFE_ERP_MODULE
+  var e=q.MapGroup("/erp");
+  Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key.ItemId,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
+  ErpProc<PurchaseRequest>(e,"purchase-request","execute",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.CreateRequestAsync(w,c,t));
+  ErpProc<ApprovePurchaseRequest>(e,"approve-purchase","approve_purchase",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.ApproveRequestAsync(w,c,t));
+  ErpProc<CreatePurchaseOrder>(e,"purchase-order","execute",c=>c.SourceId,c=>c.OrderId,(x,w,c,t)=>x.CreateOrderAsync(w,c,t));
+  ErpProc<ReceivePurchaseOrder>(e,"receiving-report","execute",c=>c.SourceId,c=>c.ReceiptId,(x,w,c,t)=>x.ReceiveOrderAsync(w,c,t));
+  ErpProc<MatchSupplierInvoice>(e,"match-invoice","execute",c=>c.SourceId,c=>c.InvoiceId,(x,w,c,t)=>x.MatchInvoiceAsync(w,c,t));
+  ErpProc<AllocateSettlement>(e,"allocate","execute",c=>c.SourceId,c=>c.AllocationId,(x,w,c,t)=>x.AllocateAsync(w,c,t));
+#endif
+ }
+#if CAFE_SALES_MODULE
+ public sealed record SaleEnvelope<T>(SalesRequest Request,T Command);
+ private static async Task<bool> Terminal(CafeDbContext db,IConfiguration cfg,BranchScope scope,Guid requested,CancellationToken ct)
+ {
+  // Synthetic test-only terminal binding, not a device enrollment or production custody claim.
+  return Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var bound)&&bound==requested&&
+   await db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.Username=="ci-cashier",ct);
+ }
+ private static void Sale<T>(RouteGroupBuilder group,string action,Func<SalesTransactions,BranchScope,SalesRequest,T,CancellationToken,Task<MutationOutcome>> execute,Func<T,Guid>? terminal=null) where T:class
+ {
+  group.MapPost("/"+action,(Guid branchId,SaleEnvelope<T> body,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales",action,ct);
+   if(scope is null)return Results.Forbid();
+   if(body.Request is null||body.Command is null)return Results.BadRequest();
+   if(terminal is not null&&!await Terminal(db,cfg,scope,terminal(body.Command),ct))return Results.Forbid();
+   return Outcome(await execute(service,scope,body.Request,body.Command,ct));
+  }));
+ }
+#endif
+#if CAFE_ERP_MODULE
+ public sealed record ErpEnvelope<T>(string Key,T Command);
+ private static async Task<IResult> ErpCore<T>(Guid branchId,ErpEnvelope<T> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,string operation,string action,Func<T,Guid> source,Func<T,Guid> resource,Func<PlatformWork,T,CancellationToken,Task<ErpResult>> execute,CancellationToken ct) where T:class
+ {
+  var scope=await Scope(http,access,branchId,"erp",action,ct);
+  if(scope is null)return Results.Forbid();
+  if(body.Command is null||resource(body.Command)==Guid.Empty)return Results.BadRequest();
+  var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(body.Command,Json)));
+  var identity=new MutationIdentity(operation,body.Key,source(body.Command),resource(body.Command).ToString("D"),digest);
+  var result=await tx.ExecuteMutationAsync(scope,identity,async(w,t)=>{
+   var value=await execute(w,body.Command,t);
+   await w.AppendEventAsync("erp."+operation,JsonSerializer.Serialize(new{resourceId=resource(body.Command)},Json),t);
+   return JsonSerializer.Serialize(value,Json);
+  },ct);
+  return Outcome(result);
+ }
+ private static void Erp<T>(RouteGroupBuilder group,string operation,string action,Func<T,Guid> source,Func<T,Guid> resource,Func<IErpTransactions,PlatformWork,T,CancellationToken,Task<ErpResult>> execute) where T:class
+ {
+  group.MapPost("/"+operation,(Guid branchId,ErpEnvelope<T> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,IErpTransactions service,CancellationToken ct)=>Safe(()=>ErpCore(branchId,body,http,access,tx,operation,action,source,resource,(w,c,t)=>execute(service,w,c,t),ct)));
+ }
+ private static void ErpProc<T>(RouteGroupBuilder group,string operation,string action,Func<T,Guid> source,Func<T,Guid> resource,Func<IErpProcurement,PlatformWork,T,CancellationToken,Task<ErpResult>> execute) where T:class
+ {
+  group.MapPost("/"+operation,(Guid branchId,ErpEnvelope<T> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,IErpProcurement service,CancellationToken ct)=>Safe(()=>ErpCore(branchId,body,http,access,tx,operation,action,source,resource,(w,c,t)=>execute(service,w,c,t),ct)));
+ }
+#endif
+}
+#endif
