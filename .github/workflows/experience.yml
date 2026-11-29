@@ -108,17 +108,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ../evidence-operations
-          git rev-parse HEAD > ../evidence-web/sha.txt
+          git rev-parse HEAD > ../evidence-operations/sha.txt
           locked=1
           if test -f package-lock.json; then npm ci --ignore-scripts; else
             locked=0
-            echo 'DIAGNOSTIC ONLY: no committed lockfile' | tee ../evidence-web/lock-status.txt
+            echo 'DIAGNOSTIC ONLY: no committed lockfile' | tee ../evidence-operations/lock-status.txt
             npm install --ignore-scripts
-            cp package-lock.json ../evidence-web/diagnostic-package-lock.json
+            cp package-lock.json ../evidence-operations/diagnostic-package-lock.json
           fi
-          npm audit --json > ../evidence-web/npm-audit.json
+          npm audit --json > ../evidence-operations/npm-audit.json
           VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build
-          npm test | tee ../evidence-web/unit.txt
+          npm test | tee ../evidence-operations/unit.txt
           npx playwright install --with-deps chromium
           test "$locked" = 1
       - name: Real HTTPS operational browser qualification
@@ -134,20 +134,20 @@ jobs:
           python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-operations/fixture.txt
           test -f tests/browser/operations.spec.ts
           cd web
-          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-web/browser.txt
-          python3 -c 'import json; s=json.load(open("../evidence-web/browser.json"))["stats"]; assert s["expected"]>=1 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
+          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=1 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
           test "$(find .. -path '*/test-results/*' -name '*.png' | wc -l)" -ge 3
       - name: Capture synthetic browser host logs
         if: always()
         shell: bash
         run: |
-          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-web/host.log; fi
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-operations/host.log; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: web-operations-${{ github.sha }}
           path: |
-            evidence-web/
+            evidence-operations/
             web/test-results/
             tests/browser/test-results/
           if-no-files-found: error

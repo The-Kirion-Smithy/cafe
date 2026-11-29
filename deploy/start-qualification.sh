@@ -23,5 +23,6 @@ dotnet "$dll" --bootstrap-owner
 dotnet dev-certs https -ep "$ASPNETCORE_Kestrel__Certificates__Default__Path" -p "$ASPNETCORE_Kestrel__Certificates__Default__Password"
 dotnet "$dll" > "$RUNNER_TEMP/cafe-qualification-host.log" 2>&1 &
 export CAFE_QUALIFICATION_PID=$!
-trap 'kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true' EXIT
+if [[ "${CAFE_QUALIFICATION_EXTERNAL_CLEANUP:-0}" != 1 ]]; then trap 'kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true' EXIT; fi
 curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
+kill -0 "$CAFE_QUALIFICATION_PID"
