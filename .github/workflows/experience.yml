@@ -117,7 +117,7 @@ jobs:
             cp package-lock.json ../evidence-web/diagnostic-package-lock.json
           fi
           npm audit --json > ../evidence-web/npm-audit.json
-          npm run build
+          VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build
           npm test | tee ../evidence-web/unit.txt
           npx playwright install --with-deps chromium
           test "$locked" = 1

@@ -28,6 +28,10 @@ jobs:
         with:
           ref: cc9c305457cdd36d720e3f9bc8351503193b4df4
           path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e5722043c7de20ae5c002592621459e534e125ec
+          path: erp-donor
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
@@ -45,6 +49,9 @@ jobs:
             cp "donor/$p" "combined/$p"
             sha256sum "combined/$p" >> evidence-operator/overlay-hashes.txt
           done < evidence-operator/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-operator/w02-sha.txt
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
           cd combined
           export CAFE_QUALIFICATION_BUSINESS=true
           source deploy/start-qualification.sh

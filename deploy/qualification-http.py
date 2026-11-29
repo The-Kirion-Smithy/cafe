@@ -54,17 +54,21 @@ def run(expect_modules,seed_browser=False):
         print("Isolated qualification shell PASS; module donors absent, business journey NOT RUN")
         return
     for feature in ["sales","erp"]:owner.call(path+"/iam/features/"+feature,"PUT",{"enabled":True},204)
+    workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in owner.call(path+"/permissions")["permissions"])
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")])
-    buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"]])
+    buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap"]}
     supplier=uid()
+    if not workspace:
+        db(f"""BEGIN;
+        INSERT INTO erp_stock_balance VALUES ('{branch}','{location}','{item}',0,0,0,0,0);
+        INSERT INTO sales_catalog VALUES ('{branch}','{variant}','{revision}','Synthetic coffee',10000,'{location}','{item}',1,true);
+        INSERT INTO erp_party VALUES ('{branch}','{supplier}','Synthetic supplier',true,false,true);
+        COMMIT;""")
     db(f"""BEGIN;
-    INSERT INTO erp_stock_balance VALUES ('{branch}','{location}','{item}',0,0,0,0,0);
-    INSERT INTO sales_catalog VALUES ('{branch}','{variant}','{revision}','Synthetic coffee',10000,'{location}','{item}',1,true);
-    INSERT INTO erp_party VALUES ('{branch}','{supplier}','Synthetic supplier',true,false,true);
     INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
     INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
@@ -86,6 +90,25 @@ def run(expect_modules,seed_browser=False):
     assert cashier.call(q+"/sales/registers")[0]["drawerId"]==drawer
     assert cashier.call(q+"/sales/current-shift") is None
     key={"locationId":location,"itemId":item}
+    if workspace:
+        def setup(action,body,expect=200,source=None,client=owner):
+            payload={"key":uid(),"command":dict(body,sourceId=source or uid())}
+            return client.call(q+"/erp/"+action,"POST",payload,expect)
+        setup("location",{"locationId":location,"name":"Main stock","active":True,"expectedVersion":None})
+        setup("item",{"itemId":item,"name":"Packaged coffee","baseUnit":"each","active":True,"expectedVersion":None})
+        setup("stock-key",{"key":key})
+        setup("party",{"partyId":supplier,"name":"Synthetic supplier","supplier":True,"customer":False,"active":True,"expected":None})
+        setup("catalog-variant",{"variantId":variant,"expectedRevisionId":None,"revisionId":revision,"description":"Synthetic coffee","unitCentavos":10000,"key":key,"unitsPerItem":1,"enabled":True},source=revision)
+        rv=uid(); recipe=uid()
+        setup("recipe-version",{"recipeId":recipe,"versionId":rv,"description":"Recipe example (not sellable)","minimumSaleIncrement":1,"yield":1,"ingredients":[{"itemId":item,"quantity":1}]},source=rv)
+        assert owner.call(q+"/erp/recipes")[0]["versionId"]==rv
+        assert owner.call(q+"/erp/catalog")[0]["revisionId"]==revision
+        assert owner.call(q+"/erp/locations")[0]["name"]=="Main stock"
+        assert owner.call(q+"/erp/items")[0]["baseUnit"]=="each"
+        assert buyer.call(q+"/erp/stock")[0]["onHand"]==0
+        setup("item",{"itemId":item,"name":"Packaged coffee","baseUnit":"each","active":False,"expectedVersion":0},409)
+        setup("item",{"itemId":item,"name":"Packaged coffee","baseUnit":"each","active":True,"expectedVersion":0},403,client=cashier)
+        print("Named catalog, stock key, party and recipe CRUD qualification PASS")
     stock=erp(buyer,"receive",{"key":key,"quantity":10,"costCentavos":1000,"expectedVersion":0,"businessDate":day})
     assert stock["costCentavos"]==1000
     menu=cashier.call(q+"/sales/menu")
@@ -165,6 +188,14 @@ def run(expect_modules,seed_browser=False):
     erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":100,"expectedVersion":0,"actualPaidDate":day})
     erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":101,"expectedVersion":1,"actualPaidDate":day},409)
     assert db(f"SELECT outstanding_centavos FROM erp_open_document WHERE branch_id='{branch}'")=="100"
+    if workspace:
+        assert buyer.call(q+"/erp/documents")[0]["outstandingCentavos"]==100
+        assert buyer.call(q+"/erp/purchase-orders")[0]["receivedQuantity"]==2
+        journal=owner.call(q+"/erp/journals")[0]["journalId"]
+        lines=owner.call(q+"/erp/journals/"+journal)["lines"]
+        assert sum(x["debitCentavos"] for x in lines)==sum(x["creditCentavos"] for x in lines)
+        cashier.call(q+"/erp/documents",expect=403)
+        print("Actual procurement, stock and journal read projections PASS")
     print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS; AR origination not enabled")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");p.add_argument("--seed-browser",action="store_true");args=p.parse_args();run(args.expect_modules,args.seed_browser)
