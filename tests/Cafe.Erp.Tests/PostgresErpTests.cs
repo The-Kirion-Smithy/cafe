@@ -202,6 +202,49 @@ public sealed class PostgresErpTests
     }
 
     [Fact]
+    public async Task Historical_return_uses_original_cost_and_rejects_partial_or_second_return()
+    {
+        await using var f=await Fixture.Create();
+        await f.Receive(new(Id(),f.Key,10,1000,0,Day));
+        var reserve=f.Demand(2,1);await f.Reserve(reserve);
+        var consumed=await f.Consume(new(Id(),reserve.OrderId,Day));
+        Assert.Equal(200L,consumed.CostCentavos);
+        await f.Receive(new(Id(),f.Key,2,1000,3,Day));
+        var ret=new ReturnStock(Id(),consumed.Effects[0].MovementId,1,4,Id(),Id(),"return inspected",Day);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Return(ret));
+        var full=ret with {ApprovedQuantity=2};
+        var returned=await f.Return(full);
+        Assert.Equal(200L,returned.CostCentavos);
+        Assert.Equal(returned.Effects[0],(await f.Return(full)).Effects[0]);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Return(full with {SourceId=Id(),ApprovalId=Id(),ExpectedVersion=5}));
+        Assert.Equal(12m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(2000L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(2000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Inventory)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b AND effect_kind='return'"));
+    }
+
+    [Fact]
+    public async Task Concurrent_identical_source_converges_on_one_persisted_effect()
+    {
+        await using var f=await Fixture.Create();
+        var command=new ReceiveStock(Id(),f.Key,1,99,0,Day);
+        async Task<ErpResult> Attempt()
+        {
+            for(int n=0;;n++)
+            {
+                try{return await f.Receive(command);}
+                catch(PostgresException e) when(n<3 && e.SqlState is ("40001" or "23505" or "40P01")) { }
+            }
+        }
+        var results=await Task.WhenAll(Attempt(),Attempt());
+        Assert.Equal(results[0].Effects[0],results[1].Effects[0]);
+        Assert.Equal(results[0].JournalId,results[1].JournalId);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
+        Assert.Equal(99L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+    }
+
+    [Fact]
     public async Task Wrong_branch_key_or_feature_and_allocated_stock_fail_closed()
     {
         await using var f=await Fixture.Create();
