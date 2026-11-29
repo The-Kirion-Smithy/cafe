@@ -30,7 +30,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 4bb47ae008b5ec64c83b0fc975912ab51045e103
+          ref: 9f7585e5602e2cf29b6c2cd431f76b5e5e6932f3
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -65,7 +65,7 @@ jobs:
           export CAFE_TEST_PG='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
           export ConnectionStrings__Cafe="$CAFE_TEST_PG"
           dotnet test tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=erp.trx' --results-directory "$PWD/../evidence-operator"
-          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=37 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
+          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=38 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           dotnet test tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=sales.trx' --results-directory "$PWD/../evidence-operator"
           python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=22 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           export CAFE_QUALIFICATION_BUSINESS=true
