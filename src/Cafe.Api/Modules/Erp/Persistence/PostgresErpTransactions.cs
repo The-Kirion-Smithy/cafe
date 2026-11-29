@@ -17,7 +17,7 @@ namespace Cafe.Api.Modules.Erp;
 
 // No connection ownership, SaveChanges, transaction creation, commit or rollback.
 // Every statement uses the actual caller-owned EF transaction.
-public sealed class PostgresErpTransactions : IErpTransactions
+public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProcurement
 {
     private sealed record Balance(StockBalance Stock, decimal Allocated, long Version);
     private sealed record Reservation(StockKey Key, decimal Quantity);
@@ -84,7 +84,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         Func<Sql,Task<ErpResult>> action, CancellationToken ct)
     {
         Required(source); Required(work.Scope.SessionId);
-        if (work.Scope.Feature != (operation is "receive" or "return" ? "erp" : "sales")) throw new UnauthorizedAccessException();
+        if (work.Scope.Feature != (operation is "receive" or "return" || operation.StartsWith("proc_",StringComparison.Ordinal) ? "erp" : "sales")) throw new UnauthorizedAccessException();
         var sql = new Sql(work,ct);
         // W04 dispatch 03 locks the authoritative branch row before business work.
         // Reuse that row lock, not a competing advisory lock. Retry serializable conflicts outside.
