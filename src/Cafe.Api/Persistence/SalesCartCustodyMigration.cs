@@ -56,14 +56,14 @@ public sealed class SalesCartCustodyMigration:Migration
  END; $$;
  CREATE TRIGGER sales_drawer_operation_guard BEFORE INSERT OR UPDATE OR DELETE ON sales_drawer_operation FOR EACH ROW EXECUTE FUNCTION sales_guard_drawer_operation();
  CREATE TRIGGER sales_drawer_operation_no_truncate BEFORE TRUNCATE ON sales_drawer_operation FOR EACH STATEMENT EXECUTE FUNCTION prevent_audit_mutation();
- CREATE FUNCTION sales_check_drawer_effect() RETURNS trigger LANGUAGE plpgsql AS $
+ CREATE FUNCTION sales_check_drawer_effect() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
  IF NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM sales_cash_movement m WHERE m.branch_id=NEW.branch_id AND m.source_id=NEW.operation_id AND m.shift_id=NEW.shift_id AND m.actor_id=NEW.actor_id AND m.movement_type=NEW.kind AND m.amount_centavos=NEW.amount_centavos AND m.reason=NEW.reason AND m.direction=CASE WHEN NEW.kind='CashIn' THEN 1 ELSE -1 END)
  THEN RAISE EXCEPTION 'Drawer movement lineage mismatch'; END IF;
  IF NEW.state='Cancelled' AND EXISTS(SELECT 1 FROM sales_cash_movement m WHERE m.branch_id=NEW.branch_id AND m.source_id=NEW.operation_id)
  THEN RAISE EXCEPTION 'Cancelled drawer operation has cash effect'; END IF;
  RETURN NULL;
- END; $;
+ END; $$;
  CREATE CONSTRAINT TRIGGER sales_drawer_effect AFTER UPDATE ON sales_drawer_operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sales_check_drawer_effect();
  CREATE FUNCTION sales_guard_pending_drawer() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN

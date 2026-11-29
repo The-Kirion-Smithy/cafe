@@ -64,7 +64,7 @@ jobs:
           cd web
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- iam.spec.ts restricted.spec.ts --reporter=line,json | tee ../evidence-web/browser.txt
           python3 -c 'import json; s=json.load(open("../evidence-web/browser.json"))["stats"]; assert s["expected"]>=5 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
-          test "$(find .. -path '*/test-results/*' -name '*.png' | wc -l)" -ge 6
+          python3 ../deploy/verify-browser-evidence.py ordinary ../evidence-web/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
         shell: bash
@@ -135,8 +135,8 @@ jobs:
           test -f tests/browser/operations.spec.ts
           cd web
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
-          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=1 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
-          test "$(find .. -path '*/test-results/*' -name '*.png' | wc -l)" -ge 3
+          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=2 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
         shell: bash
