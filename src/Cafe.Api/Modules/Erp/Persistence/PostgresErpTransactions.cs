@@ -208,7 +208,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
                 if(versions.Length!=1) throw new InvalidOperationException("Conflicting expected versions for stock key");
                 return new StockDemand(g.Key,Quantity(g.Sum(x=>x.Quantity)),versions[0]);
             }).OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId).ToArray();
-        if(demands.Length==0) throw new InvalidOperationException("Nonempty frozen stock demands required");
+        if((demands.Length==0)!=c.NoStockService) throw new InvalidOperationException("Frozen demand or explicit all-service snapshot required");
         c=c with {Demand=demands};
         return Execute(work,"reserve",c.SourceId,c,async s=>{
             var changes=new List<(StockDemand Demand,Balance Old,StockBalance Next)>();
@@ -238,11 +238,19 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         Required(c.OrderId);
         string kind=consume?"consume":"release";
         return Execute(w,kind,c.SourceId,c,async s=>{
-            var state=await s.One("SELECT state FROM erp_reservation_order WHERE branch_id=@branch AND order_id=@order FOR UPDATE",r=>r.GetString(0),("order",c.OrderId));
-            if(state!="reserved") throw new InvalidOperationException("Reservation already closed");
+            var reservation=await s.One("SELECT state,confirmation_source FROM erp_reservation_order WHERE branch_id=@branch AND order_id=@order FOR UPDATE",r=>(State:r.GetString(0),Source:r.GetGuid(1)),("order",c.OrderId));
+            if(reservation.State!="reserved") throw new InvalidOperationException("Reservation already closed");
             var rows=await s.Read("SELECT location_id,item_id,quantity FROM erp_stock_reservation WHERE branch_id=@branch AND order_id=@order ORDER BY location_id,item_id FOR UPDATE",
                 r=>new Reservation(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2)),("order",c.OrderId));
-            if(rows.Count==0) throw new InvalidOperationException("Missing reservation lines");
+            if(rows.Count==0)
+            {
+                var receipt=await s.One("SELECT result FROM erp_operation_receipt WHERE branch_id=@branch AND operation='reserve' AND source_event_id=@source",r=>r.GetString(0),("source",reservation.Source));
+                var prior=JsonSerializer.Deserialize<ErpResult>(receipt,Json);
+                if(prior is null || prior.Effects.Count!=0 || prior.JournalId is not null)
+                    throw new InvalidOperationException("Missing reservation lines");
+                await s.Changed("UPDATE erp_reservation_order SET state=@state WHERE branch_id=@branch AND order_id=@order AND state='reserved'",("state",consume?"consumed":"released"),("order",c.OrderId));
+                return new(Empty,null,0);
+            }
             var changes=new List<(Reservation Row,Balance Old,StockBalance Next,long Cost)>();
             long cost=0;
             foreach(var row in rows.OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId))
