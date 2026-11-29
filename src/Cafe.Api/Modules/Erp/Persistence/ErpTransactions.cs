@@ -11,7 +11,11 @@ public sealed record StockKey(Guid LocationId, Guid ItemId);
 public sealed record StockDemand(StockKey Key, decimal Quantity, long ExpectedVersion);
 public sealed record ReceiveStock(Guid SourceId, StockKey Key, decimal Quantity, long CostCentavos,
     long ExpectedVersion, DateOnly BusinessDate);
-public sealed record ReserveStock(Guid SourceId, Guid OrderId, Guid SnapshotId, IReadOnlyList<StockDemand> Demand);
+public sealed record ReserveStock(Guid SourceId, Guid OrderId, Guid SnapshotId, IReadOnlyList<StockDemand> Demand)
+{
+    // Server-derived from a validated all-service frozen snapshot, never a client flag.
+    public bool NoStockService {get;init;}
+}
 public sealed record FinishReservation(Guid SourceId, Guid OrderId, DateOnly BusinessDate);
 public sealed record ReturnStock(Guid SourceId, Guid OriginalMovementId, decimal ApprovedQuantity, long ExpectedVersion,
     Guid ApprovalId, Guid ApproverId, string Reason, DateOnly BusinessDate);
