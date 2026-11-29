@@ -33,9 +33,9 @@ public sealed class PostgresErpTests
         {
             this.root=root;
             schema="erp_test_"+Id().ToString("N");
-            connection=new NpgsqlConnectionStringBuilder(root){SearchPath=schema,Pooling=false}.ConnectionString;
+            connection=new NpgsqlConnectionStringBuilder(root){SearchPath=schema+",public",Pooling=false}.ConnectionString;
         }
-        public CafeDbContext Db()=>new(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(connection).Options);
+        public CafeDbContext Db()=>new(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(connection,o=>o.MigrationsHistoryTable("__EFMigrationsHistory",schema)).Options);
         public static async Task<Fixture> Create()
         {
             var f=new Fixture(Environment.GetEnvironmentVariable("CAFE_TEST_PG") ??
@@ -43,13 +43,15 @@ public sealed class PostgresErpTests
             await using(var c=new NpgsqlConnection(f.root))
             {
                 await c.OpenAsync();
-                await using var cmd=new NpgsqlCommand("CREATE SCHEMA "+f.schema,c);
+                await using var cmd=new NpgsqlCommand("CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public; CREATE SCHEMA "+f.schema,c);
                 await cmd.ExecuteNonQueryAsync();
             }
             try
             {
                 await using var db=f.Db();
                 await db.Database.MigrateAsync();
+                db.Branches.Add(new(f.Branch));
+                db.Members.Add(new(f.Branch,f.Actor,true));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 foreach(var feature in new[]{"erp","sales"})
                 {
@@ -59,10 +61,10 @@ public sealed class PostgresErpTests
                 await db.SaveChangesAsync();
                 await f.Run("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,0,0,0,0,0)",("l",f.Key.LocationId),("i",f.Key.ItemId));
                 foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cogs,"cogs"),(f.Cash,"cash"),(f.TenderControl,"tender-control")})
-                    await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active) VALUES(@b,@id,@code,true)",("id",account),("code",code));
+                    await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,@code,true,'synthetic')",("id",account),("code",code));
                 foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_cash",f.Cash,f.TenderControl)})
                     await f.Run("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
-                await f.Run("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked) VALUES(@b,@id,DATE '2026-11-01',DATE '2026-11-30',false)",("id",Id()));
+                await f.Run("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,DATE '2026-11-01',DATE '2026-11-30',false,0)",("id",Id()));
                 return f;
             }
             catch {await f.DisposeAsync();throw;}
