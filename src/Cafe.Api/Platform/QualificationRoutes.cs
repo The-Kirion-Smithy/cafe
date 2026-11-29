@@ -31,6 +31,7 @@ public static class QualificationRoutes
   var q=api.MapGroup("/qualification/branches/{branchId:guid}").RequireAuthorization();
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
+  OperatorProjections.Map(s);
   Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
   Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
