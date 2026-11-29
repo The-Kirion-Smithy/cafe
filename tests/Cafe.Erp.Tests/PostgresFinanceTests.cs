@@ -2,6 +2,8 @@
 using Cafe.Api.Modules.Erp;
 using Cafe.Api.Platform;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Xunit;
 
 namespace Cafe.Erp.Tests;
@@ -16,12 +18,16 @@ public sealed partial class PostgresErpTests
     private static async Task<Guid> DrawerIntent(Fixture f,string kind,long amount,string reason)
     {
         var approval=Id();var operation=Id();
+        var version=await f.Scalar<long>("SELECT version FROM sales_shift WHERE branch_id=@b AND shift_id=@shift",("shift",f.Shift));
+        var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{action="cash-operation",Id=f.Shift,Epoch=1L,Version=version,Cashier=f.Actor,Terminal=f.Terminal,operation,kind,amount,reason},new JsonSerializerOptions(JsonSerializerDefaults.Web))));
         await f.Run("""
             INSERT INTO sales_approval(branch_id,approval_id,shift_id,action,request_digest,requested_by,approved_by,approved_session_id,expires_at,consumed_at)
-            VALUES(@b,@approval,@shift,'cash-operation',repeat('a',64),@actor,@manager,@session,now()+interval '10 minutes',now());
+            VALUES(@b,@approval,@shift,'cash-operation',@digest,@actor,@manager,@session,now()+interval '10 minutes',now());
+            INSERT INTO sales_approval_context(branch_id,approval_id,shift_version,reason,operation_id,kind,amount_centavos) VALUES(@b,@approval,@version,@reason,@op,@kind,@amount);
             INSERT INTO sales_drawer_operation(branch_id,operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,state,approval_id,created_at)
-            VALUES(@b,@op,@shift,1,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now())
-            """,("approval",approval),("shift",f.Shift),("actor",f.Actor),("manager",f.Manager),("session",f.ManagerSession),("op",operation),("terminal",f.Terminal),("kind",kind),("amount",amount),("reason",reason));
+            VALUES(@b,@op,@shift,1,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now());
+            UPDATE sales_shift SET version=version+1 WHERE branch_id=@b AND shift_id=@shift
+            """,("approval",approval),("shift",f.Shift),("actor",f.Actor),("manager",f.Manager),("session",f.ManagerSession),("op",operation),("terminal",f.Terminal),("kind",kind),("amount",amount),("reason",reason),("version",version),("digest",digest));
         return operation;
     }
     private static Task<ErpResult> CompleteFinance(Fixture f,Guid operation,bool apply=true)
