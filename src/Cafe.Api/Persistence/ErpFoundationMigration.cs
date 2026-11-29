@@ -32,6 +32,7 @@ public sealed class ErpFoundationMigration : Migration
  branch_id uuid NOT NULL REFERENCES branches("Id"), operation text NOT NULL, source_event_id uuid NOT NULL,
  digest text NOT NULL CHECK(length(digest)=64), result text NOT NULL, actor uuid NOT NULL, created_at timestamptz NOT NULL,
  PRIMARY KEY(branch_id,operation,source_event_id));
+ CREATE TRIGGER erp_receipt_immutable BEFORE UPDATE OR DELETE ON erp_operation_receipt FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
  CREATE TABLE erp_account (
  branch_id uuid NOT NULL REFERENCES branches("Id"), account_id uuid NOT NULL, code text NOT NULL,
  active boolean NOT NULL, classification text NOT NULL, control_mapping text NULL,

@@ -31,7 +31,7 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access)
    if(matches.Count==1)
    {
     var prior=matches[0];
-    if(prior.ActorId!=scope.ActorId || prior.Resource!=identity.Resource || prior.SourceId!=identity.SourceId || prior.Digest!=identity.Digest) throw new MutationConflictException();
+    if(prior.Key!=identity.Key || prior.ActorId!=scope.ActorId || prior.Resource!=identity.Resource || prior.SourceId!=identity.SourceId || prior.Digest!=identity.Digest) throw new MutationConflictException();
     return new MutationOutcome(prior.Result,true);
    }
    var result=await operation(w,token);

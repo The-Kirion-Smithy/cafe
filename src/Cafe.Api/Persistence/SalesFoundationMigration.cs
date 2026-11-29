@@ -41,10 +41,11 @@ public sealed class SalesFoundationMigration : Migration
  actor_id uuid NOT NULL, approved_by uuid NOT NULL, approval_id uuid NOT NULL, reason text NOT NULL,
  PRIMARY KEY(branch_id,reversal_id,original_tender_id), UNIQUE(branch_id,original_tender_id), UNIQUE(branch_id,approval_id,original_tender_id),
  FOREIGN KEY(branch_id,original_tender_id) REFERENCES sales_tender, CHECK(actor_id<>approved_by));
+ ALTER TABLE outbox ADD UNIQUE ("BranchId","Id");
  CREATE TABLE sales_ticket (
  branch_id uuid NOT NULL, sale_id uuid NOT NULL, outbox_id uuid NOT NULL UNIQUE, delivered_at timestamptz NULL,
  PRIMARY KEY(branch_id,sale_id), FOREIGN KEY(branch_id,sale_id) REFERENCES sales_order,
- FOREIGN KEY(outbox_id) REFERENCES outbox("Id"));
+ FOREIGN KEY(branch_id,outbox_id) REFERENCES outbox("BranchId","Id"));
  CREATE TRIGGER sales_cash_immutable BEFORE UPDATE OR DELETE ON sales_cash_movement FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
  CREATE TRIGGER sales_count_immutable BEFORE UPDATE OR DELETE ON sales_count FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
  CREATE TRIGGER sales_close_immutable BEFORE UPDATE OR DELETE ON sales_close FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();

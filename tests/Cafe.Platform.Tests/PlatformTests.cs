@@ -3,6 +3,7 @@ using Cafe.Api.Platform;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 namespace Cafe.Platform.Tests;
+[Collection("PostgreSQL")]
 public sealed class PlatformTests
 {
  [Fact]
@@ -43,8 +44,9 @@ public sealed class PlatformTests
   var identity=new MutationIdentity("confirm","key",Guid.NewGuid(),"sale:2",SessionTokens.Digest("canonical validated payload"));
   var first=await tx.ExecuteMutationAsync(scope,identity,(w,ct)=>Task.FromResult("{\"ok\":true}"),default);
   Assert.False(first.Replayed);
-  var replay=await tx.ExecuteMutationAsync(scope,identity with {Key="other-key"},(w,ct)=>throw new InvalidOperationException("must not execute"),default);
+  var replay=await tx.ExecuteMutationAsync(scope,identity,(w,ct)=>throw new InvalidOperationException("must not execute"),default);
   Assert.True(replay.Replayed);
+  await Assert.ThrowsAsync<MutationConflictException>(()=>tx.ExecuteMutationAsync(scope,identity with {Key="other-key"},(w,ct)=>throw new InvalidOperationException(),default));
   Assert.Equal(first.Json,replay.Json);
   await Assert.ThrowsAsync<MutationConflictException>(()=>tx.ExecuteMutationAsync(scope,identity with {Digest=SessionTokens.Digest("altered")},(w,ct)=>throw new InvalidOperationException(),default));
   Assert.Equal(1,await db.Receipts.CountAsync(r=>r.BranchId==branch));
