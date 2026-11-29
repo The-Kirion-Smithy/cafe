@@ -318,6 +318,23 @@ public sealed class PostgresErpTests
     }
 
     [Fact]
+    public async Task Explicit_service_snapshot_closes_without_phantom_stock_or_journal()
+    {
+        await using var f=await Fixture.Create();
+        var order=new ReserveStock(Id(),Id(),Id(),Array.Empty<StockDemand>());
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Reserve(order));
+        var service=order with {NoStockService=true};
+        Assert.Empty((await f.Reserve(service)).Effects);
+        var prep=new FinishReservation(Id(),order.OrderId,Day);
+        Assert.Empty((await f.Consume(prep)).Effects);
+        Assert.Empty((await f.Consume(prep)).Effects);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Release(new(Id(),order.OrderId,Day)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
+    }
+
+    [Fact]
     public async Task Wrong_branch_key_or_feature_and_allocated_stock_fail_closed()
     {
         await using var f=await Fixture.Create();
