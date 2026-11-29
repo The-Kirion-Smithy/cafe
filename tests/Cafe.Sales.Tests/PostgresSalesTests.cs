@@ -210,8 +210,8 @@ public sealed class PostgresSalesTests
             try{await call();return true;}catch(InvalidOperationException){return false;}
             catch(PostgresException e)when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
         }
-        var open=await Task.WhenAll(Attempt(f.Open),Attempt(f.Open));Assert.Single(open.Where(x=>x));
-        var sale2=Id();var reserve=await Task.WhenAll(Attempt(()=>f.Confirm(10)),Attempt(()=>f.Confirm(10,sale2)));Assert.Single(reserve.Where(x=>x));
+        var open=await Task.WhenAll(Attempt(f.Open),Attempt(f.Open));Assert.Single(open,x=>x);
+        var sale2=Id();var reserve=await Task.WhenAll(Attempt(()=>f.Confirm(10)),Attempt(()=>f.Confirm(10,sale2)));Assert.Single(reserve,x=>x);
         Assert.Equal(10m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(f.At(1),Id(),f.Variant,f.Revision,1)),branch:Id()));
@@ -247,7 +247,7 @@ public sealed class PostgresSalesTests
         var results=await Task.WhenAll(
             Attempt(()=>f.Count(3,30000)),
             Attempt(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(f.At(3),order,f.Variant,f.Revision,1)))));
-        Assert.Single(results.Where(x=>x));
+        Assert.Single(results,x=>x);
         Assert.Equal(results[0]?"Counted":"Open",await f.Scalar<string>("SELECT state FROM sales_shift WHERE branch_id=@b"));
         Assert.Equal(results[0]?1L:2L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
     }
