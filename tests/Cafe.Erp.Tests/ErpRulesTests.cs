@@ -104,6 +104,19 @@ public class ErpRulesTests
     }
 
     [Fact]
+    public void PublicationReadinessRejectsInexactIncrementAndFreezesOriginalVersion()
+    {
+        var lines=new[]{new Demand(A,1),new Demand(A,1),new Demand(A,1)};
+        var version=new RecipeVersion(B,StockStrategy.RecipeDriven,Guid.Empty,1,3,lines);
+        var ready=ReadyRecipe.Publish(version);
+        lines[0]=new Demand(A,99);
+        Assert.Equal(B,ready.VersionId);
+        Assert.Equal(new Demand(A,2),Assert.Single(ready.Freeze(2)));
+        Assert.Throws<InvalidOperationException>(()=>ready.Freeze(1.5m));
+        Assert.Throws<InvalidOperationException>(()=>ReadyRecipe.Publish(version with {VersionId=C,BaseUnitLines=new[]{new Demand(A,1)}}));
+    }
+
+    [Fact]
     public void JournalPostingAndReversalAreBalancedAndDetached()
     {
         var lines = new[] { new JournalLine(A, 1000, 0), new JournalLine(B, 0, 1000),
