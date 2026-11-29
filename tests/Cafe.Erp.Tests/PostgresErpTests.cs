@@ -462,6 +462,54 @@ public sealed class PostgresErpTests
     }
 
     [Fact]
+    public async Task Persisted_catalog_revision_changes_do_not_rewrite_reserved_demand()
+    {
+        await using var f=await Fixture.Create();
+        await f.Receive(new(Id(),f.Key,10,1000,0,Day));
+        var variant=Id();var version=Id();
+        await f.Run("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES(@b,@variant,@revision,'Synthetic packaged item',100,@location,@item,2,true)",
+            ("variant",variant),("revision",version),("location",f.Key.LocationId),("item",f.Key.ItemId));
+        var frozenUnits=await f.Scalar<decimal>("SELECT units_per_item FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND revision_id=@revision AND enabled",("id",variant),("revision",version));
+        var reserve=new ReserveStock(Id(),Id(),version,new[]{new StockDemand(f.Key,frozenUnits,1)});
+        await f.Reserve(reserve);
+        await f.Run("UPDATE sales_catalog SET revision_id=@revision,units_per_item=9,enabled=false WHERE branch_id=@b AND variant_id=@id",("revision",Id()),("id",variant));
+        Assert.Equal(version,await f.Scalar<Guid>("SELECT snapshot_id FROM erp_reservation_order WHERE branch_id=@b AND order_id=@id",("id",reserve.OrderId)));
+        var prep=await f.Consume(new(Id(),reserve.OrderId,Day));
+        Assert.Equal(200L,prep.CostCentavos);
+        Assert.Equal(-2m,Assert.Single(prep.Effects).QuantityDelta);
+        Assert.Equal(8m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(800L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Posting_and_period_close_serialize_with_no_late_journal()
+    {
+        await using var f=await Fixture.Create();
+        var posted=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var post=f.Tx("sales",async(w,ct)=>{
+            var result=await f.Service.PostAsync(w,new(Id(),Id(),TenderPosting.Cash,250,Day),ct);
+            posted.SetResult(true);
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10),ct);
+            return result;
+        });
+        Task? close=null;
+        try
+        {
+            await posted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            close=f.Run("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        }
+        finally {release.TrySetResult(true);}
+        await post;
+        if(close is null) throw new InvalidOperationException("Period close not started");
+        await close.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(await f.Scalar<bool>("SELECT locked FROM erp_period WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Post(new(Id(),Id(),TenderPosting.Cash,1,Day)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
+    }
+
+    [Fact]
     public async Task Wrong_branch_key_or_feature_and_allocated_stock_fail_closed()
     {
         await using var f=await Fixture.Create();
