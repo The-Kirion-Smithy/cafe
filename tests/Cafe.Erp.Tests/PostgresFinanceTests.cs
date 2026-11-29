@@ -181,5 +181,34 @@ public sealed partial class PostgresErpTests
         Assert.Equal(1000L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
     }
+    [Fact]
+    public async Task Abandoned_partially_paid_clearing_order_reverses_full_confirmed_tender_without_cash_effect()
+    {
+        await using var f=await Fixture.Create();
+        var clearing=Id();await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'manual-clearing',true,'synthetic')",("id",clearing));
+        await MapFinance(f,"tender_clearing",clearing,f.TenderControl);
+        await f.Receive(new(Id(),f.Key,10,1000,0,Day));
+        var sale=Id();var tender=Id();await f.Reserve(new(Id(),sale,Id(),new[]{new StockDemand(f.Key,2,1)}));
+        await f.Run("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot) VALUES(@b,@sale,@shift,'Confirmed',3,'{\"total\":20000}'::jsonb)",("sale",sale),("shift",f.Shift));
+        await f.Run("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos,channel,evidence_reference,confirmer_id) VALUES(@b,@tender,@sale,'ManualClearing','Confirmed',7000,7000,'MANUAL','ORIG-2',@manager)",("tender",tender),("sale",sale),("manager",f.Manager));
+        var journal=await f.Post(new(tender,sale,TenderPosting.ManualClearing,7000,Day));
+        var line=new TenderReversalLine(tender,journal.JournalId!.Value,7000,Id(),null,"REFUND-2");
+        var command=new ReverseMixedTenders(Id(),sale,3,Id(),new[]{line},"Abandoned pre-prep order",Day);
+        await f.Tx("erp",(w,t)=>f.Service.ApproveMixedReversalAsync(w,new(Id(),f.Actor,command),t),"approve_finance",f.ManagerSession);
+        var result=await f.Tx("sales",async(w,t)=>{
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_tender_reversal_evidence(branch_id,evidence_id,approval_id,sale_id,tender_id,original_journal_id,kind,amount_centavos,external_reference,actor_id,created_at) VALUES({f.Branch},{line.EvidenceId},{command.ApprovalId},{sale},{line.TenderId},{line.OriginalJournalId},'ManualClearing',7000,'REFUND-2',{f.Actor},now())",t);
+            var reversal=await f.Service.ReverseMixedAsync(w,command,t);
+            await f.Service.ReleaseAsync(w,new(Id(),sale,Day),t);
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES({f.Branch},{command.SourceId},{tender},7000,{f.Actor},{f.Manager},{command.ApprovalId},{command.Reason})",t);
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"UPDATE sales_order SET state='Voided',version=version+1 WHERE branch_id={f.Branch} AND sale_id={sale}",t);
+            return reversal;
+        },"mixed-reversal-complete");
+        Assert.Single(result.JournalIds);
+        Assert.Equal(0L,result.CashCentavos);
+        Assert.Equal(7000L,result.ClearingCentavos);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",clearing)));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+    }
 }
 #endif
