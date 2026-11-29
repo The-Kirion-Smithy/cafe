@@ -101,7 +101,9 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         if(scope.Feature!="sales"||scope.Action!=action)throw new UnauthorizedAccessException();
         Id(scope.ActorId);Id(scope.BranchId);Id(scope.SessionId);Id(resource);Id(r.SourceId);
         return tx.ExecuteMutationAsync(scope,new MutationIdentity(action,r.Key,r.SourceId,resource.ToString("D"),Digest(command)),async(w,t)=>{
-            var result=await effect(w,new Sql(w,t),t);
+            object result;
+            try { result=await effect(w,new Sql(w,t),t); }
+            catch(OverflowException) { throw new ArgumentException("Quantity or monetary limit exceeded"); }
             w.AppendAudit("sales."+action,resource.ToString("D"),"Authoritative transition",r.SourceId.ToString("D"));
             return JsonSerializer.Serialize(result,Json);
         },ct);
@@ -154,7 +156,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t)
     {
         var sh=await Own(s,custody);await NoPending(s,sh.Id);
-        if(requested is null||requested.Count is <1 or >100)throw new ArgumentException("Cart requires 1–100 lines");
+        if(requested is null||requested.Count is <1 or >100||requested.Any(x=>x is null||x.Quantity is <1 or >10000))throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
         var lines=new List<BillLine>();
         // Reject conflicting revisions instead of combining stale catalog selections.
         foreach(var group in requested.GroupBy(x=>Id(x.VariantId)).OrderBy(x=>x.Key))
@@ -197,7 +199,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         Must(e.Shift==sh.Id&&e.Sale==o.Id&&e.Epoch==sh.Epoch&&e.Actor==s.Actor&&e.Terminal==sh.Terminal&&e.Kind==kind&&e.State=="Pending","Exchange mismatch");return e;
     }
     private static Task Applied(Sql s,Exchange e)=>s.Change("UPDATE sales_exchange SET state='Applied',completed_at=now() WHERE branch_id=@b AND exchange_id=@id AND state='Pending'",("id",e.Id));
-    // One full cash tender, durable intent before physical receipt/change. Unknown completion blocks close.
+    // Cash covers the entire remaining confirmed balance; durable intent precedes physical receipt/change.
     public Task<MutationOutcome> BeginCashAsync(BranchScope scope,SalesRequest r,CashIntent c,CancellationToken ct=default)=>Run(scope,r,"cash-intent",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);
         await NoEvidencePending(s,o.Id);
