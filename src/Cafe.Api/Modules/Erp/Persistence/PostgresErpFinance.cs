@@ -112,11 +112,62 @@ public sealed partial class PostgresErpTransactions
             throw new InvalidOperationException("Duplicate credit document reference");
         return await Mapped(s,"ar_invoice");
     }
+    public Task<ErpResult> RequestReceivableAsync(PlatformWork w,RequestReceivable c,CancellationToken ct)
+    {
+        Scope(w,"ar_originate");c=c with{Command=NormalizeAr(c.Command)};
+        if(c.SourceId==c.Command.SourceId||c.SourceId==c.Command.ApprovalId)throw new ArgumentException("Separate request source required");
+        return Execute(w,"proc_ar_request",c.SourceId,c,async s=>{
+            await ValidateAr(s,c.Command);
+            var digest=ApprovalDigest(s.Branch,s.Actor,"ar_request",c.Command);
+            await s.Changed("INSERT INTO erp_credit_request(branch_id,approval_id,document_id,requester_id,source_id,digest,command_json,created_at) VALUES(@branch,@approval,@doc,@actor,@source,@digest,@command,now())",
+                ("approval",c.Command.ApprovalId),("doc",c.Command.DocumentId),("actor",s.Actor),("source",c.SourceId),("digest",digest),("command",JsonSerializer.Serialize(c.Command,Json)));
+            return Document();
+        },ct);
+    }
+    private static async Task RequireCreditRequest(Sql s,Guid requester,OriginateReceivable c)
+    {
+        var digest=ApprovalDigest(s.Branch,requester,"ar_request",c);
+        var rows=await s.Read("SELECT approval_id FROM erp_credit_request WHERE branch_id=@branch AND approval_id=@approval AND document_id=@doc AND requester_id=@requester AND digest=@digest FOR UPDATE",
+            r=>r.GetGuid(0),("approval",c.ApprovalId),("doc",c.DocumentId),("requester",requester),("digest",digest));
+        if(rows.Count!=1)throw new UnauthorizedAccessException("Exact persisted credit request required");
+    }
+    public Task<List<CreditRequestRow>> CreditRequestsAsync(PlatformWork w,int limit,int offset,bool managerQueue,CancellationToken ct)
+    {
+        Scope(w,managerQueue?"approve_finance":"ar_originate");
+        var s=new Sql(w,ct);
+        var args=Page(limit,offset).Concat(new (string,object?)[]{("actor",s.Actor),("manager",managerQueue)}).ToArray();
+        return s.Read("""
+            SELECT q.requester_id,q.command_json,
+              CASE WHEN i.document_id IS NOT NULL THEN 'originated' WHEN a.consumed_at IS NOT NULL THEN 'consumed'
+                WHEN a.approval_id IS NULL THEN 'pending' WHEN a.expires_at<=now() THEN 'expired' ELSE 'approved' END,
+              q.created_at,a.expires_at
+            FROM erp_credit_request q
+            LEFT JOIN erp_finance_approval a ON a.branch_id=q.branch_id AND a.approval_id=q.approval_id
+            LEFT JOIN erp_credit_invoice i ON i.branch_id=q.branch_id AND i.document_id=q.document_id
+            WHERE q.branch_id=@branch AND ((@manager AND q.requester_id<>@actor) OR (NOT @manager AND q.requester_id=@actor))
+            ORDER BY q.created_at DESC,q.approval_id LIMIT @limit OFFSET @offset
+            """,r=>new CreditRequestRow(r.GetGuid(0),JsonSerializer.Deserialize<OriginateReceivable>(r.GetString(1),Json)??throw new InvalidOperationException("Invalid stored credit request"),r.GetString(2),new DateTimeOffset(r.GetDateTime(3),TimeSpan.Zero),r.IsDBNull(4)?null:new DateTimeOffset(r.GetDateTime(4),TimeSpan.Zero)),args);
+    }
+    public async Task<CreditPolicyRow?> CreditPolicyAsync(PlatformWork w,CancellationToken ct)
+    {
+        Scope(w,"finance_read");
+        var rows=await new Sql(w,ct).Read("SELECT enabled,max_customer_outstanding_centavos,version,policy_reference FROM erp_credit_policy WHERE branch_id=@branch",
+            r=>new CreditPolicyRow(r.GetBoolean(0),r.GetInt64(1),r.GetInt64(2),r.GetString(3)));
+        return rows.SingleOrDefault();
+    }
+    public Task<List<CreditInvoiceRow>> CreditInvoicesAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        Scope(w,"finance_read");
+        return new Sql(w,ct).Read("SELECT i.document_id,i.customer_id,i.normalized_reference,d.principal_centavos,d.outstanding_centavos,d.journal_id,i.policy_version,d.business_date FROM erp_credit_invoice i JOIN erp_open_document d ON d.branch_id=i.branch_id AND d.document_id=i.document_id WHERE i.branch_id=@branch ORDER BY d.created_at DESC,i.document_id LIMIT @limit OFFSET @offset",
+            r=>new CreditInvoiceRow(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetInt64(3),r.GetInt64(4),r.GetGuid(5),r.GetInt64(6),Day(r,7)),Page(limit,offset));
+    }
+
     public Task<ErpResult> ApproveReceivableAsync(PlatformWork w,ApproveReceivable c,CancellationToken ct)
     {
         Scope(w,"approve_finance");Required(c.RequesterId);
         c=c with{Command=NormalizeAr(c.Command)};
         return Execute(w,"proc_approve_ar",c.SourceId,c,async s=>{
+            await RequireCreditRequest(s,c.RequesterId,c.Command);
             var map=await ValidateAr(s,c.Command);
             await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,"ar_originate",new{Command=c.Command,Map=map});
             return Document();
@@ -126,6 +177,7 @@ public sealed partial class PostgresErpTransactions
     {
         Scope(w,"ar_originate");c=NormalizeAr(c);
         return Execute(w,"proc_ar_origin",c.SourceId,c,async s=>{
+            await RequireCreditRequest(s,s.Actor,c);
             var map=await ValidateAr(s,c);
             var approval=await ConsumeFinanceApproval(s,c.ApprovalId,"ar_originate",new{Command=c,Map=map});
             await RequireUnusedApproval(s,c.ApprovalId);
