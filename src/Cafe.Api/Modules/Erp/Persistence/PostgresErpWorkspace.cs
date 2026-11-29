@@ -127,10 +127,11 @@ public sealed partial class PostgresErpTransactions
     public Task<ErpResult> SaveCatalogAsync(PlatformWork w,SaveCatalogVariant c,CancellationToken ct)
     {
         Scope(w,"catalog_write");Required(c.VariantId);Required(c.RevisionId);Key(c.Key);
-        if(c.UnitCentavos<=0 || c.ExpectedRevisionId==c.RevisionId) throw new ArgumentException("Positive price and new revision required");
+        if(c.UnitCentavos<=0 || c.RevisionId!=c.SourceId || c.ExpectedRevisionId==c.RevisionId) throw new ArgumentException("Positive price and new source-bound revision required");
         c=c with {Description=Label(c.Description),UnitsPerItem=Quantity(c.UnitsPerItem)};
         return Execute(w,"proc_catalog_save",c.SourceId,c,async s=>{
             await Load(s,c.Key);
+            if(!await s.One("SELECT NOT EXISTS(SELECT 1 FROM sales_catalog WHERE branch_id=@branch AND revision_id=@revision)",r=>r.GetBoolean(0),("revision",c.RevisionId))) throw new InvalidOperationException("Revision already assigned");
             if(c.ExpectedRevisionId is null)
                 await s.Changed("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES(@branch,@id,@revision,@name,@price,@location,@item,@units,@enabled)",
                     ("id",c.VariantId),("revision",c.RevisionId),("name",c.Description),("price",c.UnitCentavos),("location",c.Key.LocationId),("item",c.Key.ItemId),("units",c.UnitsPerItem),("enabled",c.Enabled));
