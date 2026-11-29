@@ -93,7 +93,12 @@ public static class QualificationRoutes
    var scope=await Scope(http,access,branchId,"sales",action,ct);
    if(scope is null)return Results.Forbid();
    if(body.Request is null||body.Command is null)return Results.BadRequest();
-   if(terminal is not null&&!await Terminal(db,cfg,scope,terminal(body.Command),ct))return Results.Forbid();
+   if(terminal is not null&&!await Terminal(http,db,cfg,scope,terminal(body.Command),ct))return Results.Forbid();
+   if(action=="fulfill"&&body.Command is KitchenStep step)
+   {
+    var bound=await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct);
+    if(bound is null||!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id) WHERE o.branch_id={branchId} AND o.sale_id={step.SaleId} AND s.cashier_id={scope.ActorId} AND s.terminal_id={bound.Value}) AS \"Value\"").SingleAsync(ct))return Results.Forbid();
+   }
    var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
    if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);
 #if CAFE_SALES_CART

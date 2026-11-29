@@ -30,7 +30,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 70f860af7c58e3224396ca1511b09f7feae6f348
+          ref: 9fb840df2f3f9a5640cdbd60df814ee6d12eec2f
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -55,6 +55,7 @@ jobs:
           done < evidence-operator/overlay.txt
           git -C erp-donor rev-parse HEAD > evidence-operator/w02-sha.txt
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
           find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
           git -C sales-donor rev-parse HEAD > evidence-operator/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
@@ -63,6 +64,8 @@ jobs:
           cd combined
           export CAFE_TEST_PG='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
           export ConnectionStrings__Cafe="$CAFE_TEST_PG"
+          dotnet test tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=erp.trx' --results-directory "$PWD/../evidence-operator"
+          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=37 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           dotnet test tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=sales.trx' --results-directory "$PWD/../evidence-operator"
           python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=22 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           export CAFE_QUALIFICATION_BUSINESS=true

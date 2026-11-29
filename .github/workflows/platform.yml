@@ -56,7 +56,7 @@ jobs:
             case "$name" in
               Cafe.Platform.Tests) minimum=5 ;;
               Cafe.Sales.Tests) minimum=22 ;;
-              Cafe.Erp.Tests) minimum=33 ;;
+              Cafe.Erp.Tests) minimum=37 ;;
             esac
             if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
               echo "$name failed restore or test" | tee -a evidence/suite-status.txt
@@ -76,7 +76,7 @@ jobs:
           ASPNETCORE_URLS=http://127.0.0.1:5080 dotnet run --no-build -c Release --project src/Cafe.Api > evidence/host.log 2>&1 &
           trap 'kill $! || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:5080/health/ready
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/v1/platform/access/00000000-0000-0000-0000-000000000000/sales/execute)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/v1/platform/access/00000000-0000-0000-0000-000000000000/sales/execute)" = 426
       - name: Named authentication and IAM HTTPS qualification
         shell: bash
         env:

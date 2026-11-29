@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate" && a != "--bootstrap-owner").ToArray());
 var connection = builder.Configuration.GetConnectionString("Cafe") ?? throw new InvalidOperationException("ConnectionStrings:Cafe required");
 QualificationHost.Configure(builder,connection);
+ProductionHost.Configure(builder);
 builder.Services.AddDbContext<CafeDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddScoped<IBranchAccess,BranchAccess>();
 builder.Services.AddScoped<IPlatformTransactions,PlatformTransactions>();
@@ -32,6 +33,7 @@ builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules
 #endif
 var app = builder.Build();
 app.UseExceptionHandler();
+ProductionHost.Use(app);
 QualificationHost.StaticWeb(app);
 app.UseAuthentication();
 app.UseAuthorization();
