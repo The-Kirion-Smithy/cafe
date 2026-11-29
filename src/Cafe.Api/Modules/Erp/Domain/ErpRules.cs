@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Cafe.Api.Modules.Erp;
 
@@ -61,10 +62,27 @@ public static class StockRules
     {
         Validate(s); Positive(quantity);
         if (quantity > s.Reserved) throw new InvalidOperationException("Insufficient reservation");
-        long cost = quantity == s.OnHand ? s.ValueCentavos :
-            checked((long)decimal.Round(s.ValueCentavos * (quantity / s.OnHand), 0, MidpointRounding.ToEven));
+        long cost = AllocateCost(s.ValueCentavos, quantity, s.OnHand);
         return new(Validate(s with { OnHand = s.OnHand - quantity, Reserved = s.Reserved - quantity,
             ValueCentavos = checked(s.ValueCentavos - cost) }), cost);
+    }
+
+    // Exact rational calculation avoids decimal division double-rounding at centavo ties.
+    private static BigInteger MicroUnits(decimal quantity)
+    {
+        decimal whole = decimal.Truncate(quantity);
+        return new BigInteger(whole) * 1_000_000 + new BigInteger((quantity - whole) * 1_000_000m);
+    }
+
+    private static long AllocateCost(long value, decimal consuming, decimal onHand)
+    {
+        if (consuming == onHand) return value;
+        BigInteger denominator = MicroUnits(onHand);
+        BigInteger quotient = BigInteger.DivRem(new BigInteger(value) * MicroUnits(consuming),
+            denominator, out BigInteger remainder);
+        int midpoint = (remainder * 2).CompareTo(denominator);
+        if (midpoint > 0 || (midpoint == 0 && !quotient.IsEven)) quotient++;
+        return checked((long)quotient);
     }
 
     // Full historical movement return only. Caller validates reference, quantities, and single reversal.
