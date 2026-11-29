@@ -98,6 +98,7 @@ public sealed partial class PostgresErpTransactions
     {
         Scope(w,"stock_setup");Key(c.Key);
         return Execute(w,"proc_stock_setup",c.SourceId,c,async s=>{
+            await ActiveKey(s,c.Key);
             await s.Changed("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@branch,@location,@item,0,0,0,0,0)",
                 ("location",c.Key.LocationId),("item",c.Key.ItemId));
             return Document();
@@ -130,6 +131,7 @@ public sealed partial class PostgresErpTransactions
         if(c.UnitCentavos<=0 || c.RevisionId!=c.SourceId || c.ExpectedRevisionId==c.RevisionId) throw new ArgumentException("Positive price and new source-bound revision required");
         c=c with {Description=Label(c.Description),UnitsPerItem=Quantity(c.UnitsPerItem)};
         return Execute(w,"proc_catalog_save",c.SourceId,c,async s=>{
+            if(c.Enabled)await ActiveKey(s,c.Key);
             await Load(s,c.Key);
             if(!await s.One("SELECT NOT EXISTS(SELECT 1 FROM sales_catalog WHERE branch_id=@branch AND revision_id=@revision)",r=>r.GetBoolean(0),("revision",c.RevisionId))) throw new InvalidOperationException("Revision already assigned");
             if(c.ExpectedRevisionId is null)
