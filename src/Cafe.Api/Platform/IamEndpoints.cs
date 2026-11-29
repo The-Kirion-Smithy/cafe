@@ -106,7 +106,7 @@ public static class IamEndpoints
    if(!await Owner(db,c,branchId,ct))return Results.Forbid();
    var roles=await db.Roles.Where(r=>r.BranchId==branchId).ToListAsync(ct);var permissions=await db.RolePermissions.Where(p=>p.BranchId==branchId).ToListAsync(ct);
    var members=await (from m in db.Members join u in db.Users on m.ActorId equals u.Id where m.BranchId==branchId&&m.Enabled select new{actorId=u.Id,u.Username,u.DisplayName,u.IsOwner,roleId=db.RoleAssignments.Where(a=>a.BranchId==branchId&&a.ActorId==u.Id).Select(a=>(Guid?)a.RoleId).FirstOrDefault()}).ToListAsync(ct);
-   return Results.Ok(new{roles=roles.Select(r=>new{r.RoleId,r.Name,permissions=permissions.Where(p=>p.RoleId==r.RoleId).Select(p=>new PermissionDto(p.Feature,p.Action))}),members,features=await IamPolicy.FeatureList(db,branchId,ct)});
+   return Results.Ok(new{roles=roles.Select(r=>new{r.RoleId,r.Name,permissions=permissions.Where(p=>p.RoleId==r.RoleId).Select(p=>new PermissionDto(p.Feature,p.Action))}),members,permissionCatalog=IamPolicy.Catalog.Where(p=>p.Feature!="iam"),features=await IamPolicy.FeatureList(db,branchId,ct)});
   });
   admin.MapPut("/roles/{roleId:guid}",(Guid branchId,Guid roleId,RoleRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,"role.change",roleId.ToString(),async()=>{
    if(roleId==Guid.Empty||!ValidName(req.Name)||req.Permissions is null||req.Permissions.Any(p=>p is null||p.Feature=="iam"||!IamPolicy.Catalog.Contains(p))||req.Permissions.Distinct().Count()!=req.Permissions.Length)return Results.BadRequest();

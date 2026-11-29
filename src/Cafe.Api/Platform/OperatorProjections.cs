@@ -45,8 +45,8 @@ public static class OperatorProjections
     (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
     """,t);
   },ct));
-  s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
-    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+  s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
+    SELECT jsonb_build_object('qualificationTerminalId',{cfg["CAFE_QUALIFICATION_TERMINAL"]},'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
     (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
     """,t),ct,true));
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{

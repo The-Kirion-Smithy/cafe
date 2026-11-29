@@ -54,15 +54,14 @@ def run(expect_modules):
         print("Isolated qualification shell PASS; module donors absent, business journey NOT RUN")
         return
     for feature in ["sales","erp"]:owner.call(path+"/iam/features/"+feature,"PUT",{"enabled":True},204)
-    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
-    kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
+    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
+    kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")])
     buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"]])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap"]}
     supplier=uid()
     db(f"""BEGIN;
-    INSERT INTO sales_register VALUES ('{branch}','{drawer}','{terminal}',true);
     INSERT INTO erp_stock_balance VALUES ('{branch}','{location}','{item}',0,0,0,0,0);
     INSERT INTO sales_catalog VALUES ('{branch}','{variant}','{revision}','Synthetic coffee',10000,'{location}','{item}',1,true);
     INSERT INTO erp_party VALUES ('{branch}','{supplier}','Synthetic supplier',true,false,true);
@@ -78,9 +77,20 @@ def run(expect_modules):
     def erp(c,action,body,expect=200):
         res=c.call(q+"/erp/"+action,"POST",erp_env(body),expect)
         return res["result"] if res else None
+    register= {"sourceId":uid(),"key":uid(),"terminalId":terminal,"enabled":True}
+    assert owner.call(q+"/sales/register-admin")["qualificationTerminalId"]==terminal
+    cashier.call(q+"/sales/register-admin",expect=403)
+    cashier.call(q+"/sales/registers/"+drawer,"PUT",register,403)
+    assert owner.call(q+"/sales/registers/"+drawer,"PUT",register)["result"]["enabled"]
+    assert owner.call(q+"/sales/registers/"+drawer,"PUT",register)["replayed"]
+    assert cashier.call(q+"/sales/registers")[0]["drawerId"]==drawer
+    assert cashier.call(q+"/sales/current-shift") is None
     key={"locationId":location,"itemId":item}
     stock=erp(buyer,"receive",{"key":key,"quantity":10,"costCentavos":1000,"expectedVersion":0,"businessDate":day})
     assert stock["costCentavos"]==1000
+    menu=cashier.call(q+"/sales/menu")
+    assert menu==[{"variantId":variant,"revisionId":revision,"description":"Synthetic coffee","unitCentavos":10000,"availableQuantity":10}]
+    kitchen.call(q+"/sales/menu",expect=403)
     shift=uid(); order=uid(); exchange=uid()
     def custody(v):return {"shiftId":shift,"terminalId":terminal,"epoch":1,"version":v}
     opened={"shiftId":shift,"drawerId":drawer,"terminalId":terminal,"openingCentavos":10000}
@@ -90,11 +100,16 @@ def run(expect_modules):
     sale(cashier,"open",dict(opened,terminalId=uid()),403)
     cashier.call(f"/api/v1/qualification/branches/{uid()}/sales/open","POST",env(opened),403)
     assert sale(cashier,"open",opened)["epoch"]==1
+    assert cashier.call(q+"/sales/current-shift")["shiftId"]==shift
+    owner.call(q+"/sales/registers/"+drawer,"PUT",dict(register,sourceId=uid(),key=uid(),enabled=False),409)
     view=cashier.call(q+"/sales/blind-view","POST",custody(1))
     assert set(view)=={"shiftId","epoch","version","state"}
     assert sale(cashier,"confirm",{"custody":custody(1),"saleId":order,"variantId":variant,"revision":revision,"quantity":2})["totalCentavos"]==20000
+    assert cashier.call(q+"/sales/orders")[0]["paidCentavos"]==0
+    assert kitchen.call(q+"/sales/kitchen-queue")==[]
     intent=sale(cashier,"cash-intent",{"custody":custody(1),"saleId":order,"saleVersion":1,"exchangeId":exchange,"receivedCentavos":22000})
     assert intent["changeCentavos"]==2000
+    assert cashier.call(q+"/sales/orders")[0]["pendingExchange"]["exchangeId"]==exchange
     complete=env({"custody":custody(2),"saleId":order,"saleVersion":1,"exchangeId":exchange})
     a=cashier.call(q+"/sales/cash-complete","POST",complete)
     replay=cashier.call(q+"/sales/cash-complete","POST",complete)
@@ -103,6 +118,10 @@ def run(expect_modules):
     cashier.call(q+"/sales/cash-complete","POST",changed,409)
     events=kitchen.call(f"/api/v1/platform/outbox/{branch}?after=0")["events"]
     ticket=next(x for x in events if x["type"]=="sales.kitchen-ticket")
+    assert cashier.call(q+"/sales/orders")[0]["paidCentavos"]==20000
+    queue=kitchen.call(q+"/sales/kitchen-queue")
+    assert len(queue)==1 and queue[0]["outboxId"]==ticket["id"] and "totalCentavos" not in queue[0]
+    cashier.call(q+"/sales/kitchen-queue",expect=403)
     sale(kitchen,"prepare",{"saleId":order,"version":2},409)
     sale(kitchen,"kitchen-ack",{"saleId":order,"version":2,"outboxId":ticket["id"]})
     prep=sale(kitchen,"prepare",{"saleId":order,"version":3})
@@ -112,6 +131,8 @@ def run(expect_modules):
     counted=sale(cashier,"count",{"custody":custody(3),"actualCentavos":29900})
     assert counted["state"]=="Counted" and "expectedCentavos" not in counted
     cashier.call(q+"/sales/close-review/"+shift,expect=403)
+    cashier.call(q+"/sales/close-queue",expect=403)
+    assert manager.call(q+"/sales/close-queue")[0]["varianceCentavos"]==-100
     review=manager.call(q+"/sales/close-review/"+shift);assert review["varianceCentavos"]==-100
     approval=uid()
     sale(cashier,"close",{"custody":custody(4),"approvalId":None,"reason":"Short 100"},409)
@@ -122,7 +143,13 @@ def run(expect_modules):
     assert db(f"SELECT approved_by FROM sales_close WHERE branch_id='{branch}'")==manager_id
     assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}'")=="1"
     assert db(f"SELECT count(*) FROM (SELECT journal_id FROM erp_journal_line WHERE branch_id='{branch}' GROUP BY journal_id HAVING sum(debit_centavos)<>sum(credit_centavos)) x")=="0"
-    print("Authenticated online synthetic cashier journey PASS; physical cash/printing not tested")
+    assert cashier.call(q+"/sales/current-shift") is None
+    cashier.call(q+"/sales/report",expect=403)
+    report=owner.call(q+"/sales/report")
+    assert report["closedShifts"][0]["actualCentavos"]==29900 and report["stock"][0]["quantity"]==8
+    assert all(j["debitCentavos"]==j["creditCentavos"] for j in report["journals"])
+    assert kitchen.call(q+"/sales/kitchen-queue")==[]
+    print("Authenticated online synthetic cashier journey and operator projections PASS; physical cash/printing not tested")
     pr=uid();po=uid();rr=uid();invoice=uid()
     erp(buyer,"purchase-request",{"requestId":pr,"supplierId":supplier,"key":key,"quantity":4,"approvedCeilingCentavos":400})
     erp(buyer,"approve-purchase",{"requestId":pr,"expectedVersion":0},403)
