@@ -8,7 +8,10 @@ namespace Cafe.Api.Modules.Erp;
 // source approval, real migration and full integrated acceptance are qualified.
 public sealed class ErpModule : ICafeModule
 {
-    public void Register(IServiceCollection services) =>
-        services.AddScoped<IErpTransactions, PostgresErpTransactions>();
+    public void Register(IServiceCollection services)
+    {
+        services.AddScoped<PostgresErpTransactions>();
+        services.AddScoped<IErpTransactions>(sp=>sp.GetRequiredService<PostgresErpTransactions>());
+    }
     public void Map(RouteGroupBuilder routes) { }
 }
