@@ -20,6 +20,11 @@ public sealed record ConfirmCart(Custody Custody,Guid SaleId,IReadOnlyList<CartL
 public sealed record SubmitEvidence(Custody Custody,Guid SaleId,long SaleVersion,Guid TenderId,string Channel,string EvidenceReference,long AmountCentavos);
 public sealed record ResolveEvidence(Guid SaleId,long SaleVersion,Guid TenderId,bool Confirm,string Reason);
 public sealed record TenderView(Guid SaleId,long Version,Guid TenderId,string State,long PaidCentavos,long RemainingCentavos,bool FullyPaid);
+public sealed record ApproveDrawerOperation(Guid ShiftId,long ShiftVersion,Guid OperationId,string Kind,long AmountCentavos,Guid ApprovalId,string Reason);
+public sealed record BeginDrawerOperation(Custody Custody,Guid OperationId,string Kind,long AmountCentavos,Guid ApprovalId,string Reason);
+public sealed record FinishDrawerOperation(Custody Custody,Guid OperationId);
+public sealed record CancelDrawerOperation(Guid ShiftId,long ShiftVersion,Guid OperationId,string Reason);
+public sealed record DrawerOperationView(Guid OperationId,long ShiftVersion,string Kind,long AmountCentavos,string State);
 public sealed record CashIntent(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,long ReceivedCentavos);
 public sealed record CompleteCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId);
 public sealed record KitchenStep(Guid SaleId,long Version);
@@ -51,6 +56,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private sealed record Ingredient(Guid ItemId,decimal Quantity);
     private sealed record Recipe(decimal Increment,decimal Yield,IReadOnlyList<Ingredient> Ingredients);
     private sealed record Electronic(Guid Id,long Amount,string State);
+    private sealed record DrawerOperation(Guid Id,Guid Shift,long Epoch,Guid Actor,Guid Terminal,string Kind,long Amount,string Reason,Guid Approval,string State);
     private sealed record Exchange(Guid Id,Guid Shift,Guid Sale,long Epoch,Guid Actor,Guid Terminal,string Kind,long Received,long Change,long Applied,string State);
     private sealed record Tender(Guid Id,long Amount,Guid Journal);
     private sealed record Count(long Version,long Actual,long Expected);
@@ -111,7 +117,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private static Task<Order> OrderBy(Sql s,Guid id)=>s.One("SELECT sale_id,shift_id,state,version,bill_snapshot::text FROM sales_order WHERE branch_id=@b AND sale_id=@id FOR UPDATE",
         x=>new Order(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetInt64(3),JsonSerializer.Deserialize<Bill>(x.GetString(4),Json)??throw new InvalidOperationException("Invalid bill")),("id",id));
     private static void At(Order o,Shift sh,long version)=>Must(o.Shift==sh.Id&&o.Version==version&&o.State=="Confirmed","Original order custody/state/version required");
-    private static async Task NoPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_exchange WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Unresolved cash exchange");
+    private static async Task NoPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_exchange WHERE branch_id=@b AND shift_id=@id AND state='Pending' UNION ALL SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Unresolved cash exchange");
     private static async Task Clear(Sql s,Guid shift)
     {
         await NoPending(s,shift);
@@ -373,6 +379,56 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason),true);
         await s.Change("UPDATE sales_exchange SET state='Cancelled',completed_at=now(),cancelled_by=@manager,cancellation_approval_id=@approval,cancellation_reason=@reason WHERE branch_id=@b AND exchange_id=@id AND state='Pending'",("manager",manager),("approval",c.ApprovalId),("reason",reason),("id",e.Id));
         await Bump(s,sh,"Open");return View(sh,"Open");
+    },ct);
+
+    // Custody transfers only: no fabricated expense/revenue or bank settlement. Treasury counterpart
+    // and expense recognition remain ERP-policy gated. Approval is consumed before physical movement.
+    private static string TransferKind(string kind)=>kind is "CashIn" or "CashOut" or "Drop"?kind:throw new ArgumentException("Only custody cash-in/out/drop supported; expense posting unavailable");
+    private static string DrawerDigest(Shift sh,Guid operation,string kind,long amount,string reason)=>Digest(new{action="cash-operation",sh.Id,sh.Epoch,sh.Version,sh.Cashier,sh.Terminal,operation,kind,amount,reason});
+    private static async Task CheckTransfer(Sql s,Shift sh,string kind,long amount)
+    {
+        Must(amount>0,"Positive cash amount required");
+        if(kind=="CashIn")_ = checked(await Expected(s,sh)+amount);
+        else Must(await Expected(s,sh)>=amount,"Insufficient drawer cash");
+    }
+    public Task<MutationOutcome> ApproveDrawerOperationAsync(BranchScope scope,SalesRequest r,ApproveDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"approve-cash-operation",c.ShiftId,c,async(w,s,t)=>{
+        var sh=await ShiftBy(s,c.ShiftId);
+        Must(sh.State=="Open"&&sh.Version==c.ShiftVersion&&sh.Cashier!=s.Actor,"Independent current drawer approval required");
+        await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
+        await CheckTransfer(s,sh,kind,c.AmountCentavos);
+        await Approve(s,sh,null,c.ApprovalId,"cash-operation",DrawerDigest(sh,Id(c.OperationId),kind,c.AmountCentavos,reason));
+        return new ApprovalView(c.ApprovalId,"cash-operation");
+    },ct);
+    public Task<MutationOutcome> BeginDrawerOperationAsync(BranchScope scope,SalesRequest r,BeginDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"drawer-operation-intent",c.Custody.ShiftId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
+        await CheckTransfer(s,sh,kind,c.AmountCentavos);
+        await CheckApproval(s,sh,null,c.ApprovalId,"cash-operation",DrawerDigest(sh,Id(c.OperationId),kind,c.AmountCentavos,reason),true);
+        await s.Change("INSERT INTO sales_drawer_operation(branch_id,operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,state,approval_id,created_at) VALUES(@b,@id,@shift,@epoch,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now())",("id",c.OperationId),("shift",sh.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("kind",kind),("amount",c.AmountCentavos),("reason",reason),("approval",c.ApprovalId));
+        await Bump(s,sh,"Open");
+        return new DrawerOperationView(c.OperationId,checked(sh.Version+1),kind,c.AmountCentavos,"Pending");
+    },ct);
+    private static Task<DrawerOperation> DrawerOperationBy(Sql s,Guid id)=>s.One("SELECT operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,approval_id,state FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id FOR UPDATE",x=>new DrawerOperation(x.GetGuid(0),x.GetGuid(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetString(5),x.GetInt64(6),x.GetString(7),x.GetGuid(8),x.GetString(9)),("id",id));
+    private static void PendingDrawer(Shift sh,DrawerOperation operation)=>Must(operation.State=="Pending"&&operation.Shift==sh.Id&&operation.Epoch==sh.Epoch&&operation.Actor==sh.Cashier&&operation.Terminal==sh.Terminal,"Pending drawer operation mismatch");
+    public Task<MutationOutcome> CompleteDrawerOperationAsync(BranchScope scope,SalesRequest r,FinishDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"drawer-operation-complete",c.Custody.ShiftId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);var operation=await DrawerOperationBy(s,c.OperationId);PendingDrawer(sh,operation);
+        await CheckTransfer(s,sh,operation.Kind,operation.Amount);
+        await Move(s,sh,operation.Id,operation.Kind,operation.Amount,(short)(operation.Kind=="CashIn"?1:-1),operation.Reason);
+        await s.Change("UPDATE sales_drawer_operation SET state='Applied',completed_at=now() WHERE branch_id=@b AND operation_id=@id AND state='Pending'",("id",operation.Id));
+        await Bump(s,sh,"Open");
+        // Source-linked custody event, no claim of an accounting journal.
+        await w.AppendEventAsync("sales.drawer-operation",JsonSerializer.Serialize(new{operationId=operation.Id,shiftId=sh.Id},Json),t);
+        return new DrawerOperationView(operation.Id,checked(sh.Version+1),operation.Kind,operation.Amount,"Applied");
+    },ct);
+    // A separate manager action certifies no physical transfer occurred or it was fully returned.
+    // If unresolved, leave Pending: neither count nor another exchange may proceed.
+    public Task<MutationOutcome> CancelDrawerOperationAsync(BranchScope scope,SalesRequest r,CancelDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"drawer-operation-cancel",c.ShiftId,c,async(w,s,t)=>{
+        var sh=await ShiftBy(s,c.ShiftId);var operation=await DrawerOperationBy(s,c.OperationId);PendingDrawer(sh,operation);
+        Must(sh.State=="Open"&&sh.Version==c.ShiftVersion&&sh.Cashier!=s.Actor,"Independent current manager required");
+        var reason=Reason(c.Reason);
+        await s.Change("UPDATE sales_drawer_operation SET state='Cancelled',completed_at=now(),cancelled_by=@actor,cancellation_reason=@reason WHERE branch_id=@b AND operation_id=@id AND state='Pending'",("actor",s.Actor),("reason",reason),("id",operation.Id));
+        w.AppendAudit("sales.drawer-operation-cancel",operation.Id.ToString("D"),reason,r.SourceId.ToString("D"));
+        await Bump(s,sh,"Open");
+        return new DrawerOperationView(operation.Id,checked(sh.Version+1),operation.Kind,operation.Amount,"Cancelled");
     },ct);
 
 }
