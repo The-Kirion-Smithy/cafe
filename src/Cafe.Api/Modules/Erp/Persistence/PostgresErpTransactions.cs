@@ -87,9 +87,9 @@ public sealed class PostgresErpTransactions : IErpTransactions
         Required(source); Required(work.Scope.SessionId);
         if (work.Scope.Feature != (operation is "receive" or "return" ? "erp" : "sales")) throw new UnauthorizedAccessException();
         var sql = new Sql(work,ct);
-        // Conservative first slice: serialize ERP changes per branch. All caller operations must
-        // acquire ERP before branch outbox sequencing. Serializable conflicts require full outer retry.
-        await sql.Run("SELECT pg_advisory_xact_lock(hashtextextended(CAST(@branch AS text), 7302))");
+        // W04 dispatch 03 locks the authoritative branch row before business work.
+        // Reuse that row lock, not a competing advisory lock. Retry serializable conflicts outside.
+        await sql.One("SELECT \"Id\" FROM branches WHERE \"Id\"=@branch FOR UPDATE",r=>r.GetGuid(0));
         var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { actor = sql.Actor, branch = sql.Branch, operation, command }, Json)));
         var prior = await sql.Read("SELECT digest,result FROM erp_operation_receipt WHERE branch_id=@branch AND operation=@op AND source_event_id=@source",
@@ -199,8 +199,8 @@ public sealed class PostgresErpTransactions : IErpTransactions
             var effects=new List<StockEffect>();
             foreach(var (d,b,next) in changes)
             {
-                await s.Changed("INSERT INTO erp_stock_reservation(branch_id,order_id,location_id,item_id,quantity,consumed,released) VALUES(@branch,@order,@location,@item,@q,0,0)",
-                    ("order",c.OrderId),("location",d.Key.LocationId),("item",d.Key.ItemId),("q",d.Quantity));
+                await s.Changed("INSERT INTO erp_stock_reservation(branch_id,order_id,location_id,item_id,quantity,consumed,released,recipe_snapshot) VALUES(@branch,@order,@location,@item,@q,0,0,@snapshot)",
+                    ("order",c.OrderId),("location",d.Key.LocationId),("item",d.Key.ItemId),("q",d.Quantity),("snapshot",c.SnapshotId.ToString("D")));
                 effects.Add(await Move(s,d.Key,b,next,c.SourceId,"reserve",c.OrderId,null,null));
             }
             return new(effects,null,0);
