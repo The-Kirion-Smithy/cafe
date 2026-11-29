@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
-      - name: Generate snapshot in disposable checkout only
+      - name: Verify EF snapshot in disposable checkout only
         shell: bash
         run: |
           set -euo pipefail
@@ -25,11 +25,8 @@ jobs:
           dotnet add src/Cafe.Api/Cafe.Api.csproj package Microsoft.EntityFrameworkCore.Design --version 10.0.0 --no-restore
           dotnet add src/Cafe.Api/Cafe.Api.csproj package System.Security.Cryptography.Pkcs --version 9.0.21 --no-restore
           dotnet restore src/Cafe.Api/Cafe.Api.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all
-          /tmp/cafe-tools/dotnet-ef migrations add SnapshotProbe --project src/Cafe.Api --output-dir Persistence/Generated
+          /tmp/cafe-tools/dotnet-ef migrations has-pending-model-changes --project src/Cafe.Api | tee evidence-model/verification.txt
           cp src/Cafe.Api/Persistence/Generated/*ModelSnapshot.cs evidence-model/
-          echo SNAPSHOT_BEGIN
-          cat evidence-model/*ModelSnapshot.cs
-          echo SNAPSHOT_END
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

@@ -15,7 +15,14 @@ builder.Services.AddAntiforgery(o=>{o.HeaderName="X-CSRF-TOKEN";o.Cookie.Name="_
 builder.Services.AddRateLimiter(o=>{o.RejectionStatusCode=429;o.AddPolicy("login",c=>System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(c.Connection.RemoteIpAddress?.ToString()??"unknown",_=>new(){PermitLimit=10,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));});
 builder.Services.AddSignalR();
 
-ICafeModule[] modules = []; // W04 explicit registration only; business features disabled
+List<ICafeModule> modules = [];
+#if CAFE_ERP_MODULE
+modules.Add(new Cafe.Api.Modules.Erp.ErpModule());
+#endif
+#if CAFE_SALES_MODULE
+modules.Add(new Cafe.Api.Modules.Sales.SalesModule());
+#endif
+// Only internal service registration. Business routes remain disabled until explicit qualification.
 foreach(var module in modules) module.Register(builder.Services);
 var app = builder.Build();
 app.UseExceptionHandler();
@@ -68,6 +75,6 @@ api.MapGet("/platform/outbox/{branchId:guid}",async (Guid branchId,long after,Ht
  if(page.Where((e,i)=>e.Sequence!=after+1+i).Any() || (page.Count==0 && after<watermark)) return Results.Conflict(new {code="cursor_gap"});
  return Results.Ok(new {events=page,next=page.Count==0?after:page[^1].Sequence});
 });
-foreach(var module in modules) module.Map(api);
+// Do not call module.Map until each authorized route and feature has passed integrated qualification.
 app.Run();
 public partial class Program { }
