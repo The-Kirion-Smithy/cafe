@@ -6,12 +6,12 @@ export type Feature={feature:string;enabled:boolean;available:boolean};
 export type Effective={branchId:string;features:Feature[];permissions:Permission[]};
 export type Role={roleId:string;name:string;permissions:Permission[]};
 export type Member={actorId:string;username:string;displayName:string;roleId:string|null;isOwner:boolean};
-export type Admin={roles:Role[];members:Member[];features:Feature[]};
+export type Admin={roles:Role[];members:Member[];features:Feature[];permissionCatalog?:Permission[]};
 export class ApiError extends Error {
  constructor(public status:number){super(({0:'Connection lost or response uncertain. Recheck server state before retrying.',400:'Invalid request. Review the entered values.',401:'Session expired or credentials invalid.',403:'Access denied. Permissions may have changed.',409:'Conflict. Refresh server state before retrying.',429:'Too many attempts. Try again later.'} as Record<number,string>)[status]??'Service unavailable or unexpected response.');}
 }
 const root='/api/v1';
-async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,signal?:AbortSignal):Promise<T>{
+export async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,signal?:AbortSignal):Promise<T>{
  try{
   const response=await fetch(root+path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{}),...(csrf?{'X-CSRF-TOKEN':csrf}:{})},body:body===undefined?undefined:JSON.stringify(body)});
   if(!response.ok)throw new ApiError(response.status);
@@ -20,7 +20,7 @@ async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,si
   return await response.json() as T;
  }catch(error){if(error instanceof ApiError)throw error;throw new ApiError(0);}
 }
-async function change<T>(path:string,method:string,body?:unknown):Promise<T>{
+export async function change<T>(path:string,method:string,body?:unknown):Promise<T>{
  const {token}=await request<{token:string}>('/auth/csrf');
  if(typeof token!=='string'||!token)throw new ApiError(502);
  return request<T>(path,method,body,token);
