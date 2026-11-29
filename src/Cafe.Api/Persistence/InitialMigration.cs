@@ -2,7 +2,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 namespace Cafe.Api.Persistence;
 [DbContext(typeof(CafeDbContext))]
-[Migration("202611300001_Platform")]
+[Migration("20261130000100_Platform")]
 public sealed class InitialMigration : Migration
 {
  protected override void Up(MigrationBuilder m) => m.Sql("""
