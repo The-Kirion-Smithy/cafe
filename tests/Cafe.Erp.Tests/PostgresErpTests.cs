@@ -22,6 +22,7 @@ public sealed class PostgresErpTests
         public Guid Branch {get;}=Id();
         public Guid Actor {get;}=Id();
         public Guid Session {get;}=Id();
+        public Guid Manager {get;}=Id();
         public StockKey Key {get;}=new(Id(),Id());
         public Guid Inventory {get;}=Id();
         public Guid ReceiptControl {get;}=Id();
@@ -52,6 +53,9 @@ public sealed class PostgresErpTests
                 await db.Database.MigrateAsync();
                 db.Branches.Add(new(f.Branch));
                 db.Members.Add(new(f.Branch,f.Actor,true));
+                db.Members.Add(new(f.Branch,f.Manager,true));
+                db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve_void"));
+                db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 foreach(var feature in new[]{"erp","sales"})
                 {
@@ -123,8 +127,8 @@ public sealed class PostgresErpTests
         Assert.Equal(17m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(2550L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(consumed.Effects[0],(await f.Consume(prep)).Effects[0]);
-        await f.Return(new(Id(),consumed.Effects[0].MovementId,3,4,Id(),Id(),"physical return",Day));
-        await f.Reverse(new(Id(),tender.JournalId!.Value,reserve.OrderId,5000,Id(),Id(),"full cash reversal",Day));
+        await f.Return(new(Id(),consumed.Effects[0].MovementId,3,4,Id(),f.Manager,"physical return",Day));
+        await f.Reverse(new(Id(),tender.JournalId!.Value,reserve.OrderId,5000,Id(),f.Manager,"full cash reversal",Day));
         Assert.Equal(first.Effects[0],(await f.Receive(receipt)).Effects[0]);
         Assert.Equal(20m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
@@ -164,7 +168,7 @@ public sealed class PostgresErpTests
         var receipt=new ReceiveStock(Id(),f.Key,3,300,0,Day);await f.Receive(receipt);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Receive(receipt with {CostCentavos=301}));
         var sale=Id();var tender=await f.Post(new(Id(),sale,TenderPosting.Cash,600,Day));
-        var rev=new ReverseTender(Id(),tender.JournalId!.Value,sale,599,Id(),Id(),"full only",Day);
+        var rev=new ReverseTender(Id(),tender.JournalId!.Value,sale,599,Id(),f.Manager,"full only",Day);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Reverse(rev));
         await f.Run("UPDATE erp_period SET locked=true WHERE branch_id=@b");
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Reverse(rev with {ApprovedAmountCentavos=600}));
@@ -210,7 +214,7 @@ public sealed class PostgresErpTests
         var consumed=await f.Consume(new(Id(),reserve.OrderId,Day));
         Assert.Equal(200L,consumed.CostCentavos);
         await f.Receive(new(Id(),f.Key,2,1000,3,Day));
-        var ret=new ReturnStock(Id(),consumed.Effects[0].MovementId,1,4,Id(),Id(),"return inspected",Day);
+        var ret=new ReturnStock(Id(),consumed.Effects[0].MovementId,1,4,Id(),f.Manager,"return inspected",Day);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Return(ret));
         var full=ret with {ApprovedQuantity=2};
         var returned=await f.Return(full);
@@ -242,6 +246,75 @@ public sealed class PostgresErpTests
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
         Assert.Equal(99L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Zero_value_movements_have_explicit_disposition_and_no_fabricated_journal()
+    {
+        await using var f=await Fixture.Create();
+        var zero=new ReceiveStock(Id(),f.Key,1,0,0,Day);
+        var free=await f.Receive(zero);
+        Assert.Null(free.JournalId);
+        Assert.Equal("zero_value_no_journal",free.PostingDisposition);
+        Assert.Equal(free.Effects[0],(await f.Receive(zero)).Effects[0]);
+        var order=f.Demand(1,1);await f.Reserve(order);
+        var prep=await f.Consume(new(Id(),order.OrderId,Day));
+        Assert.Null(prep.JournalId);
+        var returned=await f.Return(new(Id(),prep.Effects[0].MovementId,1,3,Id(),f.Manager,"free return",Day));
+        Assert.Equal("zero_value_no_journal",returned.PostingDisposition);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(3L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b AND reason LIKE 'zero_value_no_journal%' AND journal_id IS NULL"));
+        await f.Receive(new(Id(),f.Key,5,3,4,Day));
+        long sum=0;
+        for(int n=0;n<6;n++)
+        {
+            var demand=f.Demand(1,5+n*2);await f.Reserve(demand);
+            var issue=await f.Consume(new(Id(),demand.OrderId,Day));
+            sum=checked(sum+issue.CostCentavos);
+            if(issue.CostCentavos==0) Assert.Equal("zero_value_no_journal",issue.PostingDisposition);
+        }
+        Assert.Equal(3L,sum);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Inventory)));
+    }
+
+    [Fact]
+    public async Task Quantity_overflow_and_canonical_reservation_replay_preserve_rows()
+    {
+        await using var f=await Fixture.Create();
+        var receipt=new ReceiveStock(Id(),f.Key,StockRules.MaxQuantity,1,0,Day);
+        await f.Receive(receipt);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Receive(new(Id(),f.Key,0.000001m,1,1,Day)));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(()=>f.Receive(new(Id(),f.Key,0.0000001m,1,1,Day)));
+        Assert.Equal(StockRules.MaxQuantity,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        var demand=new ReserveStock(Id(),Id(),Id(),new[]{new StockDemand(f.Key,1,1),new StockDemand(f.Key,2,1)});
+        var first=await f.Reserve(demand);
+        Assert.Equal(first.Effects[0],(await f.Reserve(demand with {Demand=new[]{new StockDemand(f.Key,3,1)}})).Effects[0]);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Reserve(demand with {SnapshotId=Id()}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Reserve(demand with {SourceId=Id(),OrderId=Id(),Demand=new[]{new StockDemand(f.Key,1,1),new StockDemand(f.Key,2,2)}}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Release(new(demand.SourceId,demand.OrderId,Day)));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
+        Assert.Equal(3m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Concurrent_full_reversal_and_unqualified_manager_are_refused()
+    {
+        await using var f=await Fixture.Create();
+        var sale=Id();var original=await f.Post(new(Id(),sale,TenderPosting.Cash,500,Day));
+        var request=new ReverseTender(Id(),original.JournalId!.Value,sale,500,Id(),Id(),"void",Day);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Reverse(request));
+        var valid=request with {ApproverId=f.Manager};
+        async Task<bool> Attempt(ReverseTender command)
+        {
+            try {await f.Reverse(command);return true;}
+            catch(InvalidOperationException){return false;}
+            catch(PostgresException e) when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
+        }
+        var wins=await Task.WhenAll(Attempt(valid),Attempt(valid with {SourceId=Id(),ApprovalId=Id()}));
+        Assert.Single(wins.Where(x=>x));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
     }
 
     [Fact]
