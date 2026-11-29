@@ -181,7 +181,13 @@ def run(expect_modules,seed_browser=False):
     approval=uid()
     sale(cashier,"close",{"custody":custody(4),"approvalId":None,"reason":"Short 100"},409)
     sale(manager,"approve-close",{"shiftId":shift,"countVersion":4,"approvalId":approval,"reason":"Short 100"})
+    if cart:
+        choices=cashier.call(q+"/sales/approvals")
+        assert len(choices)==1 and choices[0]["approvalId"]==approval and choices[0]["reason"]=="Short 100" and choices[0]["shiftVersion"]==4
+        assert "expectedCentavos" not in choices[0] and "managerSessionId" not in choices[0]
+        kitchen.call(q+"/sales/approvals",expect=403)
     assert sale(cashier,"close",{"custody":custody(4),"approvalId":approval,"reason":"Short 100"})["state"]=="Closed"
+    if cart: assert cashier.call(q+"/sales/approvals")==[]
     assert db(f"SELECT quantity::text||'|'||reserved::text||'|'||value_centavos FROM erp_stock_balance WHERE branch_id='{branch}'")=="8.000000|0.000000|800"
     assert db(f"SELECT expected_centavos||'|'||actual_centavos FROM sales_count WHERE branch_id='{branch}'")=="30000|29900"
     assert db(f"SELECT approved_by FROM sales_close WHERE branch_id='{branch}'")==manager_id
@@ -266,6 +272,8 @@ def run(expect_modules,seed_browser=False):
         operation=uid(); approval=uid(); reason="Synthetic vault transfer"
         review=manager.call(q+"/sales/drawer-review")[0]
         sale(manager,"approve-cash-operation",{"shiftId":shift,"shiftVersion":review["shiftVersion"],"operationId":operation,"kind":"Drop","amountCentavos":3000,"approvalId":approval,"reason":reason})
+        choices=cashier.call(q+"/sales/approvals")
+        assert len(choices)==1 and choices[0]["operationId"]==operation and choices[0]["amountCentavos"]==3000 and choices[0]["kind"]=="Drop"
         sale(cashier,"drawer-operation-intent",{"custody":cur(),"operationId":operation,"kind":"Drop","amountCentavos":3000,"approvalId":approval,"reason":reason})
         assert cashier.call(q+"/sales/drawer-operations")[0]["state"]=="Pending"
         sale(cashier,"count",{"custody":cur(),"actualCentavos":50000},409)
@@ -281,5 +289,10 @@ def run(expect_modules,seed_browser=False):
         sale(cashier,"close",{"custody":cur(),"approvalId":None,"reason":""})
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['clearing']}'")=="7000"
         print("Named multi-line recipe cart, partial clearing + cash, drawer drop/cancel and reconciliation PASS")
+    owner.call(devices+"/"+device+"/revoke","POST",{},204)
+    cashier.call(devices+"/current",expect=403)
+    cashier.call(q+"/sales/registers",expect=403)
+    cashier.call(q+"/sales/current-shift",expect=403)
+    print("Device revocation and cashier approval discovery PASS")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");p.add_argument("--seed-browser",action="store_true");args=p.parse_args();run(args.expect_modules,args.seed_browser)

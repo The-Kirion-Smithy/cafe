@@ -1,4 +1,4 @@
-name: W04 pinned R04 browser corrective diagnostic
+name: W04 pinned R05 browser corrective diagnostic
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
@@ -27,11 +27,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: dbd04329aa14a0593755d7dc048bd92d45ca7470
+          ref: 192b6d0d181849efb2c48fd605c9e137a1967038
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8e44899608aae508dda0c71fce8ae35b5f12f672
+          ref: c1b02f29a09c77033881cbfee178e7e503f54c4f
           path: web-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -39,9 +39,9 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r04-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r05-sha.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only be1fe7da9ad428fb132848b7407f7882a5860742 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only 936f19039a1892638f3060b8fa1771ade0fbee03 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
@@ -128,11 +128,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: dbd04329aa14a0593755d7dc048bd92d45ca7470
+          ref: 192b6d0d181849efb2c48fd605c9e137a1967038
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8e44899608aae508dda0c71fce8ae35b5f12f672
+          ref: c1b02f29a09c77033881cbfee178e7e503f54c4f
           path: web-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -140,9 +140,9 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r04-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r05-sha.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only be1fe7da9ad428fb132848b7407f7882a5860742 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only 936f19039a1892638f3060b8fa1771ade0fbee03 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
