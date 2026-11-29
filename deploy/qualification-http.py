@@ -58,12 +58,13 @@ def run(expect_modules,seed_browser=False):
     permissions=owner.call(path+"/permissions")["permissions"]
     workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in permissions)
     cart=any(x["feature"]=="sales" and x["action"]=="confirm-cart" for x in permissions)
+    finance=any(x["feature"]=="erp" and x["action"]=="ar_originate" for x in permissions)
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
-    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else []),authenticate=not seed_browser)
-    buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else [])])
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else []),authenticate=not seed_browser)
+    buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else []) + (["ar_originate"] if finance else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
-    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing"]}
+    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable"]}
     supplier=uid()
     if not workspace:
         db(f"""BEGIN;
@@ -73,7 +74,7 @@ def run(expect_modules,seed_browser=False):
         COMMIT;""")
     db(f"""BEGIN;
     INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
-    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender")])};
+    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
     COMMIT;""")
     day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
@@ -220,7 +221,7 @@ def run(expect_modules,seed_browser=False):
         assert sum(x["debitCentavos"] for x in lines)==sum(x["creditCentavos"] for x in lines)
         cashier.call(q+"/erp/documents",expect=403)
         print("Actual procurement, stock and journal read projections PASS")
-    print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS; AR origination not enabled")
+    print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS")
     if cart:
         assert workspace
         ingredient=uid(); variant2=uid(); rev2=uid(); recipe2=uid(); rv2=uid()
@@ -289,6 +290,39 @@ def run(expect_modules,seed_browser=False):
         sale(cashier,"close",{"custody":cur(),"approvalId":None,"reason":""})
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['clearing']}'")=="7000"
         print("Named multi-line recipe cart, partial clearing + cash, drawer drop/cancel and reconciliation PASS")
+    if finance:
+        customer=uid()
+        setup("party",{"partyId":customer,"name":"Synthetic named customer","supplier":False,"customer":True,"active":True,"expected":None})
+        cmd={"sourceId":uid(),"documentId":uid(),"customerId":customer,"reference":"SYNTHETIC-AR-01","amountCentavos":600,"expectedPolicyVersion":1,"approvalId":uid(),"reason":"Synthetic documented non-fiscal obligation","businessDate":day}
+        assert owner.call(q+"/erp/credit-policy") is None
+        erp(buyer,"request-receivable",{"command":cmd},409)
+        # Explicit synthetic approved policy setup only; no ordinary runtime policy mutation.
+        db(f"INSERT INTO erp_credit_policy(branch_id,enabled,max_customer_outstanding_centavos,version,policy_reference,approved_by,approved_at) VALUES('{branch}',true,1000,1,'Synthetic qualification policy','{manager_id}',now())")
+        assert owner.call(q+"/erp/credit-policy")["version"]==1
+        erp(buyer,"request-receivable",{"command":cmd})
+        request=buyer.call(q+"/erp/credit-requests")[0]
+        assert request["state"]=="pending" and request["command"]["documentId"]==cmd["documentId"]
+        assert manager.call(q+"/erp/credit-approval-queue")[0]["requestedBy"]==buyer_id
+        cashier.call(q+"/erp/credit-requests",expect=403)
+        buyer.call(q+"/erp/credit-approval-queue",expect=403)
+        erp(buyer,"approve-receivable",{"requesterId":buyer_id,"command":cmd},403)
+        erp(manager,"approve-receivable",{"requesterId":buyer_id,"command":dict(cmd,amountCentavos=601)},403)
+        erp(manager,"approve-receivable",{"requesterId":buyer_id,"command":cmd})
+        approved=buyer.call(q+"/erp/credit-requests")[0]
+        assert approved["state"]=="approved"
+        erp(buyer,"originate-receivable",dict(cmd,amountCentavos=601),403)
+        payload={"key":uid(),"command":cmd}
+        result=buyer.call(q+"/erp/originate-receivable","POST",payload)
+        assert result["result"]["journalId"] and not result["replayed"]
+        assert buyer.call(q+"/erp/originate-receivable","POST",payload)["replayed"]
+        assert buyer.call(q+"/erp/credit-requests")[0]["state"]=="originated"
+        invoice=owner.call(q+"/erp/credit-invoices")[0]
+        assert invoice["principalCentavos"]==600 and invoice["outstandingCentavos"]==600
+        erp(buyer,"allocate",{"allocationId":uid(),"documentId":cmd["documentId"],"partyId":customer,"kind":2,"amountCentavos":250,"expectedVersion":0,"actualPaidDate":day})
+        assert owner.call(q+"/erp/credit-invoices")[0]["outstandingCentavos"]==350
+        assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['receivable']}'")=="350"
+        erp(buyer,"request-receivable",{"command":dict(cmd,sourceId=uid(),documentId=uid(),approvalId=uid(),reference="OVER-CAP",amountCentavos=651)},409)
+        print("Named AR request, independent approval, exact origin/replay, cap and partial collection PASS")
     owner.call(devices+"/"+device+"/revoke","POST",{},204)
     cashier.call(devices+"/current",expect=403)
     cashier.call(q+"/sales/registers",expect=403)

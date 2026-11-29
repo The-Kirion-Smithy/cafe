@@ -30,7 +30,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 49c6d9ba36df177c4a1da7dda2982ef946b03a49
+          ref: 4bb47ae008b5ec64c83b0fc975912ab51045e103
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
