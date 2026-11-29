@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Cafe.Api.Platform;
@@ -19,8 +20,17 @@ public sealed record PostTender(Guid SourceId, Guid SaleId, TenderPosting Kind, 
 public sealed record ReverseTender(Guid SourceId, Guid OriginalJournalId, Guid SaleId, long ApprovedAmountCentavos, Guid ApprovalId, Guid ApproverId,
     string Reason, DateOnly BusinessDate);
 public sealed record StockEffect(Guid MovementId, StockKey Key, decimal QuantityDelta, decimal ReservedDelta,
-    long ValueDeltaCentavos, long Version);
-public sealed record ErpResult(IReadOnlyList<StockEffect> Effects, Guid? JournalId, long CostCentavos);
+    long ValueDeltaCentavos, long Version)
+{
+    public string PostingDisposition => ValueDeltaCentavos != 0 ? "monetary_posted" :
+        QuantityDelta != 0 ? "zero_value_no_journal" : "reservation_nonfinancial";
+}
+public sealed record ErpResult(IReadOnlyList<StockEffect> Effects, Guid? JournalId, long CostCentavos)
+{
+    public string PostingDisposition => JournalId.HasValue ? "monetary_posted" :
+        Effects.Count == 0 ? "no_stock_effect" :
+        Effects.Any(e => e.QuantityDelta != 0) ? "zero_value_no_journal" : "reservation_nonfinancial";
+}
 
 // Internal server-only contract. Source IDs are durable business events, not arbitrary request keys.
 // Caller owns authorization of the business transition, approved manager identity, immutable BOM and
