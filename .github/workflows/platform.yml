@@ -1,7 +1,7 @@
 name: Platform qualification
 on:
   push:
-    branches: ['forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration']
+    branches: ['forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration','forge/cafe-r1-rehearsal-*']
   pull_request:
     branches: ['forge/cafe-erp-r1-integration']
 permissions:
@@ -45,7 +45,7 @@ jobs:
           dotnet list src/Cafe.Api/Cafe.Api.csproj package --include-transitive --vulnerable --format json > evidence/dependency-audit.json
           dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           test -f tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj
-          if [[ "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' || "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" != forge/cafe-r1-w04-platform ]]; then
             test -f tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj
             test -f tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj
           fi
@@ -53,7 +53,7 @@ jobs:
             name="$(basename "$p" .csproj)"
             dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all
             dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"
-            python3 -c 'import sys,xml.etree.ElementTree as E; c=E.parse(sys.argv[1]).find(".//{*}Counters"); assert c is not None and int(c.attrib["executed"])>0 and int(c.attrib["failed"])==0' "evidence/$name.trx"
+            python3 -c 'import sys,xml.etree.ElementTree as E; c=E.parse(sys.argv[1]).find(".//{*}Counters"); assert c is not None and int(c.attrib["executed"])>0 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0' "evidence/$name.trx"
           done < <(find tests -name '*.Tests.csproj' | sort)
       - name: Host migration and readiness
         shell: bash
@@ -64,6 +64,22 @@ jobs:
           trap 'kill $! || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:5080/health/ready
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/v1/platform/access/00000000-0000-0000-0000-000000000000/sales/execute)" = 401
+      - name: Named authentication and IAM HTTPS qualification
+        shell: bash
+        env:
+          CAFE_BOOTSTRAP_USERNAME: ci-owner
+          CAFE_BOOTSTRAP_PASSWORD: Synthetic-CI-owner-2026!
+          CAFE_BOOTSTRAP_DISPLAY_NAME: CI Owner
+          CAFE_BOOTSTRAP_BRANCH: CI Branch
+        run: |
+          set -euo pipefail
+          dotnet run --no-build -c Release --project src/Cafe.Api -- --bootstrap-owner
+          if dotnet run --no-build -c Release --project src/Cafe.Api -- --bootstrap-owner > evidence/bootstrap-repeat.log 2>&1; then exit 1; fi
+          dotnet dev-certs https -ep /tmp/cafe-ci.pfx -p synthetic-cert-only
+          ASPNETCORE_URLS=https://localhost:5443 ASPNETCORE_Kestrel__Certificates__Default__Path=/tmp/cafe-ci.pfx ASPNETCORE_Kestrel__Certificates__Default__Password=synthetic-cert-only dotnet run --no-build -c Release --project src/Cafe.Api > evidence/iam-host.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready
+          python3 deploy/iam-smoke.py | tee evidence/iam-smoke.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

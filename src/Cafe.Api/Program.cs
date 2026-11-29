@@ -23,7 +23,9 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
 app.Use(async (context,next)=>{
- if(context.Request.Path.StartsWithSegments("/api/v1") && !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) && !HttpMethods.IsOptions(context.Request.Method))
+ if(context.Request.Path.StartsWithSegments("/hubs/platform") && context.Request.Headers.TryGetValue("Origin",out var origin) && origin.ToString() != $"{context.Request.Scheme}://{context.Request.Host}")
+ {context.Response.StatusCode=403;return;}
+ if((context.Request.Path.StartsWithSegments("/api/v1") || context.Request.Path.StartsWithSegments("/hubs/platform")) && !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) && !HttpMethods.IsOptions(context.Request.Method))
  {
   try {await context.RequestServices.GetRequiredService<Microsoft.AspNetCore.Antiforgery.IAntiforgery>().ValidateRequestAsync(context);}
   catch(Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException){context.Response.StatusCode=400;await context.Response.WriteAsJsonAsync(new{code="csrf_invalid"});return;}

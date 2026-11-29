@@ -45,7 +45,10 @@ public static class IamEndpoints
   var verified=Hasher.VerifyHashedPassword(u??Dummy,u?.PasswordHash??DummyHash,request.Password);
   if(u is null||verified==PasswordVerificationResult.Failed) return Results.Unauthorized();
   var token=SessionTokens.Generate();var expires=DateTimeOffset.UtcNow.AddHours(8);
-  db.Sessions.Add(new(Guid.NewGuid(),u.Id,SessionTokens.Digest(token),expires,false));
+  var sessionId=Guid.NewGuid();
+  db.Sessions.Add(new(sessionId,u.Id,SessionTokens.Digest(token),expires,false));
+  var branches=await db.Members.Where(m=>m.ActorId==u.Id&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
+  foreach(var branch in branches)db.Audits.Add(new(Guid.NewGuid(),u.Id,branch,"iam","login","session",sessionId.ToString(),"Named login",c.TraceIdentifier,DateTimeOffset.UtcNow));
   await db.SaveChangesAsync(ct);
   c.Response.Cookies.Append(CookieName,token,Cookie(expires));
   return Results.Ok(new SessionDto(u.Id,u.Username,u.DisplayName,expires));
@@ -60,7 +63,11 @@ public static class IamEndpoints
  private static async Task<IResult> Logout(HttpContext c,CafeDbContext db,CancellationToken ct,bool all)
  {
   var actor=Actor(c);var session=SessionId(c);
+  await using var tx=await db.Database.BeginTransactionAsync(ct);
   await db.Sessions.Where(s=>s.ActorId==actor&&(all||s.Id==session)).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
+  var branches=await db.Members.Where(m=>m.ActorId==actor&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
+  foreach(var branch in branches)db.Audits.Add(new(Guid.NewGuid(),actor,branch,"iam",all?"revoke-all":"logout","session",session.ToString(),"Session revocation",c.TraceIdentifier,DateTimeOffset.UtcNow));
+  await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
   c.Response.Cookies.Delete(CookieName,Cookie());return Results.NoContent();
  }
  private static async Task<bool> Member(CafeDbContext db,HttpContext c,Guid branch,CancellationToken ct)=>
