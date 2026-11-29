@@ -23,7 +23,7 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  await page.getByLabel('Role name').fill(name);await page.getByRole('checkbox',{name:'Read committed outbox'}).check();await page.getByRole('button',{name:'Create role',exact:true}).click();
  await expect(page.getByRole('button',{name:'Edit '+name})).toBeVisible();
  await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Display name').fill('QA cashier '+suffix);
- await page.getByLabel('Initial password').fill(secret);await page.getByLabel('Role',{exact:true}).selectOption({label:name});
+ await page.getByLabel('Initial password').fill(secret);const roleSelect=page.getByRole('combobox',{name:'Role',exact:true});await expect(roleSelect.getByRole('option',{name,exact:true})).toHaveCount(1);await roleSelect.selectOption({label:name});
  await page.getByRole('button',{name:'Create user'}).click();await expect(page.getByText('QA cashier '+suffix,{exact:true})).toBeVisible();
  const branch=await page.getByLabel('Authorized branch').inputValue();
  expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/platform',{data:{enabled:false}})).status()).toBe(400);
