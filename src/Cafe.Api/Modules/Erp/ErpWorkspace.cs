@@ -1,3 +1,4 @@
+#if CAFE_QUALIFICATION_BUSINESS
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -83,3 +84,4 @@ public static class ErpWorkspace
         }));
     }
 }
+#endif
