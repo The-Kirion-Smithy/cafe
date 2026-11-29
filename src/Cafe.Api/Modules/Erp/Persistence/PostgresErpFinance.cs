@@ -95,11 +95,12 @@ public sealed partial class PostgresErpTransactions
 
     private static OriginateReceivable NormalizeAr(OriginateReceivable c)
     {
+        ArgumentNullException.ThrowIfNull(c);
         Required(c.SourceId);Required(c.DocumentId);Required(c.CustomerId);Required(c.ApprovalId);
         PositiveMoney(c.AmountCentavos);Version(c.ExpectedPolicyVersion);
         return c with{Reference=FinanceReference(c.Reference),Reason=FinanceReason(c.Reason)};
     }
-    private static async Task ValidateAr(Sql s,OriginateReceivable c)
+    private static async Task<Mapping> ValidateAr(Sql s,OriginateReceivable c)
     {
         await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@customer AND customer AND active FOR SHARE",r=>r.GetGuid(0),("customer",c.CustomerId));
         var policy=await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@branch AND enabled AND length(trim(policy_reference))>0 FOR UPDATE",
@@ -109,15 +110,15 @@ public sealed partial class PostgresErpTransactions
         if(outstanding+c.AmountCentavos>policy.Limit)throw new InvalidOperationException("Approved customer credit limit exceeded");
         if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_credit_invoice WHERE branch_id=@branch AND customer_id=@customer AND normalized_reference=@reference)",r=>r.GetBoolean(0),("customer",c.CustomerId),("reference",c.Reference)))
             throw new InvalidOperationException("Duplicate credit document reference");
-        await Mapped(s,"ar_invoice");
+        return await Mapped(s,"ar_invoice");
     }
     public Task<ErpResult> ApproveReceivableAsync(PlatformWork w,ApproveReceivable c,CancellationToken ct)
     {
         Scope(w,"approve_finance");Required(c.RequesterId);
         c=c with{Command=NormalizeAr(c.Command)};
         return Execute(w,"proc_approve_ar",c.SourceId,c,async s=>{
-            await ValidateAr(s,c.Command);
-            await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,"ar_originate",c.Command);
+            var map=await ValidateAr(s,c.Command);
+            await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,"ar_originate",new{Command=c.Command,Map=map});
             return Document();
         },ct);
     }
@@ -125,10 +126,10 @@ public sealed partial class PostgresErpTransactions
     {
         Scope(w,"ar_originate");c=NormalizeAr(c);
         return Execute(w,"proc_ar_origin",c.SourceId,c,async s=>{
-            await ValidateAr(s,c);
-            var approval=await ConsumeFinanceApproval(s,c.ApprovalId,"ar_originate",c);
+            var map=await ValidateAr(s,c);
+            var approval=await ConsumeFinanceApproval(s,c.ApprovalId,"ar_originate",new{Command=c,Map=map});
             await RequireUnusedApproval(s,c.ApprovalId);
-            var journal=await Journal(s,c.SourceId,c.DocumentId,"ar_invoice",c.BusinessDate,Pair(await Mapped(s,"ar_invoice"),c.AmountCentavos),null,c.ApprovalId,approval.Manager,c.Reason);
+            var journal=await Journal(s,c.SourceId,c.DocumentId,"ar_invoice",c.BusinessDate,Pair(map,c.AmountCentavos),null,c.ApprovalId,approval.Manager,c.Reason);
             await s.Changed("INSERT INTO erp_open_document(branch_id,document_id,party_id,kind,principal_centavos,outstanding_centavos,version,source_id,journal_id,business_date,created_at) VALUES(@branch,@id,@customer,'AR',@amount,@amount,0,@source,@journal,@day,now())",
                 ("id",c.DocumentId),("customer",c.CustomerId),("amount",c.AmountCentavos),("source",c.SourceId),("journal",journal),("day",c.BusinessDate));
             await s.Changed("INSERT INTO erp_credit_invoice(branch_id,document_id,customer_id,normalized_reference,approval_id,policy_version,reason) VALUES(@branch,@id,@customer,@reference,@approval,@version,@reason)",
