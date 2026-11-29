@@ -433,6 +433,11 @@ public sealed class PostgresErpTests
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_receiving_report WHERE branch_id=@b"));
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_supplier_invoice WHERE branch_id=@b"));
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_settlement_allocation WHERE branch_id=@b"));
+        var invoices=await f.Tx("erp",(w,t)=>f.Service.InvoicesAsync(w,50,0,t),"finance_read");
+        var paidInvoice=Assert.Single(invoices,x=>x.InvoiceId==two.InvoiceId);
+        Assert.Equal(last.ReceiptId,paidInvoice.ReceiptId);
+        Assert.Equal("RR-02",paidInvoice.Reference);
+        Assert.Equal(0L,paidInvoice.OutstandingCentavos);
         var immutable=await Assert.ThrowsAsync<PostgresException>(()=>f.Run("UPDATE erp_receiving_report SET cost_centavos=cost_centavos WHERE branch_id=@b"));
         Assert.Equal("P0001",immutable.SqlState);
     }
@@ -580,6 +585,8 @@ public sealed class PostgresErpTests
         var journal=await f.Tx("erp",(w,t)=>f.Service.JournalDetailAsync(w,receipt.JournalId!.Value,t),"journal_read");
         Assert.Equal(600L,journal.Lines.Sum(x=>x.DebitCentavos));
         Assert.Equal(600L,journal.Lines.Sum(x=>x.CreditCentavos));
+        var accounts=await f.Tx("erp",(w,t)=>f.Service.AccountsAsync(w,50,0,t),"journal_read");
+        Assert.Equal("inventory",Assert.Single(accounts,x=>x.AccountId==f.Inventory).Code);
         Assert.Empty(await f.Tx("erp",(w,t)=>f.Service.DocumentsAsync(w,50,0,t),"finance_read"));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.JournalDetailAsync(w,Id(),t),"journal_read"));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(()=>f.Tx("erp",(w,t)=>f.Service.JournalsAsync(w,101,0,t),"journal_read"));
