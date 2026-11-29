@@ -150,6 +150,8 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
     {
         // ERP return issuance remains gated pending W04's dedicated persisted approval registry.
         // Internal diagnostic work still requires a live manager session and effective grant.
+        var named=await s.One("SELECT EXISTS (SELECT 1 FROM named_users WHERE \"Id\" IN (@actor,@manager))",r=>r.GetBoolean(0),("actor",s.Actor),("manager",approver));
+        if(named) throw new UnauthorizedAccessException("Named stock return is disabled pending persisted ERP approval issuance");
         var sessions=await s.Read("SELECT \"Id\" FROM sessions WHERE \"ActorId\"=@actor AND NOT \"Revoked\" AND \"ExpiresAt\">now()",r=>r.GetGuid(0),("actor",approver));
         bool allowed=false;
         foreach(var session in sessions)
