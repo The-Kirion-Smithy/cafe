@@ -19,7 +19,7 @@ public sealed record ApproveReceivable(Guid SourceId,Guid RequesterId,OriginateR
 // Evidence IDs are durable per-effect identities, not substitute manager approvals.
 public sealed record TenderReversalLine(Guid TenderId,Guid OriginalJournalId,long AmountCentavos,Guid EvidenceId,
     Guid? CashExchangeId,string? ExternalReference);
-public sealed record ReverseMixedTenders(Guid SourceId,Guid SaleId,Guid ApprovalId,IReadOnlyList<TenderReversalLine> Lines,
+public sealed record ReverseMixedTenders(Guid SourceId,Guid SaleId,long ExpectedSaleVersion,Guid ApprovalId,IReadOnlyList<TenderReversalLine> Lines,
     string Reason,DateOnly BusinessDate);
 public sealed record ApproveMixedReversal(Guid SourceId,Guid RequesterId,ReverseMixedTenders Command);
 public sealed record MixedReversalResult(IReadOnlyList<Guid> JournalIds,long CashCentavos,long ClearingCentavos);
