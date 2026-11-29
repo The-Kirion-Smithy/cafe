@@ -1,0 +1,35 @@
+using Microsoft.EntityFrameworkCore;
+using Cafe.Api.Persistence;
+
+namespace Cafe.Api.Platform;
+
+public interface ICafeModule
+{
+    void Register(IServiceCollection services);
+    void Map(RouteGroupBuilder routes);
+}
+
+public sealed record BranchScope(Guid ActorId, Guid SessionId, Guid BranchId, string Feature, string Action);
+public interface IBranchAccess
+{
+    Task<BranchScope?> RequireAsync(Guid sessionId, Guid branchId, string feature, string action, CancellationToken ct);
+}
+public interface IPlatformTransactions
+{
+    Task<T> ExecuteAsync<T>(BranchScope scope, Func<PlatformWork, CancellationToken, Task<T>> operation, CancellationToken ct);
+}
+public sealed class PlatformWork(CafeDbContext db, BranchScope scope)
+{
+    public CafeDbContext Db { get; } = db;
+    public BranchScope Scope { get; } = scope;
+    public void AppendAudit(string entity, string entityId, string reason, string correlation)
+        => Db.Audits.Add(new AuditEntry(Guid.NewGuid(), Scope.ActorId, Scope.BranchId, Scope.Feature, Scope.Action, entity, entityId, reason, correlation, DateTimeOffset.UtcNow));
+    public async Task AppendEventAsync(string type, string payload, CancellationToken ct)
+    {
+        // Counter and outbox are in the caller's transaction; counter row serializes writers per branch.
+        await Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO branch_sequences (branch_id, last_sequence) VALUES ({Scope.BranchId}, 0) ON CONFLICT DO NOTHING", ct);
+        await Db.Database.ExecuteSqlInterpolatedAsync($"UPDATE branch_sequences SET last_sequence = last_sequence + 1 WHERE branch_id = {Scope.BranchId}", ct);
+        var sequence = await Db.Database.SqlQuery<long>($"SELECT last_sequence AS \"Value\" FROM branch_sequences WHERE branch_id = {Scope.BranchId}").SingleAsync(ct);
+        Db.Outbox.Add(new OutboxEntry(Guid.NewGuid(), Scope.BranchId, sequence, type, payload, DateTimeOffset.UtcNow));
+    }
+}
