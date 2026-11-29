@@ -22,13 +22,16 @@ public sealed record BlindCount(Custody Custody,long ActualCentavos);
 public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId,string Reason);
 public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason);
 public sealed record ApproveVoid(Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
+public sealed record UnpaidVoid(Custody Custody,Guid SaleId,long SaleVersion,Guid ApprovalId,string Reason);
+public sealed record ApproveExchangeCancel(Guid ShiftId,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
+public sealed record CancelExchange(Custody Custody,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record VoidCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record ShiftView(Guid ShiftId,long Epoch,long Version,string State);
 public sealed record SaleView(Guid SaleId,long Version,string State,long TotalCentavos,Guid? JournalId=null,long? CostCentavos=null);
 public sealed record ExchangeView(Guid ExchangeId,long ShiftVersion,long ReceivedCentavos,long ChangeCentavos,long AppliedCentavos);
 public sealed record ApprovalView(Guid ApprovalId,string Action);
 
-public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp)
+public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access)
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
@@ -38,7 +41,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private sealed record Exchange(Guid Id,Guid Shift,Guid Sale,long Epoch,Guid Actor,Guid Terminal,string Kind,long Received,long Change,long Applied,string State);
     private sealed record Tender(Guid Id,long Amount,Guid Journal);
     private sealed record Count(long Version,long Actual,long Expected);
-    private sealed record Approval(Guid Manager,string Digest,Guid Requester,bool Valid);
+    private sealed record Approval(Guid Manager,Guid Session,string Digest,Guid Requester,bool Valid);
     private static void Must(bool ok,string message){if(!ok)throw new InvalidOperationException(message);}
     private static Guid Id(Guid id)=>id==Guid.Empty?throw new ArgumentException("Missing identity"):id;
     private static string Reason(string reason)=>string.IsNullOrWhiteSpace(reason)||reason.Length>500?throw new ArgumentException("Reason required"):reason.Trim();
@@ -48,6 +51,8 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     {
         public Guid Branch=>w.Scope.BranchId;
         public Guid Actor=>w.Scope.ActorId;
+        public Guid Session=>w.Scope.SessionId;
+        public CancellationToken Token=>ct;
         private DbCommand Command(string sql,(string,object?)[] args)
         {
             var current=w.Db.Database.CurrentTransaction??throw new InvalidOperationException("Caller transaction required");
@@ -195,12 +200,13 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private static Task<Count> CountBy(Sql s,Shift sh)=>s.One("SELECT count_version,actual_centavos,expected_centavos FROM sales_count WHERE branch_id=@b AND shift_id=@id AND count_version=@v",x=>new Count(x.GetInt64(0),x.GetInt64(1),x.GetInt64(2)),("id",sh.Id),("v",sh.Version));
     private static string CloseDigest(Shift sh,Count c,string reason)=>Digest(new{action="close",sh.Id,sh.Epoch,sh.Cashier,c.Version,c.Actual,c.Expected,reason});
     private static string VoidDigest(Shift sh,Order o,Tender t,Guid exchange,string reason)=>Digest(new{action="void",sh.Id,sh.Epoch,sh.Cashier,sale=o.Id,o.Version,tender=t.Id,t.Journal,t.Amount,exchange,reason});
-    private static Task Approve(Sql s,Shift sh,Guid? sale,Guid id,string action,string digest)=>s.Change("INSERT INTO sales_approval(branch_id,approval_id,shift_id,sale_id,action,request_digest,requested_by,approved_by,expires_at) VALUES(@b,@id,@shift,@sale,@action,@digest,@requester,@manager,now()+interval '10 minutes')",("id",Id(id)),("shift",sh.Id),("sale",sale),("action",action),("digest",digest),("requester",sh.Cashier),("manager",s.Actor));
-    private static async Task<Guid> CheckApproval(Sql s,Shift sh,Guid? sale,Guid id,string action,string digest,bool consume)
+    private static Task Approve(Sql s,Shift sh,Guid? sale,Guid id,string action,string digest)=>s.Change("INSERT INTO sales_approval(branch_id,approval_id,shift_id,sale_id,action,request_digest,requested_by,approved_by,approved_session_id,expires_at) VALUES(@b,@id,@shift,@sale,@action,@digest,@requester,@manager,@session,now()+interval '10 minutes')",("id",Id(id)),("shift",sh.Id),("sale",sale),("action",action),("digest",digest),("requester",sh.Cashier),("manager",s.Actor),("session",s.Session));
+    private async Task<Guid> CheckApproval(Sql s,Shift sh,Guid? sale,Guid id,string action,string digest,bool consume)
     {
-        var a=await s.One("SELECT approved_by,request_digest,requested_by,(expires_at>now() AND consumed_at IS NULL) FROM sales_approval WHERE branch_id=@b AND approval_id=@id AND shift_id=@shift AND sale_id IS NOT DISTINCT FROM @sale AND action=@action FOR UPDATE",x=>new Approval(x.GetGuid(0),x.GetString(1),x.GetGuid(2),x.GetBoolean(3)),("id",id),("shift",sh.Id),("sale",sale),("action",action));
+        var a=await s.One("SELECT approved_by,approved_session_id,request_digest,requested_by,(expires_at>now() AND consumed_at IS NULL) FROM sales_approval WHERE branch_id=@b AND approval_id=@id AND shift_id=@shift AND sale_id IS NOT DISTINCT FROM @sale AND action=@action FOR UPDATE",x=>new Approval(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetBoolean(4)),("id",id),("shift",sh.Id),("sale",sale),("action",action));
         Must(a.Valid&&a.Digest==digest&&a.Requester==s.Actor&&a.Manager!=s.Actor,"Invalid/expired/reused approval");
-        Must(await s.One("SELECT EXISTS(SELECT 1 FROM branch_members m JOIN branch_grants g ON g.\"BranchId\"=m.\"BranchId\" AND g.\"ActorId\"=m.\"ActorId\" WHERE m.\"BranchId\"=@b AND m.\"ActorId\"=@manager AND m.\"Enabled\" AND g.\"Feature\"='sales' AND g.\"Action\"=@grant)",x=>x.GetBoolean(0),("manager",a.Manager),("grant","approve-"+action)),"Manager grant revoked");
+        var current=await access.RequireAsync(a.Session,s.Branch,"sales","approve-"+action,s.Token);
+        Must(current is not null && current.ActorId==a.Manager,"Manager session or grant revoked");
         if(consume)await s.Change("UPDATE sales_approval SET consumed_at=now() WHERE branch_id=@b AND approval_id=@id AND consumed_at IS NULL",("id",id));
         return a.Manager;
     }
@@ -219,8 +225,12 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
     public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve-void",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);Must(o.Version==c.SaleVersion&&o.State=="Confirmed"&&sh.State=="Open"&&sh.Cashier!=s.Actor,"Independent pre-prep approval required");
-        await NoPending(s,sh.Id);await Paid(s,o);var tender=await SingleCash(s,o);Must(tender.Amount==o.Bill.Total,"Single full cash only");
-        await Approve(s,sh,o.Id,c.ApprovalId,"void",VoidDigest(sh,o,tender,Id(c.ExchangeId),Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"void");
+        await NoPending(s,sh.Id);
+        var paid=await PaidAmount(s,o.Id);var reason=Reason(c.Reason);
+        string digest;
+        if(paid==0){Must(c.ExchangeId==Guid.Empty,"Unpaid void has no cash exchange");digest=UnpaidDigest(sh,o,reason);}
+        else {await Paid(s,o);var tender=await SingleCash(s,o);Must(tender.Amount==o.Bill.Total,"Single full cash only");digest=VoidDigest(sh,o,tender,Id(c.ExchangeId),reason);}
+        await Approve(s,sh,o.Id,c.ApprovalId,"void",digest);return new ApprovalView(c.ApprovalId,"void");
     },ct);
     public Task<MutationOutcome> BeginVoidAsync(BranchScope scope,SalesRequest r,VoidCash c,CancellationToken ct=default)=>Run(scope,r,"void-intent",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);var tender=await SingleCash(s,o);await Paid(s,o);
@@ -239,4 +249,31 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         await Move(s,sh,e.Id,"Refund",e.Applied,-1,reason);await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Voided");
         await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);return View(o,"Voided",rev.JournalId);
     },ct);
+    private static string UnpaidDigest(Shift sh,Order o,string reason)=>Digest(new{action="void-unpaid",sh.Id,sh.Epoch,sh.Cashier,sale=o.Id,o.Version,reason});
+    public Task<MutationOutcome> VoidUnpaidAsync(BranchScope scope,SalesRequest r,UnpaidVoid c,CancellationToken ct=default)=>Run(scope,r,"void-unpaid",c.SaleId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);
+        Must(await PaidAmount(s,o.Id)==0,"Paid order requires physical refund");
+        Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",o.Id)),"Pending payment");
+        await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",UnpaidDigest(sh,o,Reason(c.Reason)),true);
+        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);await Bump(s,o,"Voided");
+        return View(o,"Voided");
+    },ct);
+
+    private static Task<Exchange> ReadPending(Sql s,Guid id)=>s.One("SELECT exchange_id,shift_id,sale_id,custody_epoch,actor_id,terminal_id,kind,received_centavos,change_centavos,applied_centavos,state FROM sales_exchange WHERE branch_id=@b AND exchange_id=@id AND state='Pending' FOR UPDATE",x=>new Exchange(x.GetGuid(0),x.GetGuid(1),x.GetGuid(2),x.GetInt64(3),x.GetGuid(4),x.GetGuid(5),x.GetString(6),x.GetInt64(7),x.GetInt64(8),x.GetInt64(9),x.GetString(10)),("id",id));
+    private static string CancelDigest(Shift sh,Exchange e,string reason)=>Digest(new{action="exchange-cancel",sh.Id,sh.Epoch,sh.Cashier,sh.Version,exchange=e.Id,e.Sale,e.Kind,e.Received,e.Change,e.Applied,reason});
+    // Supervisor certifies no physical exchange occurred, or all physical cash was returned.
+    // Never invoke for an unresolved physical discrepancy. Such a discrepancy stays pending.
+    public Task<MutationOutcome> ApproveExchangeCancelAsync(BranchScope scope,SalesRequest r,ApproveExchangeCancel c,CancellationToken ct=default)=>Run(scope,r,"approve-exchange-cancel",c.SaleId,c,async(w,s,t)=>{
+        var sh=await ShiftBy(s,c.ShiftId);var e=await ReadPending(s,c.ExchangeId);
+        Must(sh.State=="Open"&&sh.Cashier!=s.Actor&&e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch,"Independent pending exchange review required");
+        await Approve(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"exchange-cancel");
+    },ct);
+    public Task<MutationOutcome> CancelExchangeAsync(BranchScope scope,SalesRequest r,CancelExchange c,CancellationToken ct=default)=>Run(scope,r,"exchange-cancel",c.SaleId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);var e=await ReadPending(s,c.ExchangeId);
+        Must(e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch&&e.Actor==s.Actor&&e.Terminal==sh.Terminal,"Exchange custody mismatch");
+        var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason),true);
+        await s.Change("UPDATE sales_exchange SET state='Cancelled',completed_at=now(),cancelled_by=@manager,cancellation_approval_id=@approval,cancellation_reason=@reason WHERE branch_id=@b AND exchange_id=@id AND state='Pending'",("manager",manager),("approval",c.ApprovalId),("reason",reason),("id",e.Id));
+        await Bump(s,sh,"Open");return View(sh,"Open");
+    },ct);
+
 }
