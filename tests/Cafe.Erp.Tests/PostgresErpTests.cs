@@ -10,7 +10,7 @@ namespace Cafe.Erp.Tests;
 
 // Requires W04's actual migrated schema, not EnsureCreated or mocked storage.
 // Each test uses a fresh PostgreSQL schema and authenticated synthetic branch.
-public sealed class PostgresErpTests
+public sealed partial class PostgresErpTests
 {
     private static Guid Id()=>Guid.NewGuid();
     private static readonly DateOnly Day=new(2026,11,30);
@@ -63,6 +63,12 @@ public sealed class PostgresErpTests
                 db.Members.Add(new(f.Branch,f.Actor,true));
                 db.Members.Add(new(f.Branch,f.Manager,true));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve_void"));
+                db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve-cash-operation"));
+                db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_finance"));
+                db.Grants.Add(new(Id(),f.Actor,f.Branch,"erp","approve_finance"));
+                db.Grants.Add(new(Id(),f.Actor,f.Branch,"erp","ar_originate"));
+                db.Grants.Add(new(Id(),f.Actor,f.Branch,"sales","drawer-operation-complete"));
+                db.Grants.Add(new(Id(),f.Actor,f.Branch,"sales","mixed-reversal-complete"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_purchase"));
                 foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase","stock_read","stock_setup","catalog_read","catalog_write","party_read","party_write","procurement_read","finance_read","journal_read"})
