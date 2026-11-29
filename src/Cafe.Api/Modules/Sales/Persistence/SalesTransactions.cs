@@ -18,6 +18,9 @@ public sealed record ConfirmOrder(Custody Custody,Guid SaleId,Guid VariantId,Gui
 public sealed record CashIntent(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,long ReceivedCentavos);
 public sealed record CompleteCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId);
 public sealed record KitchenStep(Guid SaleId,long Version);
+public sealed record KitchenDelivery(Guid SaleId,long Version,Guid OutboxId);
+public sealed record KitchenView(Guid SaleId,long Version,string State);
+public sealed record CountReviewView(Guid ShiftId,long CountVersion,long ExpectedCentavos,long ActualCentavos,long VarianceCentavos);
 public sealed record BlindCount(Custody Custody,long ActualCentavos);
 public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId,string Reason);
 public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason);
@@ -165,10 +168,10 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         await s.Change("INSERT INTO sales_ticket(branch_id,sale_id,outbox_id) VALUES(@b,@sale,@outbox)",("sale",o.Id),("outbox",outbox.Id));
         return View(o,"Confirmed",post.JournalId);
     },ct);
-    public Task<MutationOutcome> AcknowledgeAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Run(scope,r,"kitchen-ack",c.SaleId,c,async(w,s,t)=>{
+    public Task<MutationOutcome> AcknowledgeAsync(BranchScope scope,SalesRequest r,KitchenDelivery c,CancellationToken ct=default)=>Run(scope,r,"kitchen-ack",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);Must(o.State=="Confirmed"&&o.Version==c.Version,"Ticket stale");await Paid(s,o);await NoPending(s,o.Shift);
-        await s.Change("UPDATE sales_ticket SET delivered_at=now(),delivered_by=@actor,delivery_source=@source WHERE branch_id=@b AND sale_id=@id AND delivered_at IS NULL",("actor",s.Actor),("source",r.SourceId),("id",o.Id));
-        await Bump(s,o,"Confirmed");return View(o,"Confirmed");
+        await s.Change("UPDATE sales_ticket SET delivered_at=now(),delivered_by=@actor,delivery_source=@source WHERE branch_id=@b AND sale_id=@id AND outbox_id=@outbox AND delivered_at IS NULL",("actor",s.Actor),("source",r.SourceId),("id",o.Id),("outbox",Id(c.OutboxId)));
+        await Bump(s,o,"Confirmed");return new KitchenView(o.Id,checked(o.Version+1),"Confirmed");
     },ct);
     public Task<MutationOutcome> PrepareAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Run(scope,r,"prepare",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);Must(o.State=="Confirmed"&&o.Version==c.Version,"Order stale");await Paid(s,o);
@@ -176,11 +179,11 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         await s.One("SELECT sale_id FROM sales_ticket WHERE branch_id=@b AND sale_id=@id AND delivered_at IS NOT NULL AND delivered_by IS NOT NULL AND delivery_source IS NOT NULL FOR UPDATE",x=>x.GetGuid(0),("id",o.Id));
         var consumed=await erp.ConsumeAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);Must(consumed.CostCentavos==0||consumed.JournalId.HasValue,"Missing COGS");
         await Bump(s,o,"Preparing");await w.AppendEventAsync("sales.preparing",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);
-        return View(o,"Preparing",consumed.JournalId,consumed.CostCentavos);
+        return new KitchenView(o.Id,checked(o.Version+1),"Preparing");
     },ct);
     private Task<MutationOutcome> Advance(BranchScope scope,SalesRequest r,KitchenStep c,string action,string from,string to,CancellationToken ct)=>Run(scope,r,action,c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);Must(o.State==from&&o.Version==c.Version,"State/version conflict");await Paid(s,o);await NoPending(s,o.Shift);
-        await Bump(s,o,to);await w.AppendEventAsync("sales."+action,JsonSerializer.Serialize(new{saleId=o.Id},Json),t);return View(o,to);
+        await Bump(s,o,to);await w.AppendEventAsync("sales."+action,JsonSerializer.Serialize(new{saleId=o.Id},Json),t);if(action=="ready")return new KitchenView(o.Id,checked(o.Version+1),to);return View(o,to);
     },ct);
     public Task<MutationOutcome> ReadyAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Advance(scope,r,c,"ready","Preparing","Ready",ct);
     public Task<MutationOutcome> FulfillAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Advance(scope,r,c,"fulfill","Ready","Fulfilled",ct);
@@ -205,10 +208,20 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     {
         var a=await s.One("SELECT approved_by,approved_session_id,request_digest,requested_by,(expires_at>now() AND consumed_at IS NULL) FROM sales_approval WHERE branch_id=@b AND approval_id=@id AND shift_id=@shift AND sale_id IS NOT DISTINCT FROM @sale AND action=@action FOR UPDATE",x=>new Approval(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetBoolean(4)),("id",id),("shift",sh.Id),("sale",sale),("action",action));
         Must(a.Valid&&a.Digest==digest&&a.Requester==s.Actor&&a.Manager!=s.Actor,"Invalid/expired/reused approval");
-        var current=await access.RequireAsync(a.Session,s.Branch,"sales","approve-"+action,s.Token);
+        var current=await access.RequireAsync(a.Session,s.Branch,"sales",action=="void"?"approve_void":"approve-"+action,s.Token);
         Must(current is not null && current.ActorId==a.Manager,"Manager session or grant revoked");
         if(consume)await s.Change("UPDATE sales_approval SET consumed_at=now() WHERE branch_id=@b AND approval_id=@id AND consumed_at IS NULL",("id",id));
         return a.Manager;
+    }
+    public Task<CountReviewView> ReviewCountAsync(BranchScope scope,Guid shiftId,CancellationToken ct=default)
+    {
+        if(scope.Feature!="sales"||scope.Action!="close-review")throw new UnauthorizedAccessException();
+        return tx.ExecuteAsync(scope,async(w,t)=>{
+            var s=new Sql(w,t);var sh=await ShiftBy(s,shiftId);
+            Must(sh.State=="Counted"&&sh.Cashier!=s.Actor,"Independent submitted count review required");
+            var count=await CountBy(s,sh);
+            return new CountReviewView(sh.Id,count.Version,count.Expected,count.Actual,checked(count.Actual-count.Expected));
+        },ct);
     }
     public Task<MutationOutcome> ApproveCloseAsync(BranchScope scope,SalesRequest r,ApproveClose c,CancellationToken ct=default)=>Run(scope,r,"approve-close",c.ShiftId,c,async(w,s,t)=>{
         var sh=await ShiftBy(s,c.ShiftId);Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current count required");var count=await CountBy(s,sh);
@@ -223,7 +236,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     },ct);
 
     private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
-    public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve-void",c.SaleId,c,async(w,s,t)=>{
+    public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve_void",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);Must(o.Version==c.SaleVersion&&o.State=="Confirmed"&&sh.State=="Open"&&sh.Cashier!=s.Actor,"Independent pre-prep approval required");
         await NoPending(s,sh.Id);
         var paid=await PaidAmount(s,o.Id);var reason=Reason(c.Reason);
@@ -244,7 +257,8 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         Must(e.Applied==tender.Amount&&e.Change==tender.Amount&&e.Received==0&&await Expected(s,sh)>=e.Applied,"Full original cash reversal only");
         var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",VoidDigest(sh,o,tender,e.Id,reason),true);
         var rev=await erp.ReverseAsync(w,new ReverseTender(e.Id,tender.Journal,o.Id,e.Applied,c.ApprovalId,manager,reason,sh.Day),t);Must(rev.JournalId.HasValue,"Missing reversal journal");
-        await erp.ReleaseAsync(w,new FinishReservation(e.Id,o.Id,sh.Day),t);
+        Must(r.SourceId!=e.Id,"Separate reversal and release sources required");
+        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
         await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",e.Id),("tender",tender.Id),("amount",e.Applied),("actor",s.Actor),("manager",manager),("approval",c.ApprovalId),("reason",reason));
         await Move(s,sh,e.Id,"Refund",e.Applied,-1,reason);await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Voided");
         await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);return View(o,"Voided",rev.JournalId);

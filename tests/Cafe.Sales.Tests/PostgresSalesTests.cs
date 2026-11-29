@@ -59,7 +59,7 @@ public sealed class PostgresSalesTests
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
                     (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel"}),
-                    (f.Manager,f.ManagerSession,new[]{"approve-close","approve-void","approve-exchange-cancel"}),
+                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel"}),
                     (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready"})})
                 {
                     db.Members.Add(new(f.Branch,actor,true));
@@ -108,7 +108,11 @@ public sealed class PostgresSalesTests
         public Task<MutationOutcome> Confirm(int quantity=2,Guid? sale=null)=>Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(At(1),sale??SaleId,Variant,Revision,quantity)));
         public Task<MutationOutcome> Intent(long received=22000)=>Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(At(1),SaleId,1,ExchangeId,received)));
         public Task<MutationOutcome> Complete(SalesRequest request)=>Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,request,new(At(2),SaleId,1,ExchangeId)));
-        public Task<MutationOutcome> Ack()=>Call("kitchen-ack",(s,a)=>s.AcknowledgeAsync(a,Request(),new(SaleId,2)),Kitchen);
+        public async Task<MutationOutcome> Ack()
+        {
+            var outbox=await Scalar<Guid>("SELECT outbox_id FROM sales_ticket WHERE branch_id=@b");
+            return await Call("kitchen-ack",(s,a)=>s.AcknowledgeAsync(a,Request(),new(SaleId,2,outbox)),Kitchen);
+        }
         public Task<MutationOutcome> Prepare(long version=3)=>Call("prepare",(s,a)=>s.PrepareAsync(a,Request(),new(SaleId,version)),Kitchen);
         public Task<MutationOutcome> Count(long version,long actual)=>Call("count",(s,a)=>s.CountAsync(a,Request(),new(At(version),actual)));
         public async ValueTask DisposeAsync()
@@ -132,7 +136,8 @@ public sealed class PostgresSalesTests
         Assert.True((await f.Complete(pay)).Replayed);
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare(2));
-        await f.Ack();var prepared=Read<SaleView>(await f.Prepare());Assert.Equal(200L,prepared.CostCentavos);
+        var ack=await f.Ack();Assert.DoesNotContain("total",ack.Json,StringComparison.OrdinalIgnoreCase);
+        var prep=await f.Prepare();Assert.Equal("Preparing",Read<KitchenView>(prep).State);Assert.DoesNotContain("cost",prep.Json,StringComparison.OrdinalIgnoreCase);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare());
         await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,4)),f.Kitchen);
         await f.Call("fulfill",(s,a)=>s.FulfillAsync(a,Request(),new(f.SaleId,5)));
@@ -179,7 +184,7 @@ public sealed class PostgresSalesTests
     {
         await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();await f.Complete(Request());
         var approval=Id();var exchange=Id();
-        await f.Call("approve-void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,2,exchange,approval,"Wrong order")),f.Manager);
+        await f.Call("approve_void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,2,exchange,approval,"Wrong order")),f.Manager);
         var c=new VoidCash(f.At(3),f.SaleId,2,exchange,approval,"Wrong order");
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("void-intent",(s,a)=>s.BeginVoidAsync(a,Request(),c with{Custody=c.Custody with{TerminalId=Id()}})));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("void-intent",(s,a)=>s.BeginVoidAsync(a,Request(),c with{Reason="Different"})));
@@ -219,7 +224,7 @@ public sealed class PostgresSalesTests
         await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();
         var approval=Id();await f.Call("approve-exchange-cancel",(s,a)=>s.ApproveExchangeCancelAsync(a,Request(),new(f.ShiftId,f.SaleId,f.ExchangeId,approval,"No cash exchanged")),f.Manager);
         await f.Call("exchange-cancel",(s,a)=>s.CancelExchangeAsync(a,Request(),new(f.At(2),f.SaleId,f.ExchangeId,approval,"No cash exchanged")));
-        var unpaid=Id();await f.Call("approve-void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,1,Guid.Empty,unpaid,"Cancelled")),f.Manager);
+        var unpaid=Id();await f.Call("approve_void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,1,Guid.Empty,unpaid,"Cancelled")),f.Manager);
         await f.Call("void-unpaid",(s,a)=>s.VoidUnpaidAsync(a,Request(),new(f.At(3),f.SaleId,1,unpaid,"Cancelled")));
         Assert.Equal("Cancelled",await f.Scalar<string>("SELECT state FROM sales_exchange WHERE branch_id=@b"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
@@ -227,5 +232,25 @@ public sealed class PostgresSalesTests
         await f.Count(3,10000);
         Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
     }
+    [Fact]
+    public async Task CountVersusNewOrder_OnlyOneCanCommit()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();await f.Complete(Request());await f.Ack();await f.Prepare();
+        await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,4)),f.Kitchen);
+        await f.Call("fulfill",(s,a)=>s.FulfillAsync(a,Request(),new(f.SaleId,5)));
+        static async Task<bool> Attempt(Func<Task<MutationOutcome>> call)
+        {
+            try{await call();return true;}catch(InvalidOperationException){return false;}
+            catch(PostgresException e)when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
+        }
+        var order=Id();
+        var results=await Task.WhenAll(
+            Attempt(()=>f.Count(3,30000)),
+            Attempt(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(f.At(3),order,f.Variant,f.Revision,1)))));
+        Assert.Single(results.Where(x=>x));
+        Assert.Equal(results[0]?"Counted":"Open",await f.Scalar<string>("SELECT state FROM sales_shift WHERE branch_id=@b"));
+        Assert.Equal(results[0]?1L:2L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
+    }
+
 }
 #endif
