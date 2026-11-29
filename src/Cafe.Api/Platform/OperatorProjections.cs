@@ -8,7 +8,7 @@ public static class OperatorProjections
 {
  private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
  public sealed record RegisterCommand(Guid SourceId,string Key,Guid TerminalId,bool Enabled);
- private static async Task<IResult> Read(Guid branch,HttpContext http,IBranchAccess access,IPlatformTransactions tx,string action,Func<PlatformWork,CancellationToken,Task<IResult>> read,CancellationToken ct,bool ownerOnly=false)
+ internal static async Task<IResult> Read(Guid branch,HttpContext http,IBranchAccess access,IPlatformTransactions tx,string action,Func<PlatformWork,CancellationToken,Task<IResult>> read,CancellationToken ct,bool ownerOnly=false)
  {
   if(!Guid.TryParse(http.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
   var scope=await access.RequireAsync(session,branch,"sales",action,ct);
@@ -20,12 +20,12 @@ public static class OperatorProjections
   catch(UnauthorizedAccessException){return Results.Forbid();}
   catch(Npgsql.PostgresException e) when(e.SqlState is "40001" or "40P01"){return Results.Conflict(new{code="refresh_required"});}
  }
- private static async Task<IResult> Query(PlatformWork w,FormattableString sql,CancellationToken ct)
+ internal static async Task<IResult> Query(PlatformWork w,FormattableString sql,CancellationToken ct)
  {
   var json=await w.Db.Database.SqlQuery<string>(sql).SingleAsync(ct);
   return Results.Json(JsonSerializer.Deserialize<JsonElement>(json));
  }
- private static async Task<Guid?> Terminal(PlatformWork w,IConfiguration config,CancellationToken ct)
+ internal static async Task<Guid?> Terminal(PlatformWork w,IConfiguration config,CancellationToken ct)
  {
   return Guid.TryParse(config["CAFE_QUALIFICATION_TERMINAL"],out var terminal)&&await w.Db.Users.AnyAsync(u=>u.Id==w.Scope.ActorId&&u.Username=="ci-cashier",ct)?terminal:null;
  }
@@ -34,7 +34,7 @@ public static class OperatorProjections
   s.MapGet("/menu",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",(w,t)=>Query(w,$"""
    SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.description),'[]'::jsonb)::text AS "Value" FROM
    (SELECT variant_id AS "variantId",revision_id AS "revisionId",description,unit_centavos AS "unitCentavos",
-   floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) AS "availableQuantity"
+   CASE WHEN c.recipe_version_id IS NULL THEN floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=c.location_id AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=c.location_id WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
    FROM sales_catalog c JOIN erp_stock_balance b USING(branch_id,location_id,item_id)
    WHERE c.branch_id={branchId} AND c.enabled ORDER BY description,variant_id LIMIT 200) q
    """,t),ct));
@@ -61,7 +61,7 @@ public static class OperatorProjections
    return await Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
-    (o.bill_snapshot->>'quantity')::int AS quantity,(o.bill_snapshot->>'total')::bigint AS "totalCentavos",
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,(o.bill_snapshot->>'total')::bigint AS "totalCentavos",
     coalesce((SELECT sum(t.applied_centavos) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed'),0) AS "paidCentavos",
     (SELECT jsonb_build_object('exchangeId',e.exchange_id,'kind',e.kind,'receivedCentavos',e.received_centavos,'changeCentavos',e.change_centavos,'appliedCentavos',e.applied_centavos) FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending') AS "pendingExchange"
     FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id)
@@ -72,7 +72,7 @@ public static class OperatorProjections
   s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
-    (o.bill_snapshot->>'quantity')::int AS quantity,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
     FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
     WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
     AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint

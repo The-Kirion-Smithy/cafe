@@ -33,6 +33,7 @@ public static class QualificationRoutes
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);
 #if CAFE_SALES_CART
+  CartProjections.Map(s);
   Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<SubmitEvidence>(s,"evidence-submit",(x,a,r,c,t)=>x.SubmitEvidenceAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
