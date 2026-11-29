@@ -111,7 +111,7 @@ public sealed partial class PostgresErpTests
         await f.Run("UPDATE erp_posting_map SET credit_account_id=@original WHERE branch_id=@b AND posting_type=\u0027ar_invoice\u0027",("original",f.TenderControl));
         var result=await Origin(command);
         Assert.Equal(result.JournalId,(await Origin(command with{Reference="CREDIT-01"})).JournalId);
-        await Assert.ThrowsAsync<InvalidOperationException>(()=>Request(command with{SourceId=Id(),DocumentId=Id(),ApprovalId=Id()}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Request(command with{SourceId=Id(),DocumentId=Id(),ApprovalId=Id(),AmountCentavos=1}));
         var tooMuch=command with{SourceId=Id(),DocumentId=Id(),ApprovalId=Id(),Reference="CREDIT-02",AmountCentavos=401};
         await Assert.ThrowsAsync<InvalidOperationException>(()=>Request(tooMuch));
         await f.Allocate(new(Id(),Id(),command.DocumentId,f.Customer,SettlementKind.ReceivableCollection,250,0,Day));
@@ -149,6 +149,7 @@ public sealed partial class PostgresErpTests
         Task<ErpResult> Approve(ReverseMixedTenders c)=>f.Tx("erp",(w,t)=>f.Service.ApproveMixedReversalAsync(w,new(Id(),f.Actor,c),t),"approve_finance",f.ManagerSession);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>Approve(command with{Lines=new[]{command.Lines[0],command.Lines[1] with{AmountCentavos=6999}}}));
         await Approve(command);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("sales",(w,t)=>f.Service.ReverseMixedAsync(w,command with{Reason="Changed approval intent"},t),"mixed-reversal-complete"));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("sales",(w,t)=>f.Service.ReverseMixedAsync(w,command,t),"mixed-reversal-complete"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_finance_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
         // Real migrated relational custody evidence; W01 integration must provide these effects.
@@ -175,6 +176,7 @@ public sealed partial class PostgresErpTests
         Assert.Equal(7000L,reversed.ClearingCentavos);
         var replay=await f.Tx("sales",(w,t)=>f.Service.ReverseMixedAsync(w,command with{Lines=command.Lines.Reverse().ToArray()},t),"mixed-reversal-complete");
         Assert.Equal(reversed.JournalIds.ToArray(),replay.JournalIds.ToArray());
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("sales",(w,t)=>f.Service.ReverseMixedAsync(w,command with{Reason="Changed replay"},t),"mixed-reversal-complete"));
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND reversal_of IS NOT NULL"));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",clearing)));
