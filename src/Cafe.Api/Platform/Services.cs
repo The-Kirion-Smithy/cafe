@@ -1,0 +1,60 @@
+using System.Data;
+using System.Security.Cryptography;
+using System.Text;
+using Cafe.Api.Persistence;
+using Microsoft.EntityFrameworkCore;
+namespace Cafe.Api.Platform;
+
+public sealed class BranchAccess(CafeDbContext db) : IBranchAccess
+{
+ public async Task<BranchScope?> RequireAsync(Guid sessionId, Guid branchId, string feature, string action, CancellationToken ct)
+ {
+  var now = DateTimeOffset.UtcNow;
+  var session = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(s => s.Id == sessionId && !s.Revoked && s.ExpiresAt > now, ct);
+  if (session is null) return null;
+  if (!await db.Features.AnyAsync(f => f.BranchId == branchId && f.Feature == feature && f.Enabled, ct)) return null;
+  if (!await db.Grants.AnyAsync(g => g.ActorId == session.ActorId && g.BranchId == branchId && g.Feature == feature && g.Action == action, ct)) return null;
+  return new(session.ActorId, sessionId, branchId, feature, action);
+ }
+}
+public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access) : IPlatformTransactions
+{
+ public async Task<T> ExecuteAsync<T>(BranchScope scope, Func<PlatformWork,CancellationToken,Task<T>> operation, CancellationToken ct)
+ {
+  if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges()) throw new InvalidOperationException("Dirty or nested transaction");
+  await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+  try
+  {
+   var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
+   if (actual != scope) throw new UnauthorizedAccessException();
+   var result = await operation(new PlatformWork(db,scope),ct);
+   await db.SaveChangesAsync(ct);
+   await tx.CommitAsync(ct);
+   return result;
+  }
+  catch { await tx.RollbackAsync(CancellationToken.None); db.ChangeTracker.Clear(); throw; }
+ }
+}
+public static class SessionTokens
+{
+ public static string Digest(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+ public static string Generate() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+}
+public sealed class SessionAuthentication(Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder, CafeDbContext db)
+ : Microsoft.AspNetCore.Authentication.AuthenticationHandler<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions>(options,logger,encoder)
+{
+ protected override async Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync()
+ {
+  var header = Request.Headers.Authorization.ToString();
+  if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult();
+  var token = header[7..];
+  if (token.Length != 64 || !token.All(Uri.IsHexDigit)) return Microsoft.AspNetCore.Authentication.AuthenticateResult.Fail("Invalid session");
+  var digest = SessionTokens.Digest(token);
+  var now = DateTimeOffset.UtcNow;
+  var session = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(s => s.TokenDigest == digest && !s.Revoked && s.ExpiresAt > now,Context.RequestAborted);
+  if(session is null) return Microsoft.AspNetCore.Authentication.AuthenticateResult.Fail("Invalid session");
+  var claims = new[] {new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier,session.ActorId.ToString()),new System.Security.Claims.Claim("session_id",session.Id.ToString())};
+  var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(claims,Scheme.Name));
+  return Microsoft.AspNetCore.Authentication.AuthenticateResult.Success(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(principal,Scheme.Name));
+ }
+}

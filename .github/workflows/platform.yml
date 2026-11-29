@@ -1,0 +1,63 @@
+name: Platform qualification
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration']
+  pull_request:
+    branches: ['forge/cafe-erp-r1-integration']
+permissions:
+  contents: read
+concurrency:
+  group: platform-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      CAFE_TEST_PG: Host=localhost;Port=5432;Database=cafe_test;Username=cafe;Password=synthetic_ci_only
+      ConnectionStrings__Cafe: Host=localhost;Port=5432;Database=cafe_test;Username=cafe;Password=synthetic_ci_only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and run required tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/sha.txt
+          dotnet --info > evidence/dotnet.txt
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release
+          test -f tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj
+          while IFS= read -r p; do
+            name="$(basename "$p" .csproj)"
+            dotnet test "$p" -c Release --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"
+            python3 -c 'import sys,xml.etree.ElementTree as E; c=E.parse(sys.argv[1]).find(".//{*}Counters"); assert c is not None and int(c.attrib["executed"])>0 and int(c.attrib["failed"])==0' "evidence/$name.trx"
+          done < <(find tests -name '*.Tests.csproj' | sort)
+      - name: Host migration and readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --no-build -c Release --project src/Cafe.Api -- --migrate
+          ASPNETCORE_URLS=http://127.0.0.1:5080 dotnet run --no-build -c Release --project src/Cafe.Api > evidence/host.log 2>&1 &
+          trap 'kill $! || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:5080/health/ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/v1/platform/access/00000000-0000-0000-0000-000000000000/sales/execute)" = 401
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: platform-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
