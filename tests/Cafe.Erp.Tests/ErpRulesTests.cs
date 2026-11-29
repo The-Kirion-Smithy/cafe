@@ -81,6 +81,29 @@ public class ErpRulesTests
     }
 
     [Fact]
+    public void Numeric24Scale6BoundaryAndAggregateOverflowRefused()
+    {
+        const decimal max=999999999999999999.999999m;
+        Assert.Equal(max,StockRules.Positive(max));
+        Assert.Equal(max,StockRules.Receive(new(0,0,0),max,1).OnHand);
+        Assert.Throws<ArgumentOutOfRangeException>(()=>StockRules.Positive(1000000000000000000m));
+        Assert.Throws<ArgumentOutOfRangeException>(()=>StockRules.Positive(0.0000001m));
+        Assert.Throws<InvalidOperationException>(()=>StockRules.Receive(new(max,0,1),0.000001m,1));
+        Assert.Throws<InvalidOperationException>(()=>StockRules.FreezeDemand(StockStrategy.RecipeDriven,Guid.Empty,1,1,new[]{new Demand(A,max),new Demand(A,0.000001m)}));
+    }
+
+    [Fact]
+    public void RecipeGroupsBeforeExactDivisionAndRefusesFractionalMicroUnit()
+    {
+        var grouped=StockRules.FreezeDemand(StockStrategy.RecipeDriven,Guid.Empty,1,3,
+            new[]{new Demand(A,1),new Demand(A,1),new Demand(A,1)});
+        Assert.Equal(new Demand(A,1),Assert.Single(grouped));
+        Assert.Throws<InvalidOperationException>(()=>StockRules.FreezeDemand(StockStrategy.RecipeDriven,Guid.Empty,1,3,new[]{new Demand(A,1)}));
+        Assert.Equal(new Demand(A,StockRules.MaxQuantity),Assert.Single(StockRules.FreezeDemand(
+            StockStrategy.RecipeDriven,Guid.Empty,1,1,new[]{new Demand(A,StockRules.MaxQuantity)})));
+    }
+
+    [Fact]
     public void JournalPostingAndReversalAreBalancedAndDetached()
     {
         var lines = new[] { new JournalLine(A, 1000, 0), new JournalLine(B, 0, 1000),
