@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_HOST
+#if CAFE_QUALIFICATION_BUSINESS
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;

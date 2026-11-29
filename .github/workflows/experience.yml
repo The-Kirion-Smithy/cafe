@@ -13,13 +13,27 @@ jobs:
   web:
     if: github.event_name != 'pull_request' || github.head_ref != 'forge/cafe-r1-w04-platform'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Dependency, build and restricted-layout browser qualification
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Dependency and actual frontend build qualification
         working-directory: web
         shell: bash
         run: |
@@ -37,8 +51,25 @@ jobs:
           npm run build
           npm test | tee ../evidence-web/unit.txt
           npx playwright install --with-deps chromium
-          npm run test:browser -- --reporter=line,json | tee ../evidence-web/browser.txt
           test "$locked" = 1
+      - name: Real HTTPS browser IAM and responsive qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CAFE_QUALIFICATION_WEB_ROOT="$PWD/web/dist"
+          export CAFE_QUALIFICATION_BUSINESS=false
+          source deploy/start-qualification.sh
+          # The web host intentionally preserves ordinary runtime capability denial.
+          test -f tests/browser/iam.spec.ts
+          cd web
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- --reporter=line,json | tee ../evidence-web/browser.txt
+          python3 -c 'import json; s=json.load(open("../evidence-web/browser.json"))["stats"]; assert s["expected"]>=5 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          test "$(find .. -path '*/test-results/*' -name '*.png' | wc -l)" -ge 6
+      - name: Capture synthetic browser host logs
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-web/host.log; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

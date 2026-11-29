@@ -25,7 +25,7 @@ modules.Add(new Cafe.Api.Modules.Sales.SalesModule());
 #endif
 // Only internal service registration. Business routes remain disabled until explicit qualification.
 foreach(var module in modules) module.Register(builder.Services);
-#if CAFE_QUALIFICATION_HOST && CAFE_ERP_MODULE
+#if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_MODULE
 builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules.Erp.PostgresErpTransactions>();
 #endif
 var app = builder.Build();
@@ -81,7 +81,7 @@ api.MapGet("/platform/outbox/{branchId:guid}",async (Guid branchId,long after,Ht
  return Results.Ok(new {events=page,next=page.Count==0?after:page[^1].Sequence});
 });
 // Ordinary binary has no operational endpoints, even when modules are present.
-#if CAFE_QUALIFICATION_HOST
+#if CAFE_QUALIFICATION_BUSINESS
 QualificationRoutes.Map(api);
 #endif
 // Do not call module.Map until each authorized route and feature has passed integrated qualification.

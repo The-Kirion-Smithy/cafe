@@ -12,8 +12,11 @@ export CAFE_QUALIFICATION_TERMINAL='f11806e5-fd44-4bfc-9351-000000000001'
 export ASPNETCORE_Kestrel__Certificates__Default__Path="$RUNNER_TEMP/cafe-qualification.pfx"
 export ASPNETCORE_Kestrel__Certificates__Default__Password='synthetic-cert-only'
 export CAFE_BROWSER_BASE_URL='https://localhost:5443'
+export CAFE_TEST_OWNER_USERNAME="$CAFE_BOOTSTRAP_USERNAME"
+export CAFE_TEST_OWNER_PASSWORD="$CAFE_BOOTSTRAP_PASSWORD"
+export CAFE_REQUIRE_IAM=1
 mkdir -p "$RUNNER_TEMP/cafe-qualification"
-dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-qualification"
+dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:CafeQualificationBusiness="${CAFE_QUALIFICATION_BUSINESS:-false}" -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-qualification"
 dll="$RUNNER_TEMP/cafe-qualification/Cafe.Api.dll"
 dotnet "$dll" --migrate
 dotnet "$dll" --bootstrap-owner
