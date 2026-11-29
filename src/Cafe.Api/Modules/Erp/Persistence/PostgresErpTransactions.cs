@@ -166,7 +166,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         // W01 validates the complete request digest, custody and amount and consumes approval
         // immediately before calling ERP in this SAME transaction. Reject invented approval IDs,
         // stale prior-transaction consumption, wrong sale/requester/manager or revoked session.
-        var rows=await s.Read("SELECT approved_session_id FROM sales_approval WHERE branch_id=@branch AND approval_id=@approval AND sale_id=@sale AND action='void' AND requested_by=@actor AND approved_by=@manager AND consumed_at=transaction_timestamp() AND expires_at>transaction_timestamp() FOR UPDATE",
+        var rows=await s.Read("SELECT approved_session_id FROM sales_approval WHERE branch_id=@branch AND approval_id=@approval AND sale_id=@sale AND action='void' AND requested_by=@actor AND approved_by=@manager AND consumed_at=transaction_timestamp() AND xmin=pg_current_xact_id()::xid AND expires_at>transaction_timestamp() FOR UPDATE",
             r=>r.GetGuid(0),("approval",command.ApprovalId),("sale",command.SaleId),("actor",s.Actor),("manager",command.ApproverId));
         if(rows.Count!=1) throw new UnauthorizedAccessException("Same-transaction scoped cash approval required");
         var scope=await s.Access.RequireAsync(rows[0],s.Branch,"sales","approve_void",s.Token);
