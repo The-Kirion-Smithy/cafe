@@ -23,6 +23,10 @@ public sealed class PostgresErpTests
         public Guid Actor {get;}=Id();
         public Guid Session {get;}=Id();
         public Guid Manager {get;}=Id();
+        public Guid ManagerSession {get;}=Id();
+        public Guid Drawer {get;}=Id();
+        public Guid Terminal {get;}=Id();
+        public Guid Shift {get;}=Id();
         public StockKey Key {get;}=new(Id(),Id());
         public Guid Inventory {get;}=Id();
         public Guid ReceiptControl {get;}=Id();
@@ -57,6 +61,7 @@ public sealed class PostgresErpTests
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve_void"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
+                db.Sessions.Add(new(f.ManagerSession,f.Manager,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 foreach(var feature in new[]{"erp","sales"})
                 {
                     db.Features.Add(new(f.Branch,feature,true));
@@ -69,6 +74,8 @@ public sealed class PostgresErpTests
                 foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_cash",f.Cash,f.TenderControl)})
                     await f.Run("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
                 await f.Run("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,DATE '2026-11-01',DATE '2026-11-30',false,0)",("id",Id()));
+                await f.Run("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES(@b,@d,@t,true)",("d",f.Drawer),("t",f.Terminal));
+                await f.Run("INSERT INTO sales_shift(branch_id,shift_id,drawer_id,terminal_id,cashier_id,business_date,opened_at,version,custody_epoch,state,opening_centavos) VALUES(@b,@s,@d,@t,@a,DATE '2026-11-30',now(),1,1,'Open',0)",("s",f.Shift),("d",f.Drawer),("t",f.Terminal),("a",f.Actor));
                 return f;
             }
             catch {await f.DisposeAsync();throw;}
@@ -102,7 +109,17 @@ public sealed class PostgresErpTests
         public Task<ErpResult> Consume(FinishReservation c)=>Tx("sales",(w,ct)=>Service.ConsumeAsync(w,c,ct));
         public Task<ErpResult> Release(FinishReservation c)=>Tx("sales",(w,ct)=>Service.ReleaseAsync(w,c,ct));
         public Task<ErpResult> Post(PostTender c)=>Tx("sales",(w,ct)=>Service.PostAsync(w,c,ct));
-        public Task<ErpResult> Reverse(ReverseTender c)=>Tx("sales",(w,ct)=>Service.ReverseAsync(w,c,ct));
+        // Synthetic relational approval fixture, not a substitute for the Sales approval workflow.
+        // Seed a valid scoped approval only for the fixture manager; consume in the caller transaction.
+        public Task<ErpResult> Reverse(ReverseTender c,bool prepareApproval=true)=>Tx("sales",async(w,ct)=>{
+            if(prepareApproval && c.ApproverId==Manager)
+            {
+                await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot) VALUES({Branch},{c.SaleId},{Shift},'Confirmed',1,'{{}}'::jsonb) ON CONFLICT DO NOTHING",ct);
+                await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_approval(branch_id,approval_id,shift_id,sale_id,action,request_digest,requested_by,approved_by,approved_session_id,expires_at) VALUES({Branch},{c.ApprovalId},{Shift},{c.SaleId},'void',repeat('a',64),{Actor},{Manager},{ManagerSession},now()+interval '10 minutes') ON CONFLICT DO NOTHING",ct);
+                await w.Db.Database.ExecuteSqlInterpolatedAsync($"UPDATE sales_approval SET consumed_at=now() WHERE branch_id={Branch} AND approval_id={c.ApprovalId} AND consumed_at IS NULL",ct);
+            }
+            return await Service.ReverseAsync(w,c,ct);
+        });
         public Task<ErpResult> Return(ReturnStock c)=>Tx("erp",(w,ct)=>Service.ReturnAsync(w,c,ct));
         public ReserveStock Demand(decimal q,long version)=>new(Id(),Id(),Id(),new[]{new StockDemand(Key,q,version)});
         public async ValueTask DisposeAsync()
