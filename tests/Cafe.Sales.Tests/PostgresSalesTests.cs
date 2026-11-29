@@ -1,0 +1,231 @@
+#if SALES_PLATFORM
+using System.Text.Json;
+using Cafe.Api.Modules.Erp;
+using Cafe.Api.Modules.Sales;
+using Cafe.Api.Persistence;
+using Cafe.Api.Platform;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using Xunit;
+
+namespace Cafe.Sales.Tests;
+
+// No mocks, EnsureCreated, or schema constructed by Sales. Missing W04 migration fails the fixture.
+public sealed class PostgresSalesTests
+{
+    private static Guid Id()=>Guid.NewGuid();
+    private static SalesRequest Request()=>new(Id(),Id().ToString("N"));
+    private static T Read<T>(MutationOutcome o)=>JsonSerializer.Deserialize<T>(o.Json,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly string root,name,cs;
+        public Guid Branch{get;}=Id();
+        public Guid Cashier{get;}=Id();
+        public Guid Manager{get;}=Id();
+        public Guid Kitchen{get;}=Id();
+        private Guid CashierSession{get;}=Id();
+        private Guid ManagerSession{get;}=Id();
+        private Guid KitchenSession{get;}=Id();
+        public Guid Drawer{get;}=Id();
+        public Guid Terminal{get;}=Id();
+        public Guid Variant{get;}=Id();
+        public Guid Revision{get;}=Id();
+        public StockKey Stock{get;}=new(Id(),Id());
+        public Guid Inventory{get;}=Id();
+        public Guid ReceiptControl{get;}=Id();
+        public Guid Cash{get;}=Id();
+        public Guid TenderControl{get;}=Id();
+        public Guid Cogs{get;}=Id();
+        public Guid ShiftId{get;}=Id();
+        public Guid SaleId{get;}=Id();
+        public Guid ExchangeId{get;}=Id();
+        public DateOnly Day{get;}=DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+        private Fixture(string root)
+        {
+            this.root=root;name="sales_test_"+Id().ToString("N");
+            cs=new NpgsqlConnectionStringBuilder(root){Database=name,Pooling=false}.ConnectionString;
+        }
+        private CafeDbContext Db()=>new(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+        public static async Task<Fixture> Create()
+        {
+            var f=new Fixture(Environment.GetEnvironmentVariable("CAFE_TEST_PG")??throw new InvalidOperationException("Real PostgreSQL CAFE_TEST_PG required"));
+            await using(var conn=new NpgsqlConnection(f.root))
+            {
+                await conn.OpenAsync();await using var cmd=new NpgsqlCommand("CREATE DATABASE "+f.name,conn);await cmd.ExecuteNonQueryAsync();
+            }
+            try
+            {
+                await using var db=f.Db();await db.Database.MigrateAsync();
+                db.Branches.Add(new(f.Branch));
+                foreach(var (actor,session,actions) in new[]{
+                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel"}),
+                    (f.Manager,f.ManagerSession,new[]{"approve-close","approve-void","approve-exchange-cancel"}),
+                    (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready"})})
+                {
+                    db.Members.Add(new(f.Branch,actor,true));
+                    db.Sessions.Add(new(session,actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
+                    foreach(var action in actions)db.Grants.Add(new(Id(),actor,f.Branch,"sales",action));
+                }
+                db.Features.Add(new(f.Branch,"sales",true));db.Features.Add(new(f.Branch,"erp",true));db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","execute"));
+                await db.SaveChangesAsync();
+                await f.Sql("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES(@b,@d,@t,true)",("d",f.Drawer),("t",f.Terminal));
+                await f.Sql("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,0,0,0,0,0)",("l",f.Stock.LocationId),("i",f.Stock.ItemId));
+                await f.Sql("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES(@b,@v,@r,'Coffee',10000,@l,@i,1,true)",("v",f.Variant),("r",f.Revision),("l",f.Stock.LocationId),("i",f.Stock.ItemId));
+                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Cogs,"cogs")})
+                    await f.Sql("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,@code,true,'synthetic')",("id",account),("code",code));
+                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("tender_cash",f.Cash,f.TenderControl),("cost_of_goods",f.Cogs,f.Inventory)})
+                    await f.Sql("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
+                await f.Sql("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,@start,@end,false,0)",("id",Id()),("start",f.Day.AddDays(-1)),("end",f.Day.AddDays(1)));
+                await using var stockDb=f.Db();var access=new BranchAccess(stockDb);
+                var scope=await access.RequireAsync(f.ManagerSession,f.Branch,"erp","execute",default)??throw new UnauthorizedAccessException();
+                await new PlatformTransactions(stockDb,access).ExecuteAsync(scope,(w,ct)=>new PostgresErpTransactions().ReceiveAsync(w,new ReceiveStock(Id(),f.Stock,10,1000,0,f.Day),ct),default);
+                return f;
+            }
+            catch{await f.DisposeAsync();throw;}
+        }
+        public async Task<MutationOutcome> Call(string action,Func<SalesTransactions,BranchScope,Task<MutationOutcome>> call,Guid? actor=null,Guid? branch=null)
+        {
+            var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:KitchenSession;
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(session,branch??Branch,"sales",action,default)??throw new UnauthorizedAccessException();
+            return await call(new SalesTransactions(new PlatformTransactions(db,access),new PostgresErpTransactions(),access),scope);
+        }
+        private NpgsqlCommand Command(NpgsqlConnection conn,string sql,(string,object)[] args)
+        {
+            var cmd=new NpgsqlCommand(sql,conn);cmd.Parameters.AddWithValue("b",Branch);
+            foreach(var (key,value) in args)cmd.Parameters.AddWithValue(key,value);return cmd;
+        }
+        public async Task Sql(string sql,params (string,object)[] args)
+        {
+            await using var conn=new NpgsqlConnection(cs);await conn.OpenAsync();await using var cmd=Command(conn,sql,args);await cmd.ExecuteNonQueryAsync();
+        }
+        public async Task<T> Scalar<T>(string sql,params (string,object)[] args)
+        {
+            await using var conn=new NpgsqlConnection(cs);await conn.OpenAsync();await using var cmd=Command(conn,sql,args);return (T)(await cmd.ExecuteScalarAsync()??throw new InvalidOperationException("Missing scalar"));
+        }
+        public Custody At(long version)=>new(ShiftId,Terminal,1,version);
+        public Task<MutationOutcome> Open()=>Call("open",(s,a)=>s.OpenAsync(a,Request(),new(ShiftId,Drawer,Terminal,10000)));
+        public Task<MutationOutcome> Confirm(int quantity=2,Guid? sale=null)=>Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(At(1),sale??SaleId,Variant,Revision,quantity)));
+        public Task<MutationOutcome> Intent(long received=22000)=>Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(At(1),SaleId,1,ExchangeId,received)));
+        public Task<MutationOutcome> Complete(SalesRequest request)=>Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,request,new(At(2),SaleId,1,ExchangeId)));
+        public Task<MutationOutcome> Ack()=>Call("kitchen-ack",(s,a)=>s.AcknowledgeAsync(a,Request(),new(SaleId,2)),Kitchen);
+        public Task<MutationOutcome> Prepare(long version=3)=>Call("prepare",(s,a)=>s.PrepareAsync(a,Request(),new(SaleId,version)),Kitchen);
+        public Task<MutationOutcome> Count(long version,long actual)=>Call("count",(s,a)=>s.CountAsync(a,Request(),new(At(version),actual)));
+        public async ValueTask DisposeAsync()
+        {
+            await using var conn=new NpgsqlConnection(root);await conn.OpenAsync();await using var cmd=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",conn);await cmd.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
+    public async Task FullDayOracle_Cash_Stock_Cogs_Ticket_BlindVariance_Closure()
+    {
+        await using var f=await Fixture.Create();
+        Assert.Equal(1L,Read<ShiftView>(await f.Open()).Epoch);
+        Assert.Equal(20000L,Read<SaleView>(await f.Confirm()).TotalCentavos);
+        // Server revision change cannot rewrite the historical frozen bill.
+        await f.Sql("UPDATE sales_catalog SET unit_centavos=15000,revision_id=@id WHERE branch_id=@b",("id",Id()));
+        Assert.Equal(2m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare(1));
+        var intent=Read<ExchangeView>(await f.Intent());Assert.Equal(2000L,intent.ChangeCentavos);
+        var pay=Request();var original=await f.Complete(pay);Assert.False(original.Replayed);
+        Assert.True((await f.Complete(pay)).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare(2));
+        await f.Ack();var prepared=Read<SaleView>(await f.Prepare());Assert.Equal(200L,prepared.CostCentavos);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare());
+        await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,4)),f.Kitchen);
+        await f.Call("fulfill",(s,a)=>s.FulfillAsync(a,Request(),new(f.SaleId,5)));
+        var counted=await f.Count(3,29900);Assert.Equal("Counted",Read<ShiftView>(counted).State);
+        Assert.DoesNotContain("expected",counted.Json,StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("variance",counted.Json,StringComparison.OrdinalIgnoreCase);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,""))));
+        var approval=Id();
+        await f.Call("approve-close",(s,a)=>s.ApproveCloseAsync(a,Request(),new(f.ShiftId,4,approval,"Short 100")),f.Manager);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),approval,"Changed reason"))));
+        Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),approval,"Short 100")))).State);
+        Assert.Equal(30000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+        Assert.Equal(29900L,await f.Scalar<long>("SELECT actual_centavos FROM sales_count WHERE branch_id=@b"));
+        Assert.Equal(f.Manager,await f.Scalar<Guid>("SELECT approved_by FROM sales_close WHERE branch_id=@b"));
+        Assert.Equal(8m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(800L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(20000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
+        Assert.Equal(200m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cogs)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM (SELECT journal_id FROM erp_journal_line WHERE branch_id=@b GROUP BY journal_id HAVING sum(debit_centavos)<>sum(credit_centavos)) q"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b AND \"Type\"='sales.kitchen-ticket'"));
+    }
+
+    [Fact]
+    public async Task LockedPeriod_RollsBackTenderButPreservesPhysicalCashException()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();
+        await f.Sql("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        var r=Request();await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Complete(r));
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_exchange WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND posting_type='tender_cash'"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,10000));
+        await f.Sql("UPDATE erp_period SET locked=false WHERE branch_id=@b");
+        await f.Complete(r);Assert.True((await f.Complete(r)).Replayed);
+        await Assert.ThrowsAsync<MutationConflictException>(()=>f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,r,new(f.At(2),f.SaleId,1,Id()))));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND posting_type='tender_cash'"));
+    }
+
+    [Fact]
+    public async Task PaidVoid_OriginalCustody_ApprovalBinding_FullReversal()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();await f.Complete(Request());
+        var approval=Id();var exchange=Id();
+        await f.Call("approve-void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,2,exchange,approval,"Wrong order")),f.Manager);
+        var c=new VoidCash(f.At(3),f.SaleId,2,exchange,approval,"Wrong order");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("void-intent",(s,a)=>s.BeginVoidAsync(a,Request(),c with{Custody=c.Custody with{TerminalId=Id()}})));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("void-intent",(s,a)=>s.BeginVoidAsync(a,Request(),c with{Reason="Different"})));
+        await f.Call("void-intent",(s,a)=>s.BeginVoidAsync(a,Request(),c));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Ack());
+        var complete=c with{Custody=f.At(4)};var request=Request();
+        Assert.Equal("Voided",Read<SaleView>(await f.Call("void-complete",(s,a)=>s.CompleteVoidAsync(a,request,complete))).State);
+        Assert.True((await f.Call("void-complete",(s,a)=>s.CompleteVoidAsync(a,request,complete))).Replayed);
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(10m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(direction*amount_centavos) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_reversal WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+    }
+
+    [Fact]
+    public async Task ConcurrentOpen_LastStock_AndBranchDenial()
+    {
+        await using var f=await Fixture.Create();
+        static async Task<bool> Attempt(Func<Task<MutationOutcome>> call)
+        {
+            try{await call();return true;}catch(InvalidOperationException){return false;}
+            catch(PostgresException e)when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
+        }
+        var open=await Task.WhenAll(Attempt(f.Open),Attempt(f.Open));Assert.Single(open.Where(x=>x));
+        var sale2=Id();var reserve=await Task.WhenAll(Attempt(()=>f.Confirm(10)),Attempt(()=>f.Confirm(10,sale2)));Assert.Single(reserve.Where(x=>x));
+        Assert.Equal(10m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(f.At(1),Id(),f.Variant,f.Revision,1)),branch:Id()));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(1,10000));
+    }
+
+    [Fact]
+    public async Task NoExchangeSupervisorCancellation_ThenUnpaidVoid_AllowsClose()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();
+        var approval=Id();await f.Call("approve-exchange-cancel",(s,a)=>s.ApproveExchangeCancelAsync(a,Request(),new(f.ShiftId,f.SaleId,f.ExchangeId,approval,"No cash exchanged")),f.Manager);
+        await f.Call("exchange-cancel",(s,a)=>s.CancelExchangeAsync(a,Request(),new(f.At(2),f.SaleId,f.ExchangeId,approval,"No cash exchanged")));
+        var unpaid=Id();await f.Call("approve-void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,1,Guid.Empty,unpaid,"Cancelled")),f.Manager);
+        await f.Call("void-unpaid",(s,a)=>s.VoidUnpaidAsync(a,Request(),new(f.At(3),f.SaleId,1,unpaid,"Cancelled")));
+        Assert.Equal("Cancelled",await f.Scalar<string>("SELECT state FROM sales_exchange WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        await f.Count(3,10000);
+        Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
+    }
+}
+#endif
