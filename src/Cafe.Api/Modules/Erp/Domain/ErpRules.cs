@@ -13,18 +13,21 @@ public sealed record StockBalance(decimal OnHand, decimal Reserved, long ValueCe
 public sealed record Consumption(StockBalance Balance, long CostCentavos);
 public static class StockRules
 {
+    public const decimal MaxQuantity = 999999999999999999.999999m;
+    public static bool Representable(decimal quantity) =>
+        quantity >= 0 && quantity <= MaxQuantity && decimal.Round(quantity, 6) == quantity;
+
     public static decimal Positive(decimal quantity)
     {
-        if (quantity <= 0 || decimal.Round(quantity, 6) != quantity)
+        if (quantity <= 0 || !Representable(quantity))
             throw new ArgumentOutOfRangeException(nameof(quantity));
         return quantity;
     }
 
     private static StockBalance Validate(StockBalance s)
     {
-        if (s.OnHand < 0 || s.Reserved < 0 || s.Reserved > s.OnHand ||
-            s.ValueCentavos < 0 || (s.OnHand == 0 && s.ValueCentavos != 0) ||
-            decimal.Round(s.OnHand, 6) != s.OnHand || decimal.Round(s.Reserved, 6) != s.Reserved)
+        if (!Representable(s.OnHand) || !Representable(s.Reserved) || s.Reserved > s.OnHand ||
+            s.ValueCentavos < 0 || (s.OnHand == 0 && s.ValueCentavos != 0))
             throw new InvalidOperationException("Invalid stock balance");
         return s;
     }
@@ -68,7 +71,8 @@ public static class StockRules
     }
 
     // Exact rational calculation avoids decimal division double-rounding at centavo ties.
-    private static BigInteger MicroUnits(decimal quantity)
+    // Validate operands before conversion; no rounding to a database scale.
+    internal static BigInteger MicroUnits(decimal quantity)
     {
         decimal whole = decimal.Truncate(quantity);
         return new BigInteger(whole) * 1_000_000 + new BigInteger((quantity - whole) * 1_000_000m);
@@ -109,12 +113,19 @@ public static class StockRules
             publishedRecipe.Count == 0)
             throw new InvalidOperationException("Published recipe required");
         decimal yield = Positive(publishedYield.Value);
+        // Aggregate exact base-unit numerators before dividing by yield. Never round each line.
         var lines = publishedRecipe.Select(line =>
         {
             if (line.ItemId == Guid.Empty) throw new InvalidOperationException("Missing ingredient");
-            return new Demand(line.ItemId, Positive(checked(Positive(line.Quantity) * soldQuantity / yield)));
-        }).GroupBy(x => x.ItemId).Select(g => new Demand(g.Key, Positive(g.Sum(x => x.Quantity))))
-            .OrderBy(x => x.ItemId).ToArray();
+            return (line.ItemId, Units: MicroUnits(Positive(line.Quantity)));
+        }).GroupBy(x => x.ItemId).Select(g =>
+        {
+            var total = g.Aggregate(BigInteger.Zero, (sum, x) => sum + x.Units);
+            var units = BigInteger.DivRem(total * MicroUnits(soldQuantity), MicroUnits(yield), out var remainder);
+            if (remainder != 0 || units <= 0 || units > MicroUnits(MaxQuantity))
+                throw new InvalidOperationException("Recipe demand is not exactly representable at scale six");
+            return new Demand(g.Key, (decimal)units / 1_000_000m);
+        }).OrderBy(x => x.ItemId).ToArray();
         return Array.AsReadOnly(lines);
     }
 }
@@ -154,7 +165,7 @@ public static class ProcurementRules
     public static decimal RemainingAfterReceipt(decimal ordered, decimal alreadyReceived, decimal receiving)
     {
         StockRules.Positive(ordered); StockRules.Positive(receiving);
-        if (alreadyReceived < 0 || alreadyReceived > ordered || decimal.Round(alreadyReceived, 6) != alreadyReceived ||
+        if (!StockRules.Representable(alreadyReceived) || alreadyReceived > ordered ||
             receiving > ordered - alreadyReceived)
             throw new InvalidOperationException("Over-receipt or invalid receipt history");
         return ordered - alreadyReceived - receiving;
