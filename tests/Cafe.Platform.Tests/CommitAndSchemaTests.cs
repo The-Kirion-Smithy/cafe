@@ -77,15 +77,15 @@ public sealed class CommitAndSchemaTests
   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_account VALUES ({b},{debit},'100',true,'asset',NULL),({b},{credit},'400',true,'income',NULL)");
   await using(var tx=await db.Database.BeginTransactionAsync())
   {
-   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,posting_type,business_date,actor,created_at) VALUES ({b},{journal},{period},{source},'test',{date},{actor},now())");
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at) VALUES ({b},{journal},{period},{source},{journal},'test',{date},{actor},now())");
    await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal_line VALUES ({b},{journal},1,{debit},100,0),({b},{journal},2,{credit},0,100)");
    await tx.CommitAsync();
   }
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal_line VALUES ({b},{journal},3,{debit},1,0)"));
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_journal_line SET debit_centavos=99 WHERE branch_id={b} AND journal_id={journal} AND line_no=1"));
-  await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},'test',{date},{actor},now())"));
+  await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
   await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_period SET locked=true WHERE branch_id={b} AND period_id={period}");
-  await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},'test',{date},{actor},now())"));
+  await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
   var drawer=Guid.NewGuid(); var terminal=Guid.NewGuid();
   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_shift VALUES ({b},{Guid.NewGuid()},{drawer},{terminal},{actor},{date},now(),0,1,'Open',1000)");
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_shift VALUES ({b},{Guid.NewGuid()},{drawer},{terminal},{actor},{date},now(),0,2,'Open',1000)"));
@@ -104,10 +104,13 @@ public sealed class CommitAndSchemaTests
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
    await db.Database.MigrateAsync();
-   Assert.Equal(4,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(5,(await db.Database.GetAppliedMigrationsAsync()).Count());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+   Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(4,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(5,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   await db.Database.ExecuteSqlRawAsync("DROP TABLE sales_ticket");
+   Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
   }
   finally {await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();}
  }

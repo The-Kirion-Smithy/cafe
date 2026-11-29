@@ -25,7 +25,7 @@ if (args.Contains("--migrate"))
  return;
 }
 app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
-app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await db.Database.CanConnectAsync(ct) && !(await db.Database.GetPendingMigrationsAsync(ct)).Any() ? Results.Ok(new {status="ready"}) : Results.StatusCode(503));
+app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await SchemaReadiness.IsReadyAsync(db,ct) ? Results.Ok(new {status="ready"}) : Results.StatusCode(503));
 
 var api = app.MapGroup("/api/v1").RequireAuthorization();
 api.MapGet("/platform/access/{branchId:guid}/{feature}/{action}",async (Guid branchId,string feature,string action,HttpContext context,IBranchAccess access,CancellationToken ct) =>

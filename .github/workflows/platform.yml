@@ -38,11 +38,17 @@ jobs:
           set -euo pipefail
           mkdir -p evidence
           git rev-parse HEAD > evidence/sha.txt
+          printf '%s\n' "$GITHUB_EVENT_NAME" "$GITHUB_REF" "$GITHUB_SHA" > evidence/github-context.txt
+          python3 -c 'import os,json; e=json.load(open(os.environ["GITHUB_EVENT_PATH"])); p=e.get("pull_request",{}); print(json.dumps({"head":p.get("head",{}).get("sha"),"base":p.get("base",{}).get("sha")}))' > evidence/pr-identities.json
           dotnet --info > evidence/dotnet.txt
           dotnet restore src/Cafe.Api/Cafe.Api.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all
           dotnet list src/Cafe.Api/Cafe.Api.csproj package --include-transitive --vulnerable --format json > evidence/dependency-audit.json
           dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           test -f tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj
+          if [[ "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' ]]; then
+            test -f tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj
+            test -f tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj
+          fi
           while IFS= read -r p; do
             name="$(basename "$p" .csproj)"
             dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all
