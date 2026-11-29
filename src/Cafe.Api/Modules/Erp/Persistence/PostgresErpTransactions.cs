@@ -17,7 +17,7 @@ namespace Cafe.Api.Modules.Erp;
 
 // No connection ownership, SaveChanges, transaction creation, commit or rollback.
 // Every statement uses the actual caller-owned EF transaction.
-public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProcurement
+public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProcurement, IErpFinance
 {
     private sealed record Balance(StockBalance Stock, decimal Allocated, long Version);
     private sealed record Reservation(StockKey Key, decimal Quantity);
@@ -82,8 +82,12 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         }
     }
 
-    private static async Task<ErpResult> Execute<T>(PlatformWork work, string operation, Guid source, T command,
+    private static Task<ErpResult> Execute<T>(PlatformWork work, string operation, Guid source, T command,
         Func<Sql,Task<ErpResult>> action, CancellationToken ct)
+        =>ExecuteResult(work,operation,source,command,action,r=>r.PostingDisposition,ct);
+
+    private static async Task<TResult> ExecuteResult<T,TResult>(PlatformWork work,string operation,Guid source,T command,
+        Func<Sql,Task<TResult>> action,Func<TResult,string> describe,CancellationToken ct) where TResult:class
     {
         Required(source); Required(work.Scope.SessionId);
         if (work.Scope.Feature != ((operation is "receive" or "return") || operation.StartsWith("proc_",StringComparison.Ordinal) ? "erp" : "sales")) throw new UnauthorizedAccessException();
@@ -98,12 +102,12 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         if (prior.Count != 0)
         {
             if (prior.Count != 1 || prior[0].Operation != operation || prior[0].Digest != digest) throw new InvalidOperationException("ERP semantic replay conflict");
-            return JsonSerializer.Deserialize<ErpResult>(prior[0].Result,Json) ?? throw new InvalidOperationException("Invalid ERP receipt");
+            return JsonSerializer.Deserialize<TResult>(prior[0].Result,Json) ?? throw new InvalidOperationException("Invalid ERP receipt");
         }
         var result = await action(sql);
         await sql.Changed("INSERT INTO erp_operation_receipt(branch_id,operation,source_event_id,digest,result,actor,created_at) VALUES(@branch,@op,@source,@digest,@result,@actor,now())",
             ("op",operation),("source",source),("digest",digest),("result",JsonSerializer.Serialize(result,Json)),("actor",sql.Actor));
-        work.AppendAudit("erp."+operation,source.ToString(),"ERP "+result.PostingDisposition+"; caller transaction",source.ToString());
+        work.AppendAudit("erp."+operation,source.ToString(),"ERP "+describe(result)+"; caller transaction",source.ToString());
         // Caller emits the combined business outbox after all ERP effects; no standalone success event.
         return result;
     }
