@@ -13,4 +13,7 @@
     <ProjectReference Include="../../src/Cafe.Api/Cafe.Api.csproj" Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')" />
     <Compile Include="../../src/Cafe.Api/Modules/Erp/Domain/ErpRules.cs" Link="Domain/ErpRules.cs" Condition="!Exists('../../src/Cafe.Api/Cafe.Api.csproj')" />
   </ItemGroup>
+  <PropertyGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
+    <DefineConstants>$(DefineConstants);ERP_PLATFORM</DefineConstants>
+  </PropertyGroup>
 </Project>
