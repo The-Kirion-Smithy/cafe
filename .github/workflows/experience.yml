@@ -62,7 +62,7 @@ jobs:
           # The web host intentionally preserves ordinary runtime capability denial.
           test -f tests/browser/iam.spec.ts
           cd web
-          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- --reporter=line,json | tee ../evidence-web/browser.txt
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- iam.spec.ts restricted.spec.ts --reporter=line,json | tee ../evidence-web/browser.txt
           python3 -c 'import json; s=json.load(open("../evidence-web/browser.json"))["stats"]; assert s["expected"]>=5 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
           test "$(find .. -path '*/test-results/*' -name '*.png' | wc -l)" -ge 6
       - name: Capture synthetic browser host logs

@@ -8,10 +8,10 @@ test -f web/package-lock.json
 command -v docker >/dev/null
 command -v psql >/dev/null
 export RUNNER_TEMP="$(mktemp -d)"
-container="cafe-local-qualification-$$"
-cleanup(){ if [[ -n "${CAFE_QUALIFICATION_PID:-}" ]]; then kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true; fi; docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$RUNNER_TEMP"; }
+container="cafe-local-qualification-$(basename "$RUNNER_TEMP")"
+cleanup(){ if [[ -n "${CAFE_QUALIFICATION_PID:-}" ]]; then kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true; fi; if [[ -n "${container_id:-}" ]]; then docker rm -f "$container_id" >/dev/null 2>&1 || true; fi; rm -rf "$RUNNER_TEMP"; }
 trap cleanup EXIT
-docker run -d --name "$container" -p 127.0.0.1:5432:5432 -e POSTGRES_USER=cafe -e POSTGRES_PASSWORD=synthetic_ci_only -e POSTGRES_DB=cafe_qualification postgres:17 >/dev/null
+container_id=$(docker run -d --name "$container" -p 127.0.0.1:5432:5432 -e POSTGRES_USER=cafe -e POSTGRES_PASSWORD=synthetic_ci_only -e POSTGRES_DB=cafe_qualification postgres:17)
 for i in {1..30}; do if docker exec "$container" pg_isready -U cafe -d cafe_qualification >/dev/null 2>&1; then break; fi; sleep 1; done
 (cd web; npm ci --ignore-scripts; npm audit; npm run build)
 export CAFE_QUALIFICATION_WEB_ROOT="$PWD/web/dist" CAFE_QUALIFICATION_BUSINESS=true
