@@ -52,7 +52,7 @@ export function App(){
  else if(!branch||!effective)view=<section className="panel"><h2>Branch access</h2><p>{error||'Select an authorized branch to load effective permissions.'}</p><button className="secondary" onClick={()=>void refresh()}>Refresh access</button></section>;
  else if(restricted)view=<Note title="Access denied">Administration requires an effective IAM admin grant.</Note>;
  else if(route==='admin')view=<Administration key={branchId} branch={branchId} refresh={refresh} onError={onError}/>;
- else if(Qualification&&qualification&&((route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={branchId+route} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
+ else if(Qualification&&qualification&&((route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
  else if(route==='unknown')view=<Note title="Page not found">No operation was attempted.</Note>;
  else view=<Business route={route}/>;
