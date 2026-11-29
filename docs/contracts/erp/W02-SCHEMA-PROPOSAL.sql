@@ -44,7 +44,7 @@ CREATE TABLE erp_period (
 CREATE TABLE erp_journal (
  branch_id uuid NOT NULL,journal_id uuid NOT NULL,period_id uuid NOT NULL,source_event_id uuid NOT NULL,
  subject_id uuid NOT NULL,posting_type text NOT NULL,business_date date NOT NULL,actor uuid NOT NULL,
- created_at timestamptz NOT NULL,reversal_of uuid,approval_id uuid,approved_by uuid,reason text NOT NULL,
+ created_at timestamptz NOT NULL,created_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),reversal_of uuid,approval_id uuid,approved_by uuid,reason text NOT NULL,
  PRIMARY KEY(branch_id,journal_id),UNIQUE(branch_id,source_event_id,posting_type),
  FOREIGN KEY(branch_id,period_id) REFERENCES erp_period(branch_id,period_id),
  FOREIGN KEY(branch_id,reversal_of) REFERENCES erp_journal(branch_id,journal_id),
@@ -92,5 +92,12 @@ BEGIN
 END; $$;
 CREATE CONSTRAINT TRIGGER erp_check_header AFTER INSERT ON erp_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION erp_check_journal_balance();
 CREATE CONSTRAINT TRIGGER erp_check_lines AFTER INSERT ON erp_journal_line DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION erp_check_journal_balance();
--- W04 must additionally forbid appending new lines to a previously committed journal (seal or equivalent);
--- deferred balance alone is not a complete append-only guarantee. No production activation until resolved.
+-- Reject additions to a previously committed journal, not just updates/deletes.
+CREATE FUNCTION erp_check_journal_insert() RETURNS trigger LANGUAGE plpgsql AS $
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM erp_journal WHERE branch_id=NEW.branch_id AND journal_id=NEW.journal_id AND created_xid=pg_current_xact_id()) THEN
+  RAISE EXCEPTION 'Cannot append to committed journal';
+ END IF;
+ RETURN NEW;
+END; $;
+CREATE TRIGGER erp_journal_seal BEFORE INSERT ON erp_journal_line FOR EACH ROW EXECUTE FUNCTION erp_check_journal_insert();
