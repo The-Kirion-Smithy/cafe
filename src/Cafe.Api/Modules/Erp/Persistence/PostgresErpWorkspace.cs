@@ -64,6 +64,18 @@ public sealed partial class PostgresErpTransactions
         return new Sql(w,ct).Read("SELECT receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,business_date FROM erp_receiving_report WHERE branch_id=@branch ORDER BY created_at DESC,receipt_id LIMIT @limit OFFSET @offset",
             r=>new ReceivingReportRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetDecimal(3),r.GetInt64(4),r.GetGuid(5),Day(r,6)),Page(limit,offset));
     }
+    public Task<List<SupplierInvoiceRow>> InvoicesAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        Scope(w,"finance_read");
+        return new Sql(w,ct).Read("SELECT i.invoice_id,i.receipt_id,i.supplier_id,i.normalized_reference,d.principal_centavos,d.outstanding_centavos,d.version,d.journal_id,d.business_date FROM erp_supplier_invoice i JOIN erp_open_document d ON d.branch_id=i.branch_id AND d.document_id=i.invoice_id WHERE i.branch_id=@branch ORDER BY d.created_at DESC,i.invoice_id LIMIT @limit OFFSET @offset",
+            r=>new SupplierInvoiceRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetGuid(7),Day(r,8)),Page(limit,offset));
+    }
+    public Task<List<AccountRow>> AccountsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        Scope(w,"journal_read");
+        return new Sql(w,ct).Read("SELECT account_id,code,classification,control_mapping,active FROM erp_account WHERE branch_id=@branch ORDER BY code,account_id LIMIT @limit OFFSET @offset",
+            r=>new AccountRow(r.GetGuid(0),r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.GetBoolean(4)),Page(limit,offset));
+    }
     public Task<List<OpenDocumentRow>> DocumentsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"finance_read");
