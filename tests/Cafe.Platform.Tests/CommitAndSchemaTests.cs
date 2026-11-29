@@ -83,8 +83,7 @@ public sealed class CommitAndSchemaTests
   }
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal_line VALUES ({b},{journal},3,{debit},1,0)"));
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_journal_line SET debit_centavos=99 WHERE branch_id={b} AND journal_id={journal} AND line_no=1"));
-  var unbalanced=var locked=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
-  Assert.Equal("P0001",locked.SqlState);Assert.Contains("Missing, locked or wrong accounting period",locked.MessageText);
+  var unbalanced=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
   Assert.Equal("P0001",unbalanced.SqlState);Assert.Contains("Journal must be nonzero and balanced",unbalanced.MessageText);
   var approval=Guid.NewGuid();var manager=Guid.NewGuid();
   async Task Reverse(long amount)
@@ -99,8 +98,10 @@ public sealed class CommitAndSchemaTests
   Assert.Equal("P0001",mismatch.SqlState);Assert.Contains("Reversal must exactly reverse",mismatch.MessageText);
   await Reverse(100);
   await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_period SET locked=true WHERE branch_id={b} AND period_id={period}");
-  await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
+  var locked=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at) VALUES ({b},{Guid.NewGuid()},{period},{Guid.NewGuid()},{journal},'test',{date},{actor},now())"));
+  Assert.Equal("P0001",locked.SqlState);Assert.Contains("Missing, locked or wrong accounting period",locked.MessageText);
   var drawer=Guid.NewGuid(); var terminal=Guid.NewGuid();
+  await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register VALUES ({b},{drawer},{terminal},true)");
   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_shift VALUES ({b},{Guid.NewGuid()},{drawer},{terminal},{actor},{date},now(),0,1,'Open',1000)");
   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_shift VALUES ({b},{Guid.NewGuid()},{drawer},{terminal},{actor},{date},now(),0,2,'Open',1000)"));
   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM erp_journal WHERE branch_id={b}").SingleAsync());
@@ -118,12 +119,12 @@ public sealed class CommitAndSchemaTests
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
    await db.Database.MigrateAsync();
-   Assert.Equal(6,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(7,(await db.Database.GetAppliedMigrationsAsync()).Count());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
    Assert.False(db.Database.HasPendingModelChanges());
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(6,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(7,(await db.Database.GetAppliedMigrationsAsync()).Count());
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal DISABLE TRIGGER erp_full_reversal");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal ENABLE TRIGGER erp_full_reversal");
