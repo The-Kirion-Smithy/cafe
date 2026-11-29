@@ -14,8 +14,12 @@ public interface IBranchAccess
 {
     Task<BranchScope?> RequireAsync(Guid sessionId, Guid branchId, string feature, string action, CancellationToken ct);
 }
+public sealed record MutationIdentity(string Operation, string Key, Guid SourceId, string Resource, string Digest);
+public sealed class MutationConflictException() : Exception("Conflicting mutation identity.");
+public sealed record MutationOutcome(string Json, bool Replayed);
 public interface IPlatformTransactions
 {
+    Task<MutationOutcome> ExecuteMutationAsync(BranchScope scope, MutationIdentity identity, Func<PlatformWork,CancellationToken,Task<string>> operation, CancellationToken ct);
     Task<T> ExecuteAsync<T>(BranchScope scope, Func<PlatformWork, CancellationToken, Task<T>> operation, CancellationToken ct);
 }
 public sealed class PlatformWork(CafeDbContext db, BranchScope scope)

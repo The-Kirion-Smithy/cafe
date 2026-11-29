@@ -13,6 +13,8 @@ public sealed class PlatformTests
   await using var db = new CafeDbContext(opts);
   await db.Database.MigrateAsync();
   var actor=Guid.NewGuid(); var branch=Guid.NewGuid(); var session=Guid.NewGuid();
+  db.Branches.Add(new(branch));
+  db.Members.Add(new(branch,actor,true));
   db.Sessions.Add(new(session,actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
   db.Features.Add(new(branch,"sales",true));
   db.Grants.Add(new(Guid.NewGuid(),actor,branch,"sales","execute"));
@@ -38,6 +40,14 @@ public sealed class PlatformTests
   },default);
   Assert.Equal(new long[]{1,2},await db.Outbox.Where(a=>a.BranchId==branch).OrderBy(a=>a.Sequence).Select(a=>a.Sequence).ToArrayAsync());
   Assert.Equal(1,await db.Audits.CountAsync(a=>a.BranchId==branch));
+  var identity=new MutationIdentity("confirm","key",Guid.NewGuid(),"sale:2",SessionTokens.Digest("canonical validated payload"));
+  var first=await tx.ExecuteMutationAsync(scope,identity,(w,ct)=>Task.FromResult("{\"ok\":true}"),default);
+  Assert.False(first.Replayed);
+  var replay=await tx.ExecuteMutationAsync(scope,identity with {Key="other-key"},(w,ct)=>throw new InvalidOperationException("must not execute"),default);
+  Assert.True(replay.Replayed);
+  Assert.Equal(first.Json,replay.Json);
+  await Assert.ThrowsAsync<MutationConflictException>(()=>tx.ExecuteMutationAsync(scope,identity with {Digest=SessionTokens.Digest("altered")},(w,ct)=>throw new InvalidOperationException(),default));
+  Assert.Equal(1,await db.Receipts.CountAsync(r=>r.BranchId==branch));
   await db.Sessions.Where(s=>s.Id==session).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true));
   Assert.Null(await access.RequireAsync(session,branch,"sales","execute",default));
   await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>tx.ExecuteAsync(scope,(w,ct)=>Task.FromResult(1),default));

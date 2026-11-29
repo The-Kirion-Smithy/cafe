@@ -12,6 +12,7 @@ public sealed class BranchAccess(CafeDbContext db) : IBranchAccess
   var now = DateTimeOffset.UtcNow;
   var session = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(s => s.Id == sessionId && !s.Revoked && s.ExpiresAt > now, ct);
   if (session is null) return null;
+  if (!await db.Members.AnyAsync(m => m.BranchId == branchId && m.ActorId == session.ActorId && m.Enabled, ct)) return null;
   if (!await db.Features.AnyAsync(f => f.BranchId == branchId && f.Feature == feature && f.Enabled, ct)) return null;
   if (!await db.Grants.AnyAsync(g => g.ActorId == session.ActorId && g.BranchId == branchId && g.Feature == feature && g.Action == action, ct)) return null;
   return new(session.ActorId, sessionId, branchId, feature, action);
@@ -19,12 +20,36 @@ public sealed class BranchAccess(CafeDbContext db) : IBranchAccess
 }
 public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access) : IPlatformTransactions
 {
+ public Task<MutationOutcome> ExecuteMutationAsync(BranchScope scope, MutationIdentity identity, Func<PlatformWork,CancellationToken,Task<string>> operation, CancellationToken ct)
+ {
+  if (string.IsNullOrWhiteSpace(identity.Operation) || identity.Operation.Length > 100 || string.IsNullOrWhiteSpace(identity.Key) || identity.Key.Length > 128 || identity.SourceId == Guid.Empty || string.IsNullOrWhiteSpace(identity.Resource) || identity.Resource.Length > 200 || identity.Digest.Length != 64 || !identity.Digest.All(Uri.IsHexDigit))
+   throw new ArgumentException("Invalid mutation identity");
+  var op = scope.Feature + "." + scope.Action + "." + identity.Operation;
+  return ExecuteAsync(scope,async(w,token)=>{
+   var matches = await db.Receipts.AsNoTracking().Where(r=>r.BranchId==scope.BranchId && r.Operation==op && (r.Key==identity.Key || r.SourceId==identity.SourceId)).ToListAsync(token);
+   if(matches.Count>1) throw new MutationConflictException();
+   if(matches.Count==1)
+   {
+    var prior=matches[0];
+    if(prior.ActorId!=scope.ActorId || prior.Resource!=identity.Resource || prior.SourceId!=identity.SourceId || prior.Digest!=identity.Digest) throw new MutationConflictException();
+    return new MutationOutcome(prior.Result,true);
+   }
+   var result=await operation(w,token);
+   using var validated=System.Text.Json.JsonDocument.Parse(result);
+   db.Receipts.Add(new(scope.BranchId,op,identity.Key,identity.Digest,result,scope.ActorId,identity.Resource,identity.SourceId));
+   w.AppendAudit("mutation",identity.Resource,identity.Digest,identity.Key);
+   return new MutationOutcome(result,false);
+  },ct);
+ }
  public async Task<T> ExecuteAsync<T>(BranchScope scope, Func<PlatformWork,CancellationToken,Task<T>> operation, CancellationToken ct)
  {
   if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges()) throw new InvalidOperationException("Dirty or nested transaction");
   await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
   try
   {
+   // Row lock is held through commit. A concurrent serializable snapshot may abort; retry only with fresh context and same identity.
+   var locked = await db.Database.SqlQuery<Guid>($"SELECT \"Id\" AS \"Value\" FROM branches WHERE \"Id\" = {scope.BranchId} FOR UPDATE").ToListAsync(ct);
+   if (locked.Count != 1) throw new UnauthorizedAccessException();
    var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
    if (actual != scope) throw new UnauthorizedAccessException();
    var result = await operation(new PlatformWork(db,scope),ct);
