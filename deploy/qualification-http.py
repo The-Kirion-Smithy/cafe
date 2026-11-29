@@ -38,7 +38,7 @@ def provision(owner,branch,name,grants):
     owner.call(root+"/users","POST",{"username":name,"displayName":name,"password":PASSWORD,"roleId":role},204)
     c=Client(); actor=c.login(name,PASSWORD)
     return c,actor["actorId"]
-def run(expect_modules):
+def run(expect_modules,seed_browser=False):
     owner=Client()
     owner.login("ci-owner",os.environ["CAFE_BOOTSTRAP_PASSWORD"])
     branch=owner.call("/api/v1/platform/branches")[0]["branchId"]
@@ -91,6 +91,9 @@ def run(expect_modules):
     menu=cashier.call(q+"/sales/menu")
     assert menu==[{"variantId":variant,"revisionId":revision,"description":"Synthetic coffee","unitCentavos":10000,"availableQuantity":10}]
     kitchen.call(q+"/sales/menu",expect=403)
+    if seed_browser:
+        print("Synthetic named browser fixture ready; business journey NOT RUN")
+        return
     shift=uid(); order=uid(); exchange=uid()
     def custody(v):return {"shiftId":shift,"terminalId":terminal,"epoch":1,"version":v}
     opened={"shiftId":shift,"drawerId":drawer,"terminalId":terminal,"openingCentavos":10000}
@@ -164,4 +167,4 @@ def run(expect_modules):
     assert db(f"SELECT outstanding_centavos FROM erp_open_document WHERE branch_id='{branch}'")=="100"
     print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS; AR origination not enabled")
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");run(p.parse_args().expect_modules)
+    p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");p.add_argument("--seed-browser",action="store_true");args=p.parse_args();run(args.expect_modules,args.seed_browser)
