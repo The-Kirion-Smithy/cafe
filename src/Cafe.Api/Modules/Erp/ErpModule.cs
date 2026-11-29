@@ -12,6 +12,7 @@ public sealed class ErpModule : ICafeModule
     {
         services.AddScoped<PostgresErpTransactions>();
         services.AddScoped<IErpTransactions>(sp=>sp.GetRequiredService<PostgresErpTransactions>());
+        services.AddScoped<IErpFinance>(sp=>sp.GetRequiredService<PostgresErpTransactions>());
     }
     public void Map(RouteGroupBuilder routes) { }
 }
