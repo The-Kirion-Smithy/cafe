@@ -13,8 +13,9 @@ public sealed partial class PostgresErpTransactions
     private sealed record MixedTender(Guid Tender,Guid Journal,string Kind,long Amount,Guid? Reversal);
     private static ReverseMixedTenders NormalizeMixed(ReverseMixedTenders c)
     {
+        ArgumentNullException.ThrowIfNull(c);
         Required(c.SourceId);Required(c.SaleId);Required(c.ApprovalId);Version(c.ExpectedSaleVersion);
-        if(c.Lines is null || c.Lines.Count is <2 or >100)throw new ArgumentException("Mixed reversal requires 2–100 complete tender lines");
+        if(c.Lines is null || c.Lines.Count is <1 or >100)throw new ArgumentException("Reversal requires 1–100 complete original tender lines");
         var lines=c.Lines.Select(x=>{
             Required(x.TenderId);Required(x.OriginalJournalId);Required(x.EvidenceId);PositiveMoney(x.AmountCentavos);
             if(x.CashExchangeId.HasValue==!string.IsNullOrWhiteSpace(x.ExternalReference))throw new ArgumentException("Exactly one cash exchange or external refund reference required");
@@ -51,9 +52,9 @@ public sealed partial class PostgresErpTransactions
             ORDER BY t.tender_id FOR UPDATE OF t,j
             """,r=>new MixedTender(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetInt64(3),NullableGuid(r,4)),("sale",c.SaleId));
         var count=await s.One("SELECT count(*) FROM sales_tender WHERE branch_id=@branch AND sale_id=@sale AND state='Confirmed'",r=>r.GetInt64(0),("sale",c.SaleId));
-        if(tenders.Count!=count || tenders.Count!=c.Lines.Count || tenders.Sum(x=>x.Amount)!=sale.Total ||
-           !tenders.Any(x=>x.Kind=="Cash")||!tenders.Any(x=>x.Kind=="ManualClearing"))
-            throw new InvalidOperationException("All original confirmed mixed tenders and full bill coverage required");
+        var paid=tenders.Sum(x=>x.Amount);
+        if(tenders.Count!=count || tenders.Count!=c.Lines.Count || paid<=0 || paid>sale.Total)
+            throw new InvalidOperationException("All original confirmed tenders required; no partial tender reversal or overrefund");
         foreach(var line in c.Lines)
         {
             var t=tenders.SingleOrDefault(x=>x.Tender==line.TenderId);
@@ -65,8 +66,8 @@ public sealed partial class PostgresErpTransactions
             var original=JournalRules.Validate(await Lines(s,t.Journal),true);
             if(original.Sum(x=>x.DebitCentavos)!=t.Amount)throw new InvalidOperationException("Original journal amount mismatch");
         }
-        if(c.Lines.Where(x=>x.CashExchangeId.HasValue).Select(x=>x.CashExchangeId).Distinct().Count()!=1)
-            throw new InvalidOperationException("One aggregate cash refund exchange required");
+        if(c.Lines.Where(x=>x.CashExchangeId.HasValue).Select(x=>x.CashExchangeId).Distinct().Count()>1)
+            throw new InvalidOperationException("At most one aggregate cash refund exchange required");
         return (sale,tenders);
     }
 
@@ -89,8 +90,10 @@ public sealed partial class PostgresErpTransactions
             var approval=await ConsumeFinanceApproval(s,c.ApprovalId,"mixed_reversal",c);
             await RequireUnusedApproval(s,c.ApprovalId);
             long cash=c.Lines.Where(x=>x.CashExchangeId.HasValue).Sum(x=>x.AmountCentavos);
-            var exchange=c.Lines.First(x=>x.CashExchangeId.HasValue).CashExchangeId!.Value;
-            await s.One("""
+            if(cash>0)
+            {
+                var exchange=c.Lines.First(x=>x.CashExchangeId.HasValue).CashExchangeId!.Value;
+                await s.One("""
                 SELECT e.exchange_id FROM sales_exchange e
                 JOIN sales_cash_movement m ON m.branch_id=e.branch_id AND m.source_id=e.exchange_id
                 JOIN sales_shift sh ON sh.branch_id=e.branch_id AND sh.shift_id=e.shift_id
@@ -103,6 +106,7 @@ public sealed partial class PostgresErpTransactions
                   AND m.amount_centavos=@cash AND m.direction=-1 AND m.reason=@reason
                 FOR UPDATE OF e
                 """,r=>r.GetGuid(0),("exchange",exchange),("shift",sale.Shift),("sale",c.SaleId),("actor",s.Actor),("cash",cash),("reason",c.Reason));
+            }
             var journals=new List<Guid>();
             foreach(var line in c.Lines)
             {
@@ -128,7 +132,7 @@ public sealed partial class PostgresErpTransactions
                 },ct);
                 journals.Add(effect.JournalId??throw new InvalidOperationException("Missing reversal journal"));
             }
-            return new MixedReversalResult(journals,cash,checked(sale.Total-cash));
+            return new MixedReversalResult(journals,cash,checked(tenders.Sum(x=>x.Amount)-cash));
         },_=>"monetary_posted",ct);
     }
 }
