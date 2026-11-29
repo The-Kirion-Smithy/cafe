@@ -31,7 +31,6 @@ public sealed class PostgresErpTransactions : IErpTransactions
     private static decimal Quantity(decimal value)
     {
         StockRules.Positive(value);
-        if (value >= 1_000_000_000_000_000_000m) throw new ArgumentOutOfRangeException(nameof(value));
         return decimal.Parse(value.ToString("G29", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
     }
     private static void Version(long value) { if (value < 0) throw new ArgumentOutOfRangeException(nameof(value)); }
@@ -102,7 +101,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         var result = await action(sql);
         await sql.Changed("INSERT INTO erp_operation_receipt(branch_id,operation,source_event_id,digest,result,actor,created_at) VALUES(@branch,@op,@source,@digest,@result,@actor,now())",
             ("op",operation),("source",source),("digest",digest),("result",JsonSerializer.Serialize(result,Json)),("actor",sql.Actor));
-        work.AppendAudit("erp."+operation,source.ToString(),"ERP source committed with caller transaction",source.ToString());
+        work.AppendAudit("erp."+operation,source.ToString(),"ERP "+result.PostingDisposition+"; caller transaction",source.ToString());
         // Caller emits the combined business outbox after all ERP effects; no standalone success event.
         return result;
     }
@@ -119,11 +118,15 @@ public sealed class PostgresErpTransactions : IErpTransactions
     private static async Task<StockEffect> Move(Sql s, StockKey key, Balance old, StockBalance next, Guid source,
         string kind, Guid subject, Guid? original, Guid? journal, Guid? approval=null, Guid? approver=null, string reason="")
     {
-        if (next.OnHand < old.Allocated + next.Reserved || next.OnHand >= 1_000_000_000_000_000_000m)
+        if (!StockRules.Representable(next.OnHand) || !StockRules.Representable(next.Reserved) || next.OnHand < old.Allocated + next.Reserved)
             throw new InvalidOperationException("Allocated stock or quantity bound violated");
         var version = checked(old.Version + 1);
         var effect = new StockEffect(Guid.NewGuid(),key,next.OnHand-old.Stock.OnHand,next.Reserved-old.Stock.Reserved,
             checked(next.ValueCentavos-old.Stock.ValueCentavos),version);
+        if (effect.ValueDeltaCentavos != 0 && journal is null) throw new InvalidOperationException("Missing monetary journal");
+        string disposition = effect.PostingDisposition;
+        // Preserve approved reason separately in the same immutable movement text.
+        reason = disposition + (string.IsNullOrEmpty(reason) ? "" : ": " + reason);
         await s.Changed("UPDATE erp_stock_balance SET quantity=@q,reserved=@r,value_centavos=@v,version=@next WHERE branch_id=@branch AND location_id=@location AND item_id=@item AND version=@old",
             ("q",next.OnHand),("r",next.Reserved),("v",next.ValueCentavos),("next",version),("old",old.Version),("location",key.LocationId),("item",key.ItemId));
         await s.Changed("INSERT INTO erp_stock_movement(branch_id,movement_id,location_id,item_id,event_source,subject_id,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,original_movement_id,journal_id,approval_id,approved_by,reason,actor,occurred_at) VALUES(@branch,@id,@location,@item,@source,@subject,@kind,@q,@r,@v,@version,@original,@journal,@approval,@approver,@reason,@actor,now())",
@@ -159,8 +162,15 @@ public sealed class PostgresErpTransactions : IErpTransactions
     }
     private static async Task<Guid?> Automatic(Sql s,Guid source,Guid subject,string kind,DateOnly day,long amount)
     {
-        if (amount==0) return null;
-        return await Journal(s,source,subject,kind,day,Pair(await Mapped(s,kind),amount));
+        var map=await Mapped(s,kind);
+        if (amount==0)
+        {
+            await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",r=>r.GetGuid(0),("day",day));
+            foreach(var account in new[]{map.Debit,map.Credit}.OrderBy(x=>x))
+                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+            return null;
+        }
+        return await Journal(s,source,subject,kind,day,Pair(map,amount));
     }
     private static Task<List<JournalLine>> Lines(Sql s,Guid journal) => s.Read(
         "SELECT account_id,debit_centavos,credit_centavos FROM erp_journal_line WHERE branch_id=@branch AND journal_id=@id ORDER BY line_no",
@@ -182,9 +192,12 @@ public sealed class PostgresErpTransactions : IErpTransactions
     {
         Required(c.OrderId); Required(c.SnapshotId);
         var demands=c.Demand.Select(x=>{Key(x.Key);Version(x.ExpectedVersion);return x with {Quantity=Quantity(x.Quantity)};})
-            .OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId).ToArray();
-        if(demands.Length==0 || demands.Select(x=>x.Key).Distinct().Count()!=demands.Length)
-            throw new InvalidOperationException("Nonempty unique frozen stock demands required");
+            .GroupBy(x=>x.Key).Select(g=>{
+                var versions=g.Select(x=>x.ExpectedVersion).Distinct().ToArray();
+                if(versions.Length!=1) throw new InvalidOperationException("Conflicting expected versions for stock key");
+                return new StockDemand(g.Key,Quantity(g.Sum(x=>x.Quantity)),versions[0]);
+            }).OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId).ToArray();
+        if(demands.Length==0) throw new InvalidOperationException("Nonempty frozen stock demands required");
         c=c with {Demand=demands};
         return Execute(work,"reserve",c.SourceId,c,async s=>{
             var changes=new List<(StockDemand Demand,Balance Old,StockBalance Next)>();
@@ -199,8 +212,8 @@ public sealed class PostgresErpTransactions : IErpTransactions
             var effects=new List<StockEffect>();
             foreach(var (d,b,next) in changes)
             {
-                await s.Changed("INSERT INTO erp_stock_reservation(branch_id,order_id,location_id,item_id,quantity,consumed,released,recipe_snapshot) VALUES(@branch,@order,@location,@item,@q,0,0,@snapshot)",
-                    ("order",c.OrderId),("location",d.Key.LocationId),("item",d.Key.ItemId),("q",d.Quantity),("snapshot",c.SnapshotId.ToString("D")));
+                await s.Changed("INSERT INTO erp_stock_reservation(branch_id,order_id,location_id,item_id,quantity,consumed,released) VALUES(@branch,@order,@location,@item,@q,0,0)",
+                    ("order",c.OrderId),("location",d.Key.LocationId),("item",d.Key.ItemId),("q",d.Quantity));
                 effects.Add(await Move(s,d.Key,b,next,c.SourceId,"reserve",c.OrderId,null,null));
             }
             return new(effects,null,0);
@@ -254,6 +267,8 @@ public sealed class PostgresErpTransactions : IErpTransactions
             var b=await Load(s,original.Key);Expect(b,c.ExpectedVersion);
             var next=StockRules.ReturnConsumed(b.Stock,original.Quantity,original.Cost);
             Guid? journal=null;
+            if(original.Cost==0)
+                await Automatic(s,c.SourceId,c.OriginalMovementId,"cost_of_goods",c.BusinessDate,0);
             if(original.Cost>0)
             {
                 if(original.Journal is not Guid old) throw new InvalidOperationException("Missing original cost journal");
