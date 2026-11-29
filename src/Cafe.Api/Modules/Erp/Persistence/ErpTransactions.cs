@@ -15,7 +15,7 @@ public sealed record FinishReservation(Guid SourceId, Guid OrderId, DateOnly Bus
 public sealed record ReturnStock(Guid SourceId, Guid OriginalMovementId, long ExpectedVersion, DateOnly BusinessDate);
 public enum TenderPosting { Cash = 1, ManualClearing = 2 }
 public sealed record PostTender(Guid SourceId, Guid SaleId, TenderPosting Kind, long AmountCentavos, DateOnly BusinessDate);
-public sealed record ReverseTender(Guid SourceId, Guid OriginalJournalId, Guid ApprovalId, Guid ApproverId,
+public sealed record ReverseTender(Guid SourceId, Guid OriginalJournalId, Guid SaleId, long ApprovedAmountCentavos, Guid ApprovalId, Guid ApproverId,
     string Reason, DateOnly BusinessDate);
 public sealed record StockEffect(Guid MovementId, StockKey Key, decimal QuantityDelta, decimal ReservedDelta,
     long ValueDeltaCentavos, long Version);
