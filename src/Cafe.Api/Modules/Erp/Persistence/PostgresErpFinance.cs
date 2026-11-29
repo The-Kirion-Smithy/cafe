@@ -14,7 +14,7 @@ public sealed partial class PostgresErpTransactions
 {
     private sealed record FinanceApproval(Guid Manager,Guid Session);
     private sealed record CreditPolicy(long Limit,long Version);
-    private sealed record DrawerPosting(Guid Shift,Guid Approval,Guid Manager,Guid Session,string Kind,long Amount,string Reason,DateOnly BusinessDate);
+    private sealed record DrawerPosting(Guid Shift,Guid Approval,Guid Manager,Guid Session,string Kind,long Amount,string Reason,DateOnly BusinessDate,long Epoch,long ApprovalVersion,Guid Terminal,string Digest);
     private static string FinanceReason(string value)
     {
         if(string.IsNullOrWhiteSpace(value)||value.Trim().Length>500)throw new ArgumentException("Reason required (1–500 characters)");
@@ -62,10 +62,11 @@ public sealed partial class PostgresErpTransactions
         if(c.SourceId!=c.OperationId)throw new ArgumentException("Source must be the physical operation identity");
         return Execute(w,"drawer_finance",c.SourceId,c,async s=>{
             var rows=await s.Read("""
-                SELECT d.shift_id,d.approval_id,a.approved_by,a.approved_session_id,d.kind,d.amount_centavos,d.reason,sh.business_date
+                SELECT d.shift_id,d.approval_id,a.approved_by,a.approved_session_id,d.kind,d.amount_centavos,d.reason,sh.business_date,d.custody_epoch,x.shift_version,d.terminal_id,a.request_digest
                 FROM sales_drawer_operation d
                 JOIN sales_shift sh ON sh.branch_id=d.branch_id AND sh.shift_id=d.shift_id
                 JOIN sales_approval a ON a.branch_id=d.branch_id AND a.approval_id=d.approval_id
+                JOIN sales_approval_context x ON x.branch_id=a.branch_id AND x.approval_id=a.approval_id
                 JOIN sales_cash_movement m ON m.branch_id=d.branch_id AND m.source_id=d.operation_id
                 WHERE d.branch_id=@branch AND d.operation_id=@id AND d.actor_id=@actor AND d.state='Applied'
                   AND d.xmin=pg_current_xact_id()::xid AND m.xmin=pg_current_xact_id()::xid
@@ -75,11 +76,16 @@ public sealed partial class PostgresErpTransactions
                   AND sh.cashier_id=d.actor_id AND sh.terminal_id=d.terminal_id AND sh.custody_epoch=d.custody_epoch
                   AND a.shift_id=d.shift_id AND a.sale_id IS NULL AND a.action='cash-operation'
                   AND a.requested_by=d.actor_id AND a.approved_by<>d.actor_id
+                  AND x.operation_id=d.operation_id AND x.kind=d.kind AND x.amount_centavos=d.amount_centavos AND x.reason=d.reason
+                  AND sh.version=x.shift_version+1 AND sh.state='Open'
                   AND a.consumed_at IS NOT NULL AND a.consumed_at<=a.expires_at
                 FOR UPDATE OF d,sh,a
-                """,r=>new DrawerPosting(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetGuid(3),r.GetString(4),r.GetInt64(5),r.GetString(6),Day(r,7)),("id",c.OperationId),("actor",s.Actor));
+                """,r=>new DrawerPosting(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetGuid(3),r.GetString(4),r.GetInt64(5),r.GetString(6),Day(r,7),r.GetInt64(8),r.GetInt64(9),r.GetGuid(10),r.GetString(11)),("id",c.OperationId),("actor",s.Actor));
             if(rows.Count!=1)throw new InvalidOperationException("Applied current-transaction drawer movement required");
             var d=rows[0];
+            // Exact W01 DrawerDigest property names and order, bound to immutable approval context.
+            var expected=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{action="cash-operation",Id=d.Shift,Epoch=d.Epoch,Version=d.ApprovalVersion,Cashier=s.Actor,Terminal=d.Terminal,operation=c.OperationId,kind=d.Kind,amount=d.Amount,reason=d.Reason},Json)));
+            if(!string.Equals(expected,d.Digest,StringComparison.Ordinal))throw new UnauthorizedAccessException("Drawer approval digest mismatch");
             var access=await s.Access.RequireAsync(d.Session,s.Branch,"sales","approve-cash-operation",ct);
             if(access?.ActorId!=d.Manager)throw new UnauthorizedAccessException("Drawer approver access revoked; recovery required");
             await RequireUnusedApproval(s,d.Approval);
