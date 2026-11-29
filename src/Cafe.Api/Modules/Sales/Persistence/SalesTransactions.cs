@@ -15,6 +15,11 @@ public sealed record SalesRequest(Guid SourceId,string Key);
 public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos);
 public sealed record Custody(Guid ShiftId,Guid TerminalId,long Epoch,long Version);
 public sealed record ConfirmOrder(Custody Custody,Guid SaleId,Guid VariantId,Guid Revision,int Quantity);
+public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity);
+public sealed record ConfirmCart(Custody Custody,Guid SaleId,IReadOnlyList<CartLine> Lines);
+public sealed record SubmitEvidence(Custody Custody,Guid SaleId,long SaleVersion,Guid TenderId,string Channel,string EvidenceReference,long AmountCentavos);
+public sealed record ResolveEvidence(Guid SaleId,long SaleVersion,Guid TenderId,bool Confirm,string Reason);
+public sealed record TenderView(Guid SaleId,long Version,Guid TenderId,string State,long PaidCentavos,long RemainingCentavos,bool FullyPaid);
 public sealed record CashIntent(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,long ReceivedCentavos);
 public sealed record CompleteCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId);
 public sealed record KitchenStep(Guid SaleId,long Version);
@@ -38,9 +43,14 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
-    private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand);
+    private sealed record Component(Guid LocationId,Guid ItemId,decimal Quantity);
+    private sealed record BillLine(Guid VariantId,Guid Revision,string Description,int Quantity,long UnitCentavos,long TotalCentavos,Guid? RecipeVersionId,IReadOnlyList<Component> Components);
+    private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand,IReadOnlyList<BillLine>? Lines=null);
     private sealed record Order(Guid Id,Guid Shift,string State,long Version,Bill Bill);
-    private sealed record Catalog(Guid Revision,string Description,long Unit,Guid Location,Guid Item,decimal PerItem);
+    private sealed record Catalog(Guid Revision,string Description,long Unit,Guid Location,Guid Item,decimal PerItem,Guid? RecipeVersion);
+    private sealed record Ingredient(Guid ItemId,decimal Quantity);
+    private sealed record Recipe(decimal Increment,decimal Yield,IReadOnlyList<Ingredient> Ingredients);
+    private sealed record Electronic(Guid Id,long Amount,string State);
     private sealed record Exchange(Guid Id,Guid Shift,Guid Sale,long Epoch,Guid Actor,Guid Terminal,string Kind,long Received,long Change,long Applied,string State);
     private sealed record Tender(Guid Id,long Amount,Guid Journal);
     private sealed record Count(long Version,long Actual,long Expected);
@@ -126,17 +136,53 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         return new ShiftView(c.ShiftId,epoch,1,"Open");
     },ct);
 
-    public Task<MutationOutcome> ConfirmAsync(BranchScope scope,SalesRequest r,ConfirmOrder c,CancellationToken ct=default)=>Run(scope,r,"confirm",c.SaleId,c,async(w,s,t)=>{
-        var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);Must(c.Quantity>0,"Positive quantity required");
-        var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5)),("id",c.VariantId));
-        Must(item.Revision==c.Revision&&item.Unit>0&&item.PerItem>0,"Invalid/stale catalog revision");
-        var demand=checked(item.PerItem*c.Quantity);Must(demand<1_000_000_000_000_000_000m&&decimal.Round(demand,6)==demand,"Stock precision");
-        var bill=new Bill(c.VariantId,item.Revision,item.Description,c.Quantity,item.Unit,checked(item.Unit*c.Quantity),item.Location,item.Item,demand);
-        var v=await s.One("SELECT version FROM erp_stock_balance WHERE branch_id=@b AND location_id=@loc AND item_id=@item FOR UPDATE",x=>x.GetInt64(0),("loc",item.Location),("item",item.Item));
-        await s.Change("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot,confirmed_at) VALUES(@b,@id,@shift,'Confirmed',1,CAST(@bill AS jsonb),now())",("id",c.SaleId),("shift",sh.Id),("bill",JsonSerializer.Serialize(bill,Json)));
-        await erp.ReserveAsync(w,new ReserveStock(r.SourceId,c.SaleId,c.SaleId,new[]{new StockDemand(new(item.Location,item.Item),demand,v)}),t);
-        return new SaleView(c.SaleId,1,"Confirmed",bill.Total);
-    },ct);
+    public Task<MutationOutcome> ConfirmAsync(BranchScope scope,SalesRequest r,ConfirmOrder c,CancellationToken ct=default)=>
+        Run(scope,r,"confirm",c.SaleId,c,(w,s,t)=>FreezeCart(w,s,r,c.Custody,c.SaleId,new[]{new CartLine(c.VariantId,c.Revision,c.Quantity)},t),ct);
+    public Task<MutationOutcome> ConfirmCartAsync(BranchScope scope,SalesRequest r,ConfirmCart c,CancellationToken ct=default)=>
+        Run(scope,r,"confirm-cart",c.SaleId,c,(w,s,t)=>FreezeCart(w,s,r,c.Custody,c.SaleId,c.Lines,t),ct);
+    private static decimal Quantity(decimal value)
+    {
+        Must(value>0&&value<1_000_000_000_000_000_000m&&decimal.Round(value,6)==value,"Stock precision or range");
+        return value;
+    }
+    private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t)
+    {
+        var sh=await Own(s,custody);await NoPending(s,sh.Id);
+        if(requested is null||requested.Count is <1 or >100)throw new ArgumentException("Cart requires 1–100 lines");
+        var lines=new List<BillLine>();
+        // Reject conflicting revisions instead of combining stale catalog selections.
+        foreach(var group in requested.GroupBy(x=>Id(x.VariantId)).OrderBy(x=>x.Key))
+        {
+            var first=group.First();Id(first.Revision);
+            Must(group.All(x=>x.Quantity>0&&x.Revision==first.Revision),"Invalid quantities or conflicting revisions");
+            int sold=group.Sum(x=>x.Quantity);Must(sold<=10000,"Quantity limit exceeded");
+            var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5),x.IsDBNull(6)?null:x.GetGuid(6)),("id",first.VariantId));
+            Must(item.Revision==first.Revision&&item.Unit>0,"Invalid/stale catalog revision");
+            Component[] components;
+            if(item.RecipeVersion is Guid recipeId)
+            {
+                var recipe=await s.One("SELECT min_sale_increment,yield_qty,lines_json FROM erp_recipe_version WHERE branch_id=@b AND version_id=@id",x=>new Recipe(x.GetDecimal(0),x.GetDecimal(1),JsonSerializer.Deserialize<List<Ingredient>>(x.GetString(2),Json)??throw new InvalidOperationException("Missing recipe lines")),("id",recipeId));
+                var ready=ReadyRecipe.Publish(new RecipeVersion(recipeId,StockStrategy.RecipeDriven,Guid.Empty,recipe.Increment,recipe.Yield,recipe.Ingredients.Select(x=>new Demand(x.ItemId,x.Quantity)).ToArray()));
+                components=ready.Freeze(sold).Select(x=>new Component(item.Location,x.ItemId,Quantity(x.Quantity))).ToArray();
+                foreach(var component in components)
+                    Must(await s.One("SELECT EXISTS(SELECT 1 FROM erp_location l JOIN erp_item i ON i.branch_id=l.branch_id WHERE l.branch_id=@b AND l.location_id=@loc AND i.item_id=@item AND l.active AND i.active)",x=>x.GetBoolean(0),("loc",component.LocationId),("item",component.ItemId)),"Inactive recipe component");
+            }
+            else components=new[]{new Component(item.Location,item.Item,Quantity(checked(item.PerItem*sold)))};
+            lines.Add(new BillLine(first.VariantId,first.Revision,item.Description,sold,item.Unit,checked(item.Unit*sold),item.RecipeVersion,components));
+        }
+        var demands=new List<StockDemand>();
+        foreach(var group in lines.SelectMany(x=>x.Components).GroupBy(x=>new StockKey(x.LocationId,x.ItemId)).OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId))
+        {
+            var quantity=Quantity(group.Sum(x=>x.Quantity));
+            var v=await s.One("SELECT version FROM erp_stock_balance WHERE branch_id=@b AND location_id=@loc AND item_id=@item FOR UPDATE",x=>x.GetInt64(0),("loc",group.Key.LocationId),("item",group.Key.ItemId));
+            demands.Add(new StockDemand(group.Key,quantity,v));
+        }
+        var line=lines[0];var component0=line.Components[0];
+        var bill=new Bill(line.VariantId,line.Revision,lines.Count==1?line.Description:"Cart ("+lines.Count+" variants)",lines.Sum(x=>x.Quantity),lines.Count==1?line.UnitCentavos:0,lines.Sum(x=>x.TotalCentavos),component0.LocationId,component0.ItemId,component0.Quantity,lines);
+        await s.Change("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot,confirmed_at) VALUES(@b,@id,@shift,'Confirmed',1,CAST(@bill AS jsonb),now())",("id",sale),("shift",sh.Id),("bill",JsonSerializer.Serialize(bill,Json)));
+        await erp.ReserveAsync(w,new ReserveStock(r.SourceId,sale,sale,demands),t);
+        return new SaleView(sale,1,"Confirmed",bill.Total);
+    }
 
     private static Task Intent(Sql s,Shift sh,Order o,Guid exchange,string kind,long received,long change,long applied)=>s.Change("INSERT INTO sales_exchange(branch_id,exchange_id,shift_id,sale_id,custody_epoch,actor_id,terminal_id,kind,received_centavos,change_centavos,applied_centavos,state,created_at) VALUES(@b,@id,@shift,@sale,@epoch,@actor,@terminal,@kind,@received,@change,@applied,'Pending',now())",("id",Id(exchange)),("shift",sh.Id),("sale",o.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("kind",kind),("received",received),("change",change),("applied",applied));
     private static async Task<Exchange> ExchangeBy(Sql s,Shift sh,Order o,Guid id,string kind)
@@ -148,25 +194,64 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     // One full cash tender, durable intent before physical receipt/change. Unknown completion blocks close.
     public Task<MutationOutcome> BeginCashAsync(BranchScope scope,SalesRequest r,CashIntent c,CancellationToken ct=default)=>Run(scope,r,"cash-intent",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);
-        Must(await PaidAmount(s,o.Id)==0&&c.ReceivedCentavos>=o.Bill.Total,"Full initial cash only");
-        var change=checked(c.ReceivedCentavos-o.Bill.Total);
-        await Intent(s,sh,o,c.ExchangeId,"Cash",c.ReceivedCentavos,change,o.Bill.Total);await Bump(s,sh,"Open");
-        return new ExchangeView(c.ExchangeId,checked(sh.Version+1),c.ReceivedCentavos,change,o.Bill.Total);
+        await NoEvidencePending(s,o.Id);
+        long remaining=checked(o.Bill.Total-await PaidAmount(s,o.Id));
+        Must(remaining>0&&c.ReceivedCentavos>=remaining,"Cash must cover outstanding balance");
+        var change=checked(c.ReceivedCentavos-remaining);
+        await Intent(s,sh,o,c.ExchangeId,"Cash",c.ReceivedCentavos,change,remaining);await Bump(s,sh,"Open");
+        return new ExchangeView(c.ExchangeId,checked(sh.Version+1),c.ReceivedCentavos,change,remaining);
     },ct);
     // Completion is a human attestation, not automatic physical cash movement. Retry never dispenses change.
     public Task<MutationOutcome> CompleteCashAsync(BranchScope scope,SalesRequest r,CompleteCash c,CancellationToken ct=default)=>Run(scope,r,"cash-complete",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);var e=await ExchangeBy(s,sh,o,c.ExchangeId,"Cash");
-        Must(await PaidAmount(s,o.Id)==0&&e.Applied==o.Bill.Total&&e.Received-e.Change==e.Applied,"Invalid cash intent");
+        await NoEvidencePending(s,o.Id);
+        Must(e.Applied==checked(o.Bill.Total-await PaidAmount(s,o.Id))&&e.Received-e.Change==e.Applied,"Invalid cash intent");
         var post=await erp.PostAsync(w,new PostTender(e.Id,o.Id,TenderPosting.Cash,e.Applied,sh.Day),t);Must(post.JournalId.HasValue,"Missing journal");
         await s.Change("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos) VALUES(@b,@id,@sale,'Cash','Confirmed',@amount,@received)",("id",e.Id),("sale",o.Id),("amount",e.Applied),("received",e.Received));
         await Move(s,sh,e.Id,"Sale",e.Applied,1,"Cash exchange attested");await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Confirmed");
-        var payload=JsonSerializer.Serialize(new{saleId=o.Id,ticketId=o.Id,description=o.Bill.Description,quantity=o.Bill.Quantity},Json);
+        await Ticket(w,s,o,t);
+        return View(o,"Confirmed",post.JournalId);
+    },ct);
+    private static async Task Ticket(PlatformWork w,Sql s,Order o,CancellationToken t)
+    {
+        await Paid(s,o);await NoEvidencePending(s,o.Id);
+        var items=o.Bill.Lines?.Select(x=>new{x.Description,x.Quantity}).ToArray()??new[]{new{o.Bill.Description,o.Bill.Quantity}};
+        var payload=JsonSerializer.Serialize(new{saleId=o.Id,ticketId=o.Id,description=o.Bill.Description,quantity=o.Bill.Quantity,lines=items},Json);
         await w.AppendEventAsync("sales.kitchen-ticket",payload,t);
         var outbox=w.Db.Outbox.Local.Single(x=>x.BranchId==s.Branch&&x.Type=="sales.kitchen-ticket"&&x.Payload==payload);
-        // Flush for immediate FK; no commit, still caller-owned transaction.
         await w.Db.SaveChangesAsync(t);
         await s.Change("INSERT INTO sales_ticket(branch_id,sale_id,outbox_id) VALUES(@b,@sale,@outbox)",("sale",o.Id),("outbox",outbox.Id));
-        return View(o,"Confirmed",post.JournalId);
+    }
+    private static async Task NoEvidencePending(Sql s,Guid sale)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",sale)),"Electronic evidence pending");
+    // Manual evidence is never a bank settlement. One pending evidence at a time, branch/channel/reference unique.
+    public Task<MutationOutcome> SubmitEvidenceAsync(BranchScope scope,SalesRequest r,SubmitEvidence c,CancellationToken ct=default)=>Run(scope,r,"evidence-submit",c.SaleId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);await NoEvidencePending(s,o.Id);
+        var channel=c.Channel?.Trim().ToUpperInvariant();var evidence=c.EvidenceReference?.Trim().ToUpperInvariant();
+        if(channel is not ("GCASH" or "MAYA" or "CARD" or "BANK")||string.IsNullOrWhiteSpace(evidence)||evidence.Length>160)throw new ArgumentException("Supported channel and evidence reference required");
+        long paid=await PaidAmount(s,o.Id);Must(c.AmountCentavos>0&&c.AmountCentavos<=checked(o.Bill.Total-paid),"Tender exceeds outstanding balance");
+        await s.Change("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos,channel,evidence_reference) VALUES(@b,@id,@sale,'ManualClearing','Pending',@amount,@amount,@channel,@evidence)",("id",Id(c.TenderId)),("sale",o.Id),("amount",c.AmountCentavos),("channel",channel),("evidence",evidence));
+        await Bump(s,o,"Confirmed");
+        return new TenderView(o.Id,checked(o.Version+1),c.TenderId,"Pending",paid,checked(o.Bill.Total-paid),false);
+    },ct);
+    public Task<MutationOutcome> ResolveEvidenceAsync(BranchScope scope,SalesRequest r,ResolveEvidence c,CancellationToken ct=default)=>Run(scope,r,"evidence-resolve",c.SaleId,c,async(w,s,t)=>{
+        var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);
+        Must(sh.State=="Open"&&sh.Cashier!=s.Actor&&o.State=="Confirmed"&&o.Version==c.SaleVersion,"Independent current evidence review required");
+        await NoPending(s,sh.Id);var reason=Reason(c.Reason);
+        var tender=await s.One("SELECT tender_id,applied_centavos,state FROM sales_tender WHERE branch_id=@b AND sale_id=@sale AND tender_id=@id AND kind='ManualClearing' FOR UPDATE",x=>new Electronic(x.GetGuid(0),x.GetInt64(1),x.GetString(2)),("sale",o.Id),("id",c.TenderId));
+        Must(tender.State=="Pending","Evidence already resolved");
+        long paid=await PaidAmount(s,o.Id);Must(tender.Amount<=checked(o.Bill.Total-paid),"Tender exceeds balance");
+        string state=c.Confirm?"Confirmed":"Rejected";
+        if(c.Confirm)
+        {
+            var posting=await erp.PostAsync(w,new PostTender(tender.Id,o.Id,TenderPosting.ManualClearing,tender.Amount,sh.Day),t);
+            Must(posting.JournalId.HasValue,"Missing clearing posting");paid=checked(paid+tender.Amount);
+        }
+        // Reject only after independent verification of no payment/duplicate reference; not a reversal.
+        await s.Change("UPDATE sales_tender SET state=@state,confirmer_id=@actor WHERE branch_id=@b AND sale_id=@sale AND tender_id=@id AND state='Pending'",("state",state),("actor",s.Actor),("sale",o.Id),("id",tender.Id));
+        w.AppendAudit("sales.evidence-review",tender.Id.ToString("D"),reason,r.SourceId.ToString("D"));
+        await Bump(s,o,"Confirmed");
+        if(paid==o.Bill.Total)await Ticket(w,s,o,t);
+        return new TenderView(o.Id,checked(o.Version+1),tender.Id,state,paid,checked(o.Bill.Total-paid),paid==o.Bill.Total);
     },ct);
     public Task<MutationOutcome> AcknowledgeAsync(BranchScope scope,SalesRequest r,KitchenDelivery c,CancellationToken ct=default)=>Run(scope,r,"kitchen-ack",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);Must(o.State=="Confirmed"&&o.Version==c.Version,"Ticket stale");await Paid(s,o);await NoPending(s,o.Shift);
@@ -238,7 +323,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
     public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve_void",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);Must(o.Version==c.SaleVersion&&o.State=="Confirmed"&&sh.State=="Open"&&sh.Cashier!=s.Actor,"Independent pre-prep approval required");
-        await NoPending(s,sh.Id);
+        await NoPending(s,sh.Id);await NoEvidencePending(s,o.Id);
         var paid=await PaidAmount(s,o.Id);var reason=Reason(c.Reason);
         string digest;
         if(paid==0){Must(c.ExchangeId==Guid.Empty,"Unpaid void has no cash exchange");digest=UnpaidDigest(sh,o,reason);}
