@@ -150,12 +150,12 @@ public sealed class CommitAndSchemaTests
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
    await db.Database.MigrateAsync();
-   Assert.Equal(10,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(11,(await db.Database.GetAppliedMigrationsAsync()).Count());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
    Assert.False(db.Database.HasPendingModelChanges());
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(10,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(11,(await db.Database.GetAppliedMigrationsAsync()).Count());
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal DISABLE TRIGGER erp_full_reversal");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal ENABLE TRIGGER erp_full_reversal");
