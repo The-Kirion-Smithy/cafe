@@ -61,6 +61,9 @@ public static class QualificationRoutes
 #endif
 #if CAFE_ERP_MODULE
   var e=q.MapGroup("/erp");
+#if CAFE_ERP_WORKSPACE
+  ErpWorkspace.MapQualification(e);
+#endif
   Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
   ErpProc<PurchaseRequest>(e,"purchase-request","purchase_request",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.CreateRequestAsync(w,c,t));
   ErpProc<ApprovePurchaseRequest>(e,"approve-purchase","approve_purchase",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.ApproveRequestAsync(w,c,t));

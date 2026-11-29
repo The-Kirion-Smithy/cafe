@@ -14,6 +14,9 @@ public static class IamPolicy
  new("sales","approve_void"),new("sales","void-intent"),new("sales","void-complete"),new("sales","void-unpaid"),
  new("sales","approve-exchange-cancel"),new("sales","exchange-cancel"),
 #endif
+#if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_WORKSPACE
+ new("sales","menu_read"),new("erp","stock_read"),new("erp","stock_setup"),new("erp","catalog_read"),new("erp","catalog_write"),new("erp","party_read"),new("erp","party_write"),new("erp","procurement_read"),new("erp","finance_read"),new("erp","journal_read"),
+#endif
 #if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_MODULE
  new("erp","execute"),new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
 #endif
