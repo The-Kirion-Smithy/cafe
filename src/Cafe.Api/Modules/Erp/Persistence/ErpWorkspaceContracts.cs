@@ -23,3 +23,11 @@ public sealed record MovementRow(Guid MovementId,Guid LocationId,Guid ItemId,Gui
 public sealed record CreateStockKey(Guid SourceId,StockKey Key);
 public sealed record SaveParty(Guid SourceId,Guid PartyId,string Name,bool Supplier,bool Customer,bool Active,PartyRow? Expected);
 public sealed record SaveCatalogVariant(Guid SourceId,Guid VariantId,Guid? ExpectedRevisionId,Guid RevisionId,string Description,long UnitCentavos,StockKey Key,decimal UnitsPerItem,bool Enabled);
+public sealed record MenuRow(Guid VariantId,Guid RevisionId,string Description,long UnitCentavos,bool Available);
+public sealed record LocationRow(Guid LocationId,string Name,bool Active,long Version);
+public sealed record ItemRow(Guid ItemId,string Name,string BaseUnit,bool Active,long Version);
+public sealed record SaveLocation(Guid SourceId,Guid LocationId,string Name,bool Active,long? ExpectedVersion);
+public sealed record SaveItem(Guid SourceId,Guid ItemId,string Name,string BaseUnit,bool Active,long? ExpectedVersion);
+public sealed record RecipeIngredient(Guid ItemId,decimal Quantity);
+public sealed record PublishRecipe(Guid SourceId,Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients);
+public sealed record RecipeRow(Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients,DateTimeOffset CreatedAt);
