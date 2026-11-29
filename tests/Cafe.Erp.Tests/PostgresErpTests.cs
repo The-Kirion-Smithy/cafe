@@ -65,8 +65,9 @@ public sealed class PostgresErpTests
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve_void"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_purchase"));
-                foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase"})
+                foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase","stock_read","stock_setup","catalog_read","catalog_write","party_read","party_write","procurement_read","finance_read","journal_read"})
                     db.Grants.Add(new(Id(),f.Actor,f.Branch,"erp",action));
+                db.Grants.Add(new(Id(),f.Actor,f.Branch,"sales","menu_read"));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 db.Sessions.Add(new(f.ManagerSession,f.Manager,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 foreach(var feature in new[]{"erp","sales"})
@@ -507,6 +508,81 @@ public sealed class PostgresErpTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Post(new(Id(),Id(),TenderPosting.Cash,1,Day)));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Owner_creates_named_stock_and_catalog_then_cashier_discovers_actual_menu()
+    {
+        await using var f=await Fixture.Create();
+        var location=new SaveLocation(Id(),Id(),"Main bar",true,null);
+        var item=new SaveItem(Id(),Id(),"Bottled water","each",true,null);
+        await f.Tx("erp",(w,t)=>f.Service.SaveLocationAsync(w,location,t),"stock_setup");
+        await f.Tx("erp",(w,t)=>f.Service.SaveItemAsync(w,item,t),"stock_setup");
+        var stock=new CreateStockKey(Id(),new(location.LocationId,item.ItemId));
+        await f.Tx("erp",(w,t)=>f.Service.CreateStockKeyAsync(w,stock,t),"stock_setup");
+        await f.Tx("erp",(w,t)=>f.Service.CreateStockKeyAsync(w,stock,t),"stock_setup");
+        await f.Receive(new(Id(),stock.Key,12,600,0,Day));
+        var revision=Id();
+        var variant=new SaveCatalogVariant(revision,Id(),null,revision,"Bottled water",2500,stock.Key,1,true);
+        await f.Tx("erp",(w,t)=>f.Service.SaveCatalogAsync(w,variant,t),"catalog_write");
+        var menu=await f.Tx("sales",(w,t)=>f.Service.MenuAsync(w,50,0,t),"menu_read");
+        var row=Assert.Single(menu);
+        Assert.Equal(variant.VariantId,row.VariantId);
+        Assert.Equal(2500L,row.UnitCentavos);
+        Assert.True(row.Available);
+        var balances=await f.Tx("erp",(w,t)=>f.Service.StockAsync(w,100,0,t),"stock_read");
+        var created=Assert.Single(balances,x=>x.ItemId==item.ItemId);
+        Assert.Equal(12m,created.Available);
+        Assert.Equal(600L,created.ValueCentavos);
+        var revision2=Id();
+        await f.Tx("erp",(w,t)=>f.Service.SaveCatalogAsync(w,variant with{SourceId=revision2,RevisionId=revision2,ExpectedRevisionId=revision,Enabled=false},t),"catalog_write");
+        Assert.Empty(await f.Tx("sales",(w,t)=>f.Service.MenuAsync(w,50,0,t),"menu_read"));
+        var stale=Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.SaveCatalogAsync(w,variant with{SourceId=stale,RevisionId=stale,ExpectedRevisionId=revision},t),"catalog_write"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.SaveItemAsync(w,item with{SourceId=Id(),ExpectedVersion=0,Active=false},t),"stock_setup"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_catalog WHERE branch_id=@b"));
+        Assert.Equal(revision2,await f.Scalar<Guid>("SELECT revision_id FROM sales_catalog WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Named_recipe_publication_is_exact_immutable_and_separate_from_sellable_menu()
+    {
+        await using var f=await Fixture.Create();
+        var item=new SaveItem(Id(),Id(),"Coffee beans","g",true,null);
+        await f.Tx("erp",(w,t)=>f.Service.SaveItemAsync(w,item,t),"stock_setup");
+        var source=Id();
+        var recipe=new PublishRecipe(source,Id(),source,"Coffee base",1,3,new[]{new RecipeIngredient(item.ItemId,1),new RecipeIngredient(item.ItemId,1),new RecipeIngredient(item.ItemId,1)});
+        await f.Tx("erp",(w,t)=>f.Service.PublishRecipeAsync(w,recipe,t),"catalog_write");
+        await f.Tx("erp",(w,t)=>f.Service.PublishRecipeAsync(w,recipe,t),"catalog_write");
+        var published=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.RecipesAsync(w,50,0,t),"catalog_read"));
+        Assert.Equal(new RecipeIngredient(item.ItemId,3),Assert.Single(published.Ingredients));
+        var bad=Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.PublishRecipeAsync(w,recipe with{SourceId=bad,VersionId=bad,Ingredients=new[]{new RecipeIngredient(item.ItemId,1)}},t),"catalog_write"));
+        Assert.Empty(await f.Tx("sales",(w,t)=>f.Service.MenuAsync(w,50,0,t),"menu_read"));
+        var denied=await Assert.ThrowsAsync<PostgresException>(()=>f.Run("UPDATE erp_recipe_version SET description='changed' WHERE branch_id=@b"));
+        Assert.Equal("P0001",denied.SqlState);
+    }
+
+    [Fact]
+    public async Task Party_edit_and_financial_projection_require_scope_and_preserve_history()
+    {
+        await using var f=await Fixture.Create();
+        var create=new SaveParty(Id(),Id(),"Supplier A",true,false,true,null);
+        await f.Tx("erp",(w,t)=>f.Service.SavePartyAsync(w,create,t),"party_write");
+        var prior=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.PartiesAsync(w,50,0,t),"party_read"));
+        var update=create with{SourceId=Id(),Name="Supplier renamed",Expected=prior};
+        await f.Tx("erp",(w,t)=>f.Service.SavePartyAsync(w,update,t),"party_write");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.SavePartyAsync(w,update with{SourceId=Id(),Name="Stale rename"},t),"party_write"));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("sales",(w,t)=>f.Service.PartiesAsync(w,50,0,t)));
+        var receipt=await f.Receive(new(Id(),f.Key,2,600,0,Day));
+        var journals=await f.Tx("erp",(w,t)=>f.Service.JournalsAsync(w,50,0,t),"journal_read");
+        Assert.Equal(receipt.JournalId,Assert.Single(journals).JournalId);
+        var journal=await f.Tx("erp",(w,t)=>f.Service.JournalDetailAsync(w,receipt.JournalId!.Value,t),"journal_read");
+        Assert.Equal(600L,journal.Lines.Sum(x=>x.DebitCentavos));
+        Assert.Equal(600L,journal.Lines.Sum(x=>x.CreditCentavos));
+        Assert.Empty(await f.Tx("erp",(w,t)=>f.Service.DocumentsAsync(w,50,0,t),"finance_read"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.JournalDetailAsync(w,Id(),t),"journal_read"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(()=>f.Tx("erp",(w,t)=>f.Service.JournalsAsync(w,101,0,t),"journal_read"));
     }
 
     [Fact]
