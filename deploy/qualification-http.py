@@ -1,0 +1,140 @@
+"""Synthetic loopback qualification only. No credentials in output."""
+import argparse, http.cookiejar, json, os, ssl, subprocess, urllib.error, urllib.request, uuid
+BASE="https://localhost:5443"
+PASSWORD="Synthetic-CI-user-2026!"
+def uid(): return str(uuid.uuid4())
+class Client:
+    def __init__(self):
+        self.jar=http.cookiejar.CookieJar()
+        self.opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar),urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+        self.token=None
+    def call(self,path,method="GET",body=None,expect=200,csrf=True):
+        headers={"Accept":"application/json"}
+        if body is not None: headers["Content-Type"]="application/json"
+        if csrf and self.token: headers["X-CSRF-TOKEN"]=self.token
+        req=urllib.request.Request(BASE+path,data=json.dumps(body).encode() if body is not None else None,headers=headers,method=method)
+        try:
+            with self.opener.open(req,timeout=30) as res: code=res.status; data=res.read()
+        except urllib.error.HTTPError as e: code=e.code; data=e.read()
+        assert code==expect, f"{method} {path}: expected {expect}, got {code}"
+        return json.loads(data) if data and code==200 else None
+    def csrf(self): self.token=self.call("/api/v1/auth/csrf")["token"]
+    def login(self,name,pwd):
+        self.csrf()
+        user=self.call("/api/v1/auth/login","POST",{"username":name,"password":pwd})
+        self.csrf()
+        assert self.call("/api/v1/auth/session")["actorId"]==user["actorId"]
+        return user
+def db(sql):
+    return subprocess.check_output(["psql","-X","-qAt","-h","127.0.0.1","-U","cafe","-d","cafe_qualification","-v","ON_ERROR_STOP=1","-c",sql],env=dict(os.environ,PGPASSWORD="synthetic_ci_only"),text=True).strip()
+def env(body):
+    return {"request":{"sourceId":uid(),"key":uid()},"command":body}
+def erp_env(body):
+    return {"key":uid(),"command":dict(body,sourceId=uid())}
+def provision(owner,branch,name,grants):
+    root=f"/api/v1/platform/branches/{branch}/iam"
+    role=uid()
+    owner.call(root+"/roles/"+role,"PUT",{"name":name,"permissions":[{"feature":f,"action":a} for f,a in grants]},204)
+    owner.call(root+"/users","POST",{"username":name,"displayName":name,"password":PASSWORD,"roleId":role},204)
+    c=Client(); actor=c.login(name,PASSWORD)
+    return c,actor["actorId"]
+def run(expect_modules):
+    owner=Client()
+    owner.login("ci-owner",os.environ["CAFE_BOOTSTRAP_PASSWORD"])
+    branch=owner.call("/api/v1/platform/branches")[0]["branchId"]
+    path=f"/api/v1/platform/branches/{branch}"
+    perms=owner.call(path+"/permissions")
+    assert owner.call("/api/v1/auth/session")["username"]=="ci-owner"
+    assert all(not f["enabled"] for f in perms["features"] if f["feature"] in ("sales","erp","offline","native","fiscal"))
+    assert all(not f["available"] for f in perms["features"] if f["feature"] in ("offline","native","fiscal"))
+    if not expect_modules:
+        assert all(not f["available"] for f in perms["features"] if f["feature"] in ("sales","erp"))
+        owner.call(path+"/iam/features/sales","PUT",{"enabled":True},409)
+        owner.call(f"/api/v1/qualification/branches/{branch}/sales/open","POST",env({}),404)
+        print("Isolated qualification shell PASS; module donors absent, business journey NOT RUN")
+        return
+    for feature in ["sales","erp"]:owner.call(path+"/iam/features/"+feature,"PUT",{"enabled":True},204)
+    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
+    kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")])
+    buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"]])
+    terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
+    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap"]}
+    supplier=uid()
+    db(f"""BEGIN;
+    INSERT INTO sales_register VALUES ('{branch}','{drawer}','{terminal}',true);
+    INSERT INTO erp_stock_balance VALUES ('{branch}','{location}','{item}',0,0,0,0,0);
+    INSERT INTO sales_catalog VALUES ('{branch}','{variant}','{revision}','Synthetic coffee',10000,'{location}','{item}',1,true);
+    INSERT INTO erp_party VALUES ('{branch}','{supplier}','Synthetic supplier',true,false,true);
+    INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
+    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash")])};
+    INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
+    COMMIT;""")
+    day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
+    q=f"/api/v1/qualification/branches/{branch}"
+    def sale(c,action,body,expect=200):
+        res=c.call(q+"/sales/"+action,"POST",env(body),expect)
+        return res["result"] if res else None
+    def erp(c,action,body,expect=200):
+        res=c.call(q+"/erp/"+action,"POST",erp_env(body),expect)
+        return res["result"] if res else None
+    key={"locationId":location,"itemId":item}
+    stock=erp(buyer,"receive",{"key":key,"quantity":10,"costCentavos":1000,"expectedVersion":0,"businessDate":day})
+    assert stock["costCentavos"]==1000
+    shift=uid(); order=uid(); exchange=uid()
+    def custody(v):return {"shiftId":shift,"terminalId":terminal,"epoch":1,"version":v}
+    opened={"shiftId":shift,"drawerId":drawer,"terminalId":terminal,"openingCentavos":10000}
+    Client().call(q+"/sales/open","POST",env(opened),401)
+    cashier.call(q+"/sales/open","POST",env(opened),400,csrf=False)
+    sale(kitchen,"open",opened,403)
+    sale(cashier,"open",dict(opened,terminalId=uid()),403)
+    cashier.call(f"/api/v1/qualification/branches/{uid()}/sales/open","POST",env(opened),403)
+    assert sale(cashier,"open",opened)["epoch"]==1
+    view=cashier.call(q+"/sales/blind-view","POST",custody(1))
+    assert set(view)=={"shiftId","epoch","version","state"}
+    assert sale(cashier,"confirm",{"custody":custody(1),"saleId":order,"variantId":variant,"revision":revision,"quantity":2})["totalCentavos"]==20000
+    intent=sale(cashier,"cash-intent",{"custody":custody(1),"saleId":order,"saleVersion":1,"exchangeId":exchange,"receivedCentavos":22000})
+    assert intent["changeCentavos"]==2000
+    complete=env({"custody":custody(2),"saleId":order,"saleVersion":1,"exchangeId":exchange})
+    a=cashier.call(q+"/sales/cash-complete","POST",complete)
+    replay=cashier.call(q+"/sales/cash-complete","POST",complete)
+    assert not a["replayed"] and replay["replayed"] and a["result"]==replay["result"]
+    changed=json.loads(json.dumps(complete));changed["command"]["exchangeId"]=uid()
+    cashier.call(q+"/sales/cash-complete","POST",changed,409)
+    events=kitchen.call(f"/api/v1/platform/outbox/{branch}?after=0")["events"]
+    ticket=next(x for x in events if x["type"]=="sales.kitchen-ticket")
+    sale(kitchen,"prepare",{"saleId":order,"version":2},409)
+    sale(kitchen,"kitchen-ack",{"saleId":order,"version":2,"outboxId":ticket["id"]})
+    prep=sale(kitchen,"prepare",{"saleId":order,"version":3})
+    assert prep["state"]=="Preparing" and "costCentavos" not in prep
+    sale(kitchen,"ready",{"saleId":order,"version":4})
+    sale(cashier,"fulfill",{"saleId":order,"version":5})
+    counted=sale(cashier,"count",{"custody":custody(3),"actualCentavos":29900})
+    assert counted["state"]=="Counted" and "expectedCentavos" not in counted
+    cashier.call(q+"/sales/close-review/"+shift,expect=403)
+    review=manager.call(q+"/sales/close-review/"+shift);assert review["varianceCentavos"]==-100
+    approval=uid()
+    sale(cashier,"close",{"custody":custody(4),"approvalId":None,"reason":"Short 100"},409)
+    sale(manager,"approve-close",{"shiftId":shift,"countVersion":4,"approvalId":approval,"reason":"Short 100"})
+    assert sale(cashier,"close",{"custody":custody(4),"approvalId":approval,"reason":"Short 100"})["state"]=="Closed"
+    assert db(f"SELECT quantity::text||'|'||reserved::text||'|'||value_centavos FROM erp_stock_balance WHERE branch_id='{branch}'")=="8.000000|0.000000|800"
+    assert db(f"SELECT expected_centavos||'|'||actual_centavos FROM sales_count WHERE branch_id='{branch}'")=="30000|29900"
+    assert db(f"SELECT approved_by FROM sales_close WHERE branch_id='{branch}'")==manager_id
+    assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}'")=="1"
+    assert db(f"SELECT count(*) FROM (SELECT journal_id FROM erp_journal_line WHERE branch_id='{branch}' GROUP BY journal_id HAVING sum(debit_centavos)<>sum(credit_centavos)) x")=="0"
+    print("Authenticated online synthetic cashier journey PASS; physical cash/printing not tested")
+    pr=uid();po=uid();rr=uid();invoice=uid()
+    erp(buyer,"purchase-request",{"requestId":pr,"supplierId":supplier,"key":key,"quantity":4,"approvedCeilingCentavos":400})
+    erp(buyer,"approve-purchase",{"requestId":pr,"expectedVersion":0},403)
+    erp(manager,"approve-purchase",{"requestId":pr,"expectedVersion":0})
+    erp(buyer,"purchase-order",{"orderId":po,"requestId":pr,"expectedRequestVersion":1,"agreedTotalCentavos":400})
+    version=int(db(f"SELECT version FROM erp_stock_balance WHERE branch_id='{branch}'"))
+    erp(buyer,"receiving-report",{"receiptId":rr,"orderId":po,"quantity":2,"expectedOrderVersion":0,"expectedStockVersion":version,"businessDate":day})
+    erp(buyer,"match-invoice",{"invoiceId":invoice,"receiptId":rr,"supplierId":supplier,"supplierReference":"test invoice","amountCentavos":201,"businessDate":day},409)
+    erp(buyer,"match-invoice",{"invoiceId":invoice,"receiptId":rr,"supplierId":supplier,"supplierReference":"test invoice","amountCentavos":200,"businessDate":day})
+    erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":100,"expectedVersion":0,"actualPaidDate":day})
+    erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":101,"expectedVersion":1,"actualPaidDate":day},409)
+    assert db(f"SELECT outstanding_centavos FROM erp_open_document WHERE branch_id='{branch}'")=="100"
+    print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS; AR origination not enabled")
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");run(p.parse_args().expect_modules)

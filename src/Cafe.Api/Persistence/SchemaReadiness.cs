@@ -1,0 +1,29 @@
+using Microsoft.EntityFrameworkCore;
+namespace Cafe.Api.Persistence;
+public static class SchemaReadiness
+{
+ private static readonly string[] RequiredTables = ["branches","branch_members","sessions","branch_grants","branch_features","audit_entries","outbox","branch_sequences","mutation_receipts","erp_stock_balance","erp_reservation_order","erp_stock_reservation","erp_stock_movement","erp_operation_receipt","erp_account","erp_posting_map","erp_period","erp_journal","erp_journal_line","sales_shift","sales_cash_movement","sales_count","sales_close","sales_order","sales_tender","sales_reversal","sales_ticket","named_users","branch_profiles","branch_roles","role_permissions","role_assignments","sales_register","sales_catalog","sales_approval","sales_exchange","erp_party","erp_purchase_request","erp_purchase_order","erp_receiving_report","erp_open_document","erp_supplier_invoice","erp_settlement_allocation"];
+ private static readonly (string Table,string Column)[] RequiredColumns = [
+ ("sessions","TokenDigest"),("named_users","PasswordHash"),("branch_members","Enabled"),
+ ("mutation_receipts","SourceId"),("mutation_receipts","Digest"),("outbox","Sequence"),
+ ("erp_stock_balance","allocated"),("erp_reservation_order","snapshot_id"),("erp_journal","subject_id"),
+ ("erp_journal","created_xid"),("erp_journal_line","debit_centavos"),("sales_shift","custody_epoch"),("sales_ticket","outbox_id"),("sales_approval","approved_session_id"),("sales_exchange","cancellation_approval_id"),("sales_ticket","delivery_source"),("erp_purchase_order","received_qty"),("erp_open_document","outstanding_centavos")];
+ private static readonly (string Table,string Trigger)[] RequiredTriggers=[
+ ("audit_entries","audit_immutable"),("mutation_receipts","platform_receipt_immutable"),
+ ("named_users","owner_protected"),("erp_journal","erp_require_balanced"),("erp_journal","erp_full_reversal"),
+ ("erp_journal_line","erp_guard_line"),("erp_stock_movement","erp_stock_immutable"),("sales_cash_movement","sales_cash_immutable"),("sales_approval","sales_approval_guard"),("sales_exchange","sales_exchange_guard"),("erp_purchase_order","erp_po_totals"),("erp_open_document","erp_document_totals"),("erp_receiving_report","erp_rr_lineage"),("erp_supplier_invoice","erp_invoice_match")];
+ public static async Task<bool> IsReadyAsync(CafeDbContext db,CancellationToken ct)
+ {
+  if(!await db.Database.CanConnectAsync(ct) || (await db.Database.GetPendingMigrationsAsync(ct)).Any()) return false;
+  foreach(var table in RequiredTables)
+  {
+   var exists=await db.Database.SqlQuery<bool>($"SELECT to_regclass({table}) IS NOT NULL AS \"Value\"").SingleAsync(ct);
+   if(!exists) return false;
+  }
+  foreach(var (table,column) in RequiredColumns)
+   if(!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass({table}) AND attname={column} AND attnum>0 AND NOT attisdropped) AS \"Value\"").SingleAsync(ct))return false;
+  foreach(var (table,trigger) in RequiredTriggers)
+   if(!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid=to_regclass({table}) AND tgname={trigger} AND tgenabled IN ('O','A')) AS \"Value\"").SingleAsync(ct))return false;
+  return true;
+ }
+}

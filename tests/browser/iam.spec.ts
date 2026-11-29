@@ -1,0 +1,43 @@
+import {test,expect} from '../../web/node_modules/@playwright/test';
+const base=process.env.CAFE_BROWSER_BASE_URL;
+const owner=process.env.CAFE_TEST_OWNER_USERNAME;
+const password=process.env.CAFE_TEST_OWNER_PASSWORD;
+test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',async({page,browser},info)=>{
+ if(!base){if(process.env.CAFE_REQUIRE_IAM==='1')throw new Error('Required real HTTPS host missing');test.skip(true,'Requires W04 real HTTPS host; not an IAM qualification');return;}
+ if(!owner||!password)throw new Error('Synthetic owner credentials required');
+ expect(new URL(base).protocol).toBe('https:');
+ const suffix=Date.now().toString(36),name='QA '+suffix,user='qa-'+suffix,secret='SyntheticQA!'+suffix+'-only';
+ await page.goto('/#/login');
+ await page.getByLabel('Username',{exact:true}).fill(owner);await page.getByLabel('Password',{exact:true}).fill(password);
+ await page.getByRole('button',{name:'Sign in',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Sign out'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'Administration'})).toBeVisible();
+ for(const width of [320,768,1440]){
+  await page.setViewportSize({width,height:900});await page.goto('/#/owner');
+  await expect(page.getByText('Branch capabilities')).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await page.screenshot({path:info.outputPath('owner-'+width+'.png'),fullPage:true});
+ }
+ await page.goto('/#/admin');
+ await expect(page.getByText('Role permissions')).toBeVisible();
+ await page.getByLabel('Role name').fill(name);await page.getByRole('checkbox',{name:'Read committed outbox'}).check();await page.getByRole('button',{name:'Create role',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Edit '+name})).toBeVisible();
+ await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Display name').fill('QA cashier '+suffix);
+ await page.getByLabel('Initial password').fill(secret);await page.getByLabel('Role',{exact:true}).selectOption({label:name});
+ await page.getByRole('button',{name:'Create user'}).click();await expect(page.getByText('QA cashier '+suffix,{exact:true})).toBeVisible();
+ const branch=await page.getByLabel('Authorized branch').inputValue();
+ expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/platform',{data:{enabled:false}})).status()).toBe(400);
+ const csrf=await (await page.request.get('/api/v1/auth/csrf')).json();
+ const forbidden=await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/sales',{headers:{'X-CSRF-TOKEN':csrf.token},data:{enabled:true}});expect(forbidden.status()).toBe(409);
+ const ownerData=await (await page.request.get('/api/v1/platform/branches/'+branch+'/iam')).json();const protectedOwner=ownerData.members.find((m:{isOwner:boolean})=>m.isOwner);const createdRole=ownerData.roles.find((r:{name:string})=>r.name===name);expect(protectedOwner).toBeTruthy();expect(createdRole).toBeTruthy();
+ expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/members/'+protectedOwner.actorId+'/role',{headers:{'X-CSRF-TOKEN':csrf.token},data:{roleId:createdRole.roleId}})).status()).toBe(403);
+ const ctx=await browser.newContext({baseURL:base,ignoreHTTPSErrors:new URL(base).hostname==='localhost'});try{
+  const cashier=await ctx.newPage();await cashier.goto('/#/login');await cashier.getByLabel('Username',{exact:true}).fill(user);await cashier.getByLabel('Password',{exact:true}).fill(secret);await cashier.getByRole('button',{name:'Sign in',exact:true}).click();await expect(cashier.getByRole('button',{name:'Sign out'})).toBeVisible();
+  await cashier.goto('/#/admin');await expect(cashier.getByText('Access denied')).toBeVisible();
+  expect((await ctx.request.get('/api/v1/platform/branches/'+branch+'/iam')).status()).toBe(403);
+  await cashier.getByRole('button',{name:'Sign out'}).click();await expect(cashier.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();
+  expect((await ctx.request.get('/api/v1/auth/session')).status()).toBe(401);
+ }finally{await ctx.close();}
+ await page.getByRole('button',{name:'Sign out'}).click();await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();
+ expect((await page.request.get('/api/v1/auth/session')).status()).toBe(401);
+});
