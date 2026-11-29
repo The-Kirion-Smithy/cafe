@@ -196,10 +196,10 @@ public sealed class PostgresErpTests
             catch(PostgresException e) when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
         }
         var winners=await Task.WhenAll(Attempt(()=>f.Reserve(one)),Attempt(()=>f.Reserve(two)));
-        Assert.Single(winners.Where(x=>x));
+        Assert.Single(winners,x=>x);
         var order=winners[0]?one.OrderId:two.OrderId;
         var finish=await Task.WhenAll(Attempt(()=>f.Consume(new(Id(),order,Day))),Attempt(()=>f.Release(new(Id(),order,Day))));
-        Assert.Single(finish.Where(x=>x));
+        Assert.Single(finish,x=>x);
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(finish[0]?0m:1m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(3L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
@@ -312,7 +312,7 @@ public sealed class PostgresErpTests
             catch(PostgresException e) when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
         }
         var wins=await Task.WhenAll(Attempt(valid),Attempt(valid with {SourceId=Id(),ApprovalId=Id()}));
-        Assert.Single(wins.Where(x=>x));
+        Assert.Single(wins,x=>x);
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
     }
