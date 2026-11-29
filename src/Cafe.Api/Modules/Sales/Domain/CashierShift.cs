@@ -67,9 +67,10 @@ public sealed record CashierShift
         return result;
     }
 
-    public CashierShift SubmitBlindCount(SalesActor actor, long version, long actual)
+    public CashierShift SubmitBlindCount(SalesActor actor, long version, long actual, bool obligationsResolved)
     {
         RequireCustody(actor, version);
+        if (!obligationsResolved) throw new SalesConflict("Unresolved shift obligations.");
         if (actual < 0) throw new ArgumentOutOfRangeException(nameof(actual));
         return this with { Count = new(actual, actor.ActorId), State = ShiftState.Counted, Version = checked(Version + 1) };
     }

@@ -185,7 +185,7 @@ public sealed record Sale
     private void IndependentApproval(SalesActor cashier, SalesActor manager, long version, string reason)
     {
         Scope(cashier, version); Guard.Scope(manager, BranchId); Guard.Reason(reason);
-        if (cashier.ActorId == manager.ActorId || manager.ActorId == CashierId)
+        if (cashier.ActorId != CashierId || cashier.ActorId == manager.ActorId || manager.ActorId == CashierId)
             throw new SalesConflict("Independent manager approval required.");
     }
 
@@ -195,7 +195,7 @@ public sealed record Sale
     public SaleCashResult Void(SalesActor cashier, SalesActor manager, long version, CashierShift shift, long shiftVersion,
         Guid reversalId, string reason)
     {
-        IndependentApproval(cashier, manager, version, reason); shift.RequireCustody(cashier, shiftVersion); Guard.Id(reversalId);
+        IndependentApproval(cashier, manager, version, reason); RequireOriginalShift(shift, cashier, shiftVersion); Guard.Id(reversalId);
         if (shift.BranchId != BranchId || State is not (SaleState.Draft or SaleState.Held or SaleState.Confirmed) ||
             PendingCentavos != 0 || Tenders.Any(t => t.State == TenderState.Confirmed && t.Kind != TenderKind.Cash))
             throw new SalesConflict("Unsupported void state or tender.");
@@ -207,17 +207,8 @@ public sealed record Sale
         return new(this with { State = SaleState.Voided, Reversals = reversals, Version = Next }, nextShift);
     }
 
-    // Cash refunds after fulfillment do not implicitly restore inventory. ERP requires explicit return/waste decision.
+    // Disabled until cumulative journal/stock refund budget and custody policy qualify.
     public SaleCashResult RefundCash(SalesActor cashier, SalesActor manager, long version, CashierShift shift, long shiftVersion,
         Guid reversalId, Guid tenderId, long amount, string reason)
-    {
-        IndependentApproval(cashier, manager, version, reason); shift.RequireCustody(cashier, shiftVersion); Guard.Id(reversalId); Guard.Positive(amount);
-        if (shift.BranchId != BranchId || State != SaleState.Fulfilled || Reversals.Any(r => r.Id == reversalId))
-            throw new SalesConflict("Fulfilled order and unused refund source required.");
-        var tender = Tenders.SingleOrDefault(t => t.Id == tenderId && t.Kind == TenderKind.Cash && t.State == TenderState.Confirmed);
-        if (tender is null || amount > checked(tender.AppliedCentavos - Reversals.Where(r => r.TenderId == tenderId).Sum(r => r.Centavos)))
-            throw new SalesConflict("Refund exceeds original confirmed cash tender.");
-        var nextShift = shift.Append(cashier, shiftVersion, reversalId, CashKind.Refund, amount, reason);
-        return new(this with { Reversals = Reversals.Add(new(reversalId, tenderId, amount, cashier.ActorId, manager.ActorId, reason, null)), Version = Next }, nextShift);
-    }
+        => throw new SalesConflict("Post-fulfillment refunds are not qualified.");
 }

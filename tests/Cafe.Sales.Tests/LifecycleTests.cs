@@ -43,7 +43,7 @@ public sealed class LifecycleTests
         Assert.False(paid.Order.KitchenDeliveryProved);
         var fulfilled = Fulfill(paid.Order);
         Assert.Equal(SaleState.Fulfilled, fulfilled.State);
-        var counted = paid.Shift.SubmitBlindCount(Cashier, paid.Shift.Version, 20000);
+        var counted = paid.Shift.SubmitBlindCount(Cashier, paid.Shift.Version, 20000, true);
         var closed = counted.Seal(Cashier, counted.Version, false, true, "");
         Assert.Equal(ShiftState.Closed, closed.State);
         Assert.Equal(0L, closed.Closure!.VarianceCentavos);
@@ -83,7 +83,7 @@ public sealed class LifecycleTests
         var shift = Open(); var order = Confirm(shift);
         Assert.Throws<SalesConflict>(() => order.PayCash(new(Guid.NewGuid(), Guid.NewGuid()), order.Version, shift, shift.Version, Guid.NewGuid(), 1000));
         Assert.Throws<SalesConflict>(() => order.PayCash(Manager, order.Version, shift, shift.Version, Guid.NewGuid(), 1000));
-        var counted = shift.SubmitBlindCount(Cashier, shift.Version, shift.ExpectedCentavos);
+        var counted = shift.SubmitBlindCount(Cashier, shift.Version, shift.ExpectedCentavos, true);
         Assert.Throws<SalesConflict>(() => order.PayCash(Cashier, order.Version, counted, counted.Version, Guid.NewGuid(), 1000));
     }
 
@@ -94,7 +94,7 @@ public sealed class LifecycleTests
         shift = shift.RecordManual(Cashier, shift.Version, Guid.NewGuid(), CashKind.PaidOut, 200, "Expense");
         shift = shift.RecordManual(Cashier, shift.Version, Guid.NewGuid(), CashKind.Drop, 300, "Deposit");
         Assert.Equal(10000L, shift.ExpectedCentavos);
-        var counted = shift.SubmitBlindCount(Cashier, shift.Version, 9900);
+        var counted = shift.SubmitBlindCount(Cashier, shift.Version, 9900, true);
         Assert.Throws<SalesConflict>(() => counted.Seal(Cashier, counted.Version, true, true, "Short"));
         Assert.Throws<SalesConflict>(() => counted.Seal(Manager, counted.Version, true, false, "Short"));
         Assert.Throws<SalesConflict>(() => counted.Seal(Manager, counted.Version, false, true, "Short"));
@@ -129,16 +129,33 @@ public sealed class LifecycleTests
         Assert.Throws<SalesConflict>(() => result.Order.AcknowledgeKitchen(Kitchen, result.Order.Version, result.Order.Id));
     }
 
-    [Fact] public void PartialRefundCannotExceedTenderOrReuseSource()
+    [Fact] public void PostFulfillmentRefundDisabledUntilReversalBudgetQualifies()
     {
         var shift = Open(); var order = Confirm(shift); var tender = Guid.NewGuid();
         var paid = order.PayCash(Cashier, order.Version, shift, shift.Version, tender, 10000);
-        var fulfilled = Fulfill(paid.Order); var source = Guid.NewGuid();
-        var refund = fulfilled.RefundCash(Cashier, Manager, fulfilled.Version, paid.Shift, paid.Shift.Version, source, tender, 4000, "Return");
-        Assert.Equal(16000L, refund.Shift.ExpectedCentavos);
-        Assert.Throws<SalesConflict>(() => refund.Order.RefundCash(Cashier, Manager, refund.Order.Version, refund.Shift, refund.Shift.Version, source, tender, 1, "Replay"));
-        Assert.Throws<SalesConflict>(() => refund.Order.RefundCash(Cashier, Manager, refund.Order.Version, refund.Shift, refund.Shift.Version, Guid.NewGuid(), tender, 6001, "Excess"));
+        var fulfilled = Fulfill(paid.Order);
+        Assert.Throws<SalesConflict>(() => fulfilled.RefundCash(Cashier, Manager, fulfilled.Version, paid.Shift, paid.Shift.Version, Guid.NewGuid(), tender, 4000, "Return"));
+        Assert.Equal(20000L, paid.Shift.ExpectedCentavos);
         Assert.Throws<SalesConflict>(() => fulfilled.Void(Cashier, Manager, fulfilled.Version, paid.Shift, paid.Shift.Version, Guid.NewGuid(), "Too late"));
+    }
+
+    [Fact] public void WrongDrawerCannotVoidOriginalSale()
+    {
+        var shift = Open(); var order = Confirm(shift);
+        var paid = order.PayCash(Cashier, order.Version, shift, shift.Version, Guid.NewGuid(), 10000);
+        var other = CashierShift.Open(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Cashier, shift.BusinessDate, 20000);
+        Assert.Throws<SalesConflict>(() => paid.Order.Void(Cashier, Manager, paid.Order.Version, other, other.Version, Guid.NewGuid(), "Wrong drawer"));
+        Assert.Empty(other.Movements);
+    }
+
+    [Fact] public void UnresolvedObligationsDoNotEnterCountedState()
+    {
+        var shift = Open(); var order = Confirm(shift);
+        var pending = order.SubmitEvidence(Cashier, order.Version, shift, shift.Version, Guid.NewGuid(), 10000, "pending");
+        Assert.Throws<SalesConflict>(() => shift.SubmitBlindCount(Cashier, shift.Version, 10000, false));
+        Assert.Equal(ShiftState.Open, shift.State);
+        var resolved = pending.ResolveEvidence(Manager, pending.Version, shift, pending.Tenders[0].Id, false);
+        Assert.Equal(10000L, resolved.UnallocatedCentavos);
     }
 
     [Fact] public void UnpaidOrUnacknowledgedAndDuplicateKitchenActionsRefused()
