@@ -7,6 +7,9 @@ public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
  new("platform","outbox.read"),new("iam","admin"),
+#if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE && CAFE_SALES_CART
+ new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","approve-cash-operation"),new("sales","drawer-operation-intent"),new("sales","drawer-operation-complete"),new("sales","drawer-operation-cancel"),new("sales","recipe.manage"),
+#endif
 #if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE
  new("sales","menu.read"),new("sales","shift.read"),new("sales","orders.read"),new("sales","kitchen.read"),new("sales","report.read"),new("sales","register.manage"),new("sales","open"),new("sales","confirm"),new("sales","cash-intent"),new("sales","cash-complete"),
  new("sales","kitchen-ack"),new("sales","prepare"),new("sales","ready"),new("sales","fulfill"),

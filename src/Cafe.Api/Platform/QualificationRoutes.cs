@@ -32,6 +32,15 @@ public static class QualificationRoutes
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);
+#if CAFE_SALES_CART
+  Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<SubmitEvidence>(s,"evidence-submit",(x,a,r,c,t)=>x.SubmitEvidenceAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
+  Sale<ApproveDrawerOperation>(s,"approve-cash-operation",(x,a,r,c,t)=>x.ApproveDrawerOperationAsync(a,r,c,t));
+  Sale<BeginDrawerOperation>(s,"drawer-operation-intent",(x,a,r,c,t)=>x.BeginDrawerOperationAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<FinishDrawerOperation>(s,"drawer-operation-complete",(x,a,r,c,t)=>x.CompleteDrawerOperationAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<CancelDrawerOperation>(s,"drawer-operation-cancel",(x,a,r,c,t)=>x.CancelDrawerOperationAsync(a,r,c,t));
+#endif
   Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
   Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
