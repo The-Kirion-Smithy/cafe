@@ -62,8 +62,10 @@ api.MapGet("/platform/outbox/{branchId:guid}",async (Guid branchId,long after,Ht
  if(after<0) return Results.BadRequest();
  if (!Guid.TryParse(context.User.FindFirst("session_id")?.Value,out var session)) return Results.Unauthorized();
  if(await access.RequireAsync(session,branchId,"platform","outbox.read",ct) is null) return Results.Forbid();
- var page=await db.Outbox.AsNoTracking().Where(e=>e.BranchId==branchId && e.Sequence>after).OrderBy(e=>e.Sequence).Take(100).ToListAsync(ct);
- if(page.Count>0 && page[0].Sequence!=after+1) return Results.Conflict(new {code="cursor_gap"});
+ var watermark=await db.Outbox.Where(e=>e.BranchId==branchId).MaxAsync(e=>(long?)e.Sequence,ct)??0;
+ if(after>watermark)return Results.Conflict(new{code="cursor_ahead"});
+ var page=await db.Outbox.AsNoTracking().Where(e=>e.BranchId==branchId && e.Sequence>after && e.Sequence<=watermark).OrderBy(e=>e.Sequence).Take(100).ToListAsync(ct);
+ if(page.Where((e,i)=>e.Sequence!=after+1+i).Any() || (page.Count==0 && after<watermark)) return Results.Conflict(new {code="cursor_gap"});
  return Results.Ok(new {events=page,next=page.Count==0?after:page[^1].Sequence});
 });
 foreach(var module in modules) module.Map(api);

@@ -22,7 +22,8 @@ jobs:
           mkdir -p evidence-model
           git rev-parse HEAD > evidence-model/sha.txt
           dotnet tool install dotnet-ef --tool-path /tmp/cafe-tools --version 10.0.0
-          dotnet add src/Cafe.Api/Cafe.Api.csproj package Microsoft.EntityFrameworkCore.Design --version 10.0.0
+          dotnet add src/Cafe.Api/Cafe.Api.csproj package Microsoft.EntityFrameworkCore.Design --version 10.0.0 --no-restore
+          dotnet add src/Cafe.Api/Cafe.Api.csproj package System.Security.Cryptography.Pkcs --version 9.0.21 --no-restore
           dotnet restore src/Cafe.Api/Cafe.Api.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all
           /tmp/cafe-tools/dotnet-ef migrations add SnapshotProbe --project src/Cafe.Api --output-dir Persistence/Generated
           cp src/Cafe.Api/Persistence/Generated/*ModelSnapshot.cs evidence-model/
