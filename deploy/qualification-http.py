@@ -54,13 +54,15 @@ def run(expect_modules,seed_browser=False):
         print("Isolated qualification shell PASS; module donors absent, business journey NOT RUN")
         return
     for feature in ["sales","erp"]:owner.call(path+"/iam/features/"+feature,"PUT",{"enabled":True},204)
-    workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in owner.call(path+"/permissions")["permissions"])
-    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
+    permissions=owner.call(path+"/permissions")["permissions"]
+    workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in permissions)
+    cart=any(x["feature"]=="sales" and x["action"]=="confirm-cart" for x in permissions)
+    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
-    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")])
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else []))
     buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
-    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap"]}
+    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing"]}
     supplier=uid()
     if not workspace:
         db(f"""BEGIN;
@@ -70,7 +72,7 @@ def run(expect_modules,seed_browser=False):
         COMMIT;""")
     db(f"""BEGIN;
     INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
-    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash")])};
+    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
     COMMIT;""")
     day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
@@ -197,5 +199,71 @@ def run(expect_modules,seed_browser=False):
         cashier.call(q+"/erp/documents",expect=403)
         print("Actual procurement, stock and journal read projections PASS")
     print("Authenticated synthetic PR/PO/partial RR/AP invoice/partial settlement PASS; AR origination not enabled")
+    if cart:
+        assert workspace
+        ingredient=uid(); variant2=uid(); rev2=uid(); recipe2=uid(); rv2=uid()
+        setup("item",{"itemId":ingredient,"name":"Milk","baseUnit":"ml","active":True,"expectedVersion":None})
+        key2={"locationId":location,"itemId":ingredient}
+        setup("stock-key",{"key":key2})
+        erp(buyer,"receive",{"key":key2,"quantity":20,"costCentavos":400,"expectedVersion":0,"businessDate":day})
+        setup("recipe-version",{"recipeId":recipe2,"versionId":rv2,"description":"Latte","minimumSaleIncrement":1,"yield":1,"ingredients":[{"itemId":item,"quantity":2},{"itemId":ingredient,"quantity":3}]},source=rv2)
+        setup("catalog-variant",{"variantId":variant2,"expectedRevisionId":None,"revisionId":rev2,"description":"Latte","unitCentavos":15000,"key":key,"unitsPerItem":1,"enabled":True},source=rev2)
+        newrev=uid()
+        binding={"sourceId":newrev,"key":uid(),"expectedRevisionId":rev2,"revisionId":newrev,"recipeVersionId":rv2}
+        cashier.call(q+"/sales/recipe-bindings/"+variant2,"PUT",binding,403)
+        assert owner.call(q+"/sales/recipe-bindings/"+variant2,"PUT",binding)["result"]["recipeVersionId"]==rv2
+        assert owner.call(q+"/sales/recipe-bindings/"+variant2,"PUT",binding)["replayed"]
+        assert next(x for x in cashier.call(q+"/sales/menu") if x["variantId"]==variant2)["availableQuantity"]==5
+        shift=uid(); order=uid(); exchange=uid()
+        sale(cashier,"open",dict(opened,shiftId=shift))
+        def cur():
+            v=cashier.call(q+"/sales/current-shift")
+            return {k:v[k] for k in ["shiftId","terminalId","epoch","version"]}
+        def orderrow():return next(x for x in cashier.call(q+"/sales/orders") if x["saleId"]==order)
+        command={"custody":cur(),"saleId":order,"lines":[{"variantId":variant,"revision":revision,"quantity":2},{"variantId":variant2,"revision":newrev,"quantity":2}]}
+        stale=json.loads(json.dumps(command));stale["lines"][1]["revision"]=rev2
+        sale(cashier,"confirm-cart",stale,409)
+        assert sale(cashier,"confirm-cart",command)["totalCentavos"]==50000
+        assert len(orderrow()["lines"])==2
+        tender=uid()
+        evidence={"custody":cur(),"saleId":order,"saleVersion":orderrow()["version"],"tenderId":tender,"channel":"GCASH","evidenceReference":"Synthetic mixed proof","amountCentavos":7000}
+        pending=sale(cashier,"evidence-submit",evidence)
+        assert pending["paidCentavos"]==0 and not pending["fullyPaid"]
+        assert kitchen.call(q+"/sales/kitchen-queue")==[]
+        assert cashier.call(q+"/sales/tenders")[0]["state"]=="Pending"
+        cashier.call(q+"/sales/evidence-queue",expect=403)
+        assert manager.call(q+"/sales/evidence-queue")[0]["tenderId"]==tender
+        resolution={"saleId":order,"saleVersion":orderrow()["version"],"tenderId":tender,"confirm":True,"reason":"Verified synthetic clearing evidence"}
+        sale(cashier,"evidence-resolve",resolution,403)
+        assert sale(manager,"evidence-resolve",resolution)["remainingCentavos"]==43000
+        assert kitchen.call(q+"/sales/kitchen-queue")==[]
+        intent=sale(cashier,"cash-intent",{"custody":cur(),"saleId":order,"saleVersion":orderrow()["version"],"exchangeId":exchange,"receivedCentavos":45000})
+        assert intent["appliedCentavos"]==43000 and intent["changeCentavos"]==2000
+        sale(cashier,"cash-complete",{"custody":cur(),"saleId":order,"saleVersion":orderrow()["version"],"exchangeId":exchange})
+        ticket=kitchen.call(q+"/sales/kitchen-queue")[0]
+        assert len(ticket["lines"])==2 and all(set(x)=={"description","quantity"} for x in ticket["lines"])
+        sale(kitchen,"kitchen-ack",{"saleId":order,"version":ticket["version"],"outboxId":ticket["outboxId"]})
+        for action,client in [("prepare",kitchen),("ready",kitchen),("fulfill",cashier)]:
+            sale(client,action,{"saleId":order,"version":orderrow()["version"]})
+        assert db(f"SELECT quantity::text FROM erp_stock_balance WHERE branch_id='{branch}' AND item_id='{item}'")=="4.000000"
+        assert db(f"SELECT quantity::text FROM erp_stock_balance WHERE branch_id='{branch}' AND item_id='{ingredient}'")=="14.000000"
+        operation=uid(); approval=uid(); reason="Synthetic vault transfer"
+        review=manager.call(q+"/sales/drawer-review")[0]
+        sale(manager,"approve-cash-operation",{"shiftId":shift,"shiftVersion":review["shiftVersion"],"operationId":operation,"kind":"Drop","amountCentavos":3000,"approvalId":approval,"reason":reason})
+        sale(cashier,"drawer-operation-intent",{"custody":cur(),"operationId":operation,"kind":"Drop","amountCentavos":3000,"approvalId":approval,"reason":reason})
+        assert cashier.call(q+"/sales/drawer-operations")[0]["state"]=="Pending"
+        sale(cashier,"count",{"custody":cur(),"actualCentavos":50000},409)
+        assert sale(cashier,"drawer-operation-complete",{"custody":cur(),"operationId":operation})["state"]=="Applied"
+        assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{operation}' AND direction=-1 AND amount_centavos=3000")=="1"
+        cancelop=uid(); cancelapproval=uid(); reason="Synthetic cancelled transfer"
+        sale(manager,"approve-cash-operation",{"shiftId":shift,"shiftVersion":cur()["version"],"operationId":cancelop,"kind":"CashOut","amountCentavos":100,"approvalId":cancelapproval,"reason":reason})
+        sale(cashier,"drawer-operation-intent",{"custody":cur(),"operationId":cancelop,"kind":"CashOut","amountCentavos":100,"approvalId":cancelapproval,"reason":reason})
+        sale(manager,"drawer-operation-cancel",{"shiftId":shift,"shiftVersion":cur()["version"],"operationId":cancelop,"reason":"Verified no physical transfer"})
+        assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{cancelop}'")=="0"
+        sale(cashier,"count",{"custody":cur(),"actualCentavos":50000})
+        assert manager.call(q+"/sales/close-review/"+shift)["expectedCentavos"]==50000
+        sale(cashier,"close",{"custody":cur(),"approvalId":None,"reason":""})
+        assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['clearing']}'")=="7000"
+        print("Named multi-line recipe cart, partial clearing + cash, drawer drop/cancel and reconciliation PASS")
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");p.add_argument("--seed-browser",action="store_true");args=p.parse_args();run(args.expect_modules,args.seed_browser)
