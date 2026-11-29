@@ -32,22 +32,22 @@ public static class QualificationRoutes
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
-  Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody.TerminalId);
-  Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody.TerminalId);
-  Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<KitchenDelivery>(s,"kitchen-ack",(x,a,r,c,t)=>x.AcknowledgeAsync(a,r,c,t));
   Sale<KitchenStep>(s,"prepare",(x,a,r,c,t)=>x.PrepareAsync(a,r,c,t));
   Sale<KitchenStep>(s,"ready",(x,a,r,c,t)=>x.ReadyAsync(a,r,c,t));
   Sale<KitchenStep>(s,"fulfill",(x,a,r,c,t)=>x.FulfillAsync(a,r,c,t));
-  Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveClose>(s,"approve-close",(x,a,r,c,t)=>x.ApproveCloseAsync(a,r,c,t));
-  Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveVoid>(s,"approve_void",(x,a,r,c,t)=>x.ApproveVoidAsync(a,r,c,t));
-  Sale<VoidCash>(s,"void-intent",(x,a,r,c,t)=>x.BeginVoidAsync(a,r,c,t),c=>c.Custody.TerminalId);
-  Sale<VoidCash>(s,"void-complete",(x,a,r,c,t)=>x.CompleteVoidAsync(a,r,c,t),c=>c.Custody.TerminalId);
-  Sale<UnpaidVoid>(s,"void-unpaid",(x,a,r,c,t)=>x.VoidUnpaidAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<VoidCash>(s,"void-intent",(x,a,r,c,t)=>x.BeginVoidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<VoidCash>(s,"void-complete",(x,a,r,c,t)=>x.CompleteVoidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<UnpaidVoid>(s,"void-unpaid",(x,a,r,c,t)=>x.VoidUnpaidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveExchangeCancel>(s,"approve-exchange-cancel",(x,a,r,c,t)=>x.ApproveExchangeCancelAsync(a,r,c,t));
-  Sale<CancelExchange>(s,"exchange-cancel",(x,a,r,c,t)=>x.CancelExchangeAsync(a,r,c,t),c=>c.Custody.TerminalId);
+  Sale<CancelExchange>(s,"exchange-cancel",(x,a,r,c,t)=>x.CancelExchangeAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
    var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
    if(scope is null||!await Terminal(db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
@@ -60,7 +60,7 @@ public static class QualificationRoutes
 #endif
 #if CAFE_ERP_MODULE
   var e=q.MapGroup("/erp");
-  Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key.ItemId,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
+  Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
   ErpProc<PurchaseRequest>(e,"purchase-request","execute",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.CreateRequestAsync(w,c,t));
   ErpProc<ApprovePurchaseRequest>(e,"approve-purchase","approve_purchase",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.ApproveRequestAsync(w,c,t));
   ErpProc<CreatePurchaseOrder>(e,"purchase-order","execute",c=>c.SourceId,c=>c.OrderId,(x,w,c,t)=>x.CreateOrderAsync(w,c,t));

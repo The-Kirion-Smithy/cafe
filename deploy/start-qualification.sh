@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# CI ONLY: separate binary and loopback database. Source this script from a job with PostgreSQL.
+set -euo pipefail
+export ASPNETCORE_ENVIRONMENT=Qualification
+export CAFE_QUALIFICATION_ACK=synthetic-only
+export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
+export CAFE_BOOTSTRAP_USERNAME=ci-owner
+export CAFE_BOOTSTRAP_PASSWORD='Synthetic-CI-owner-2026!'
+export CAFE_BOOTSTRAP_DISPLAY_NAME='CI Owner'
+export CAFE_BOOTSTRAP_BRANCH='CI Branch'
+export CAFE_QUALIFICATION_TERMINAL='f11806e5-fd44-4bfc-9351-000000000001'
+export ASPNETCORE_Kestrel__Certificates__Default__Path="$RUNNER_TEMP/cafe-qualification.pfx"
+export ASPNETCORE_Kestrel__Certificates__Default__Password='synthetic-cert-only'
+export CAFE_BROWSER_BASE_URL='https://localhost:5443'
+mkdir -p "$RUNNER_TEMP/cafe-qualification"
+dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-qualification"
+dll="$RUNNER_TEMP/cafe-qualification/Cafe.Api.dll"
+dotnet "$dll" --migrate
+dotnet "$dll" --bootstrap-owner
+dotnet dev-certs https -ep "$ASPNETCORE_Kestrel__Certificates__Default__Path" -p "$ASPNETCORE_Kestrel__Certificates__Default__Password"
+dotnet "$dll" > "$RUNNER_TEMP/cafe-qualification-host.log" 2>&1 &
+export CAFE_QUALIFICATION_PID=$!
+trap 'kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true' EXIT
+curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"

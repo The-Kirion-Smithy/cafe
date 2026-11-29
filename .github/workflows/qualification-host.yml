@@ -1,0 +1,51 @@
+name: Isolated authenticated operational qualification
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform','forge/cafe-r1-rehearsal-*','forge/cafe-erp-r1-integration']
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Isolated HTTPS named operational tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-qualification
+          git rev-parse HEAD > evidence-qualification/sha.txt
+          source deploy/start-qualification.sh
+          if [[ "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_REF" == refs/heads/forge/cafe-erp-r1-integration ]]; then
+            test -f src/Cafe.Api/Modules/Sales/SalesModule.cs
+            test -f src/Cafe.Api/Modules/Erp/ErpModule.cs
+            python3 deploy/qualification-http.py --expect-modules | tee evidence-qualification/result.txt
+          else
+            python3 deploy/qualification-http.py | tee evidence-qualification/result.txt
+          fi
+      - name: Capture synthetic host log
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-qualification/host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qualification-${{ github.sha }}
+          path: evidence-qualification/
+          if-no-files-found: error

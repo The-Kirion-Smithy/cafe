@@ -32,6 +32,7 @@ branch=branches[0]["branchId"]; p=f"/api/v1/platform/branches/{branch}"
 assert {"feature":"iam","action":"admin"} in call(a,p+"/permissions")["permissions"]
 call(a,"/api/v1/platform/branches/"+str(uuid.uuid4())+"/permissions",expect=403)
 call(a,p+"/iam/features/sales","PUT",{"enabled":True},csrf,409)
+call(a,f"/api/v1/qualification/branches/{branch}/sales/open","POST",{},csrf,404)
 role=str(uuid.uuid4())
 call(a,p+"/iam/roles/"+role,"PUT",{"name":"Reader","permissions":[{"feature":"iam","action":"admin"}]},csrf,400)
 call(a,p+"/iam/roles/"+role,"PUT",{"name":"Reader","permissions":[{"feature":"platform","action":"outbox.read"}]},csrf,204)

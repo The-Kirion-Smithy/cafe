@@ -20,6 +20,12 @@ public static class QualificationHost
  public static void StaticWeb(WebApplication app)
  {
 #if CAFE_QUALIFICATION_HOST
+  app.Use(async (context,next)=>{
+   var remote=context.Connection.RemoteIpAddress;
+   if(remote is null||!System.Net.IPAddress.IsLoopback(remote)||!context.Request.IsHttps)
+   {context.Response.StatusCode=403;return;}
+   await next();
+  });
   var path=app.Configuration["CAFE_QUALIFICATION_WEB_ROOT"];
   if(string.IsNullOrWhiteSpace(path))return;
   var root=Path.GetFullPath(path);
