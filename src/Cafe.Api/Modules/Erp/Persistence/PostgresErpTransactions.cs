@@ -276,16 +276,18 @@ public sealed class PostgresErpTransactions : IErpTransactions
 
     public Task<ErpResult> ReverseAsync(PlatformWork w,ReverseTender c,CancellationToken ct)
     {
-        Required(c.OriginalJournalId);Required(c.ApprovalId);Required(c.ApproverId);
+        Required(c.OriginalJournalId);Required(c.SaleId);Required(c.ApprovalId);Required(c.ApproverId);
+        if(c.ApprovedAmountCentavos<=0) throw new ArgumentOutOfRangeException(nameof(c));
         if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent approval required");
         c=c with {Reason=c.Reason.Trim()};
         return Execute(w,"reverse_tender",c.SourceId,c,async s=>{
             var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",
                 r=>new Header(r.GetString(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetGuid(2)),("id",c.OriginalJournalId));
-            if(h.Kind!="tender_cash" || h.Reversal is not null) throw new InvalidOperationException("Only original cash tender full reversal enabled");
+            if(h.Kind!="tender_cash" || h.Reversal is not null || h.Subject!=c.SaleId) throw new InvalidOperationException("Only original cash tender full reversal enabled");
             if((await s.Read("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND (reversal_of=@id OR approval_id=@approval)",r=>r.GetGuid(0),("id",c.OriginalJournalId),("approval",c.ApprovalId))).Count!=0)
                 throw new InvalidOperationException("Reversal or approval already used");
             var reversed=JournalRules.Reverse(await Lines(s,c.OriginalJournalId),true);
+            if(reversed.Sum(x=>x.DebitCentavos)!=c.ApprovedAmountCentavos) throw new InvalidOperationException("Partial or mismatched reversal budget");
             var j=await Journal(s,c.SourceId,h.Subject,"tender_reversal",c.BusinessDate,reversed,c.OriginalJournalId,c.ApprovalId,c.ApproverId,c.Reason);
             return new(Empty,j,0);
         },ct);
