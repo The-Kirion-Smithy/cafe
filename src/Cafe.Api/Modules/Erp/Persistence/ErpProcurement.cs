@@ -10,7 +10,7 @@ namespace Cafe.Api.Modules.Erp;
 public sealed record PurchaseRequest(Guid SourceId, Guid RequestId, Guid SupplierId, StockKey Key,
     decimal Quantity, long ApprovedCeilingCentavos);
 public sealed record ApprovePurchaseRequest(Guid SourceId, Guid RequestId, long ExpectedVersion);
-public sealed record CreatePurchaseOrder(Guid SourceId, Guid OrderId, Guid RequestId, long ExpectedRequestVersion);
+public sealed record CreatePurchaseOrder(Guid SourceId, Guid OrderId, Guid RequestId, long ExpectedRequestVersion, long AgreedTotalCentavos);
 public sealed record ReceivePurchaseOrder(Guid SourceId, Guid ReceiptId, Guid OrderId, decimal Quantity,
     long ExpectedOrderVersion, long ExpectedStockVersion, DateOnly BusinessDate);
 public sealed record MatchSupplierInvoice(Guid SourceId, Guid InvoiceId, Guid ReceiptId, Guid SupplierId,
