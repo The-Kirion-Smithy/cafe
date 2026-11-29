@@ -18,7 +18,7 @@ public static class CartProjections
    ORDER BY t.tender_id LIMIT 200) q
    """,t),ct));
   s.MapGet("/tenders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
-   var terminal=await OperatorProjections.Terminal(w,cfg,t);if(terminal is null)return Results.Forbid();
+   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.kind,t.state,t.channel,t.applied_centavos AS "amountCentavos"
@@ -27,7 +27,7 @@ public static class CartProjections
     """,t);
   },ct));
   s.MapGet("/drawer-operations",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
-   var terminal=await OperatorProjections.Terminal(w,cfg,t);if(terminal is null)return Results.Forbid();
+   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT d.operation_id AS "operationId",d.shift_id AS "shiftId",s.version AS "shiftVersion",d.kind,d.amount_centavos AS "amountCentavos",d.reason,d.state

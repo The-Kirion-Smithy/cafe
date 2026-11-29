@@ -25,10 +25,8 @@ public static class OperatorProjections
   var json=await w.Db.Database.SqlQuery<string>(sql).SingleAsync(ct);
   return Results.Json(JsonSerializer.Deserialize<JsonElement>(json));
  }
- internal static async Task<Guid?> Terminal(PlatformWork w,IConfiguration config,CancellationToken ct)
- {
-  return Guid.TryParse(config["CAFE_QUALIFICATION_TERMINAL"],out var terminal)&&await w.Db.Users.AnyAsync(u=>u.Id==w.Scope.ActorId&&u.Username=="ci-cashier",ct)?terminal:null;
- }
+ internal static Task<Guid?> Terminal(HttpContext h,PlatformWork w,IConfiguration config,CancellationToken ct)
+  => DeviceCustody.ResolveAsync(h,w.Db,config,w.Scope,ct);
  public static void Map(RouteGroupBuilder s)
  {
   s.MapGet("/menu",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",(w,t)=>Query(w,$"""
@@ -39,7 +37,7 @@ public static class OperatorProjections
    WHERE c.branch_id={branchId} AND c.enabled ORDER BY description,variant_id LIMIT 200) q
    """,t),ct));
   s.MapGet("/registers",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
-   var terminal=await Terminal(w,cfg,t);if(terminal is null)return Results.Forbid();
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
@@ -50,14 +48,14 @@ public static class OperatorProjections
     (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
     """,t),ct,true));
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
-   var terminal=await Terminal(w,cfg,t);if(terminal is null)return Results.Forbid();
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
     SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate"
     FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
     """,t);
   },ct));
   s.MapGet("/orders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
-   var terminal=await Terminal(w,cfg,t);if(terminal is null)return Results.Forbid();
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,

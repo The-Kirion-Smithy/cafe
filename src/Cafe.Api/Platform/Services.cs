@@ -18,7 +18,7 @@ public sealed class BranchAccess(CafeDbContext db) : IBranchAccess
   return new(session.ActorId, sessionId, branchId, feature, action);
  }
 }
-public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access) : IPlatformTransactions
+public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access, ApprovalContext? approval=null, DeviceFence? device=null) : IPlatformTransactions
 {
  public Task<MutationOutcome> ExecuteMutationAsync(BranchScope scope, MutationIdentity identity, Func<PlatformWork,CancellationToken,Task<string>> operation, CancellationToken ct)
  {
@@ -35,6 +35,7 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access)
     return new MutationOutcome(prior.Result,true);
    }
    var result=await operation(w,token);
+   if(approval is not null)await approval.RecordAsync(w,token);
    using var validated=System.Text.Json.JsonDocument.Parse(result);
    db.Receipts.Add(new(scope.BranchId,op,identity.Key,identity.Digest,result,scope.ActorId,identity.Resource,identity.SourceId));
    w.AppendAudit("mutation",identity.Resource,identity.Digest,identity.Key);
@@ -52,6 +53,7 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access)
    if (locked.Count != 1) throw new UnauthorizedAccessException();
    var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
    if (actual != scope) throw new UnauthorizedAccessException();
+   if(device is not null)await device.RecheckAsync(db,scope,ct);
    var result = await operation(new PlatformWork(db,scope),ct);
    await db.SaveChangesAsync(ct);
    await tx.CommitAsync(ct);

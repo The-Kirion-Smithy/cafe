@@ -9,6 +9,8 @@ QualificationHost.Configure(builder,connection);
 builder.Services.AddDbContext<CafeDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddScoped<IBranchAccess,BranchAccess>();
 builder.Services.AddScoped<IPlatformTransactions,PlatformTransactions>();
+builder.Services.AddScoped<ApprovalContext>();
+builder.Services.AddScoped<DeviceFence>();
 builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions,SessionAuthentication>("Session",_=>{});
 builder.Services.AddAuthorization();
 builder.Services.AddProblemDetails();
@@ -63,6 +65,7 @@ app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await
 
 var api = app.MapGroup("/api/v1").RequireAuthorization();
 IamEndpoints.Map(app,api);
+DeviceCustody.Map(api);
 app.MapHub<PlatformHub>("/hubs/platform").RequireAuthorization();
 api.MapGet("/platform/access/{branchId:guid}/{feature}/{action}",async (Guid branchId,string feature,string action,HttpContext context,IBranchAccess access,CancellationToken ct) =>
 {

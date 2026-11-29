@@ -61,7 +61,7 @@ public static class QualificationRoutes
   Sale<CancelExchange>(s,"exchange-cancel",(x,a,r,c,t)=>x.CancelExchangeAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
    var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
-   if(scope is null||!await Terminal(db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
+   if(scope is null||!await Terminal(http,db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
    return Results.Ok(await service.BlindViewAsync(scope,command,ct));
   }));
   s.MapGet("/close-review/{shiftId:guid}",(Guid branchId,Guid shiftId,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
@@ -85,12 +85,8 @@ public static class QualificationRoutes
  }
 #if CAFE_SALES_MODULE
  public sealed record SaleEnvelope<T>(SalesRequest Request,T Command);
- private static async Task<bool> Terminal(CafeDbContext db,IConfiguration cfg,BranchScope scope,Guid requested,CancellationToken ct)
- {
-  // Synthetic test-only terminal binding, not a device enrollment or production custody claim.
-  return Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var bound)&&bound==requested&&
-   await db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.Username=="ci-cashier",ct);
- }
+ private static async Task<bool> Terminal(HttpContext http,CafeDbContext db,IConfiguration cfg,BranchScope scope,Guid requested,CancellationToken ct)
+  => requested!=Guid.Empty && await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)==requested;
  private static void Sale<T>(RouteGroupBuilder group,string action,Func<SalesTransactions,BranchScope,SalesRequest,T,CancellationToken,Task<MutationOutcome>> execute,Func<T,Guid>? terminal=null) where T:class
  {
   group.MapPost("/"+action,(Guid branchId,SaleEnvelope<T> body,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
@@ -98,6 +94,11 @@ public static class QualificationRoutes
    if(scope is null)return Results.Forbid();
    if(body.Request is null||body.Command is null)return Results.BadRequest();
    if(terminal is not null&&!await Terminal(db,cfg,scope,terminal(body.Command),ct))return Results.Forbid();
+   var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
+   if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);
+#if CAFE_SALES_CART
+   if(body.Command is ApproveDrawerOperation drawer)capture.Pending=new(drawer.ApprovalId,drawer.ShiftId,drawer.ShiftVersion,drawer.Reason,drawer.OperationId,drawer.Kind,drawer.AmountCentavos);
+#endif
    return Outcome(await execute(service,scope,body.Request,body.Command,ct));
   }));
  }

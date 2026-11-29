@@ -6,7 +6,7 @@ public sealed record FeatureDto(string Feature,bool Enabled,bool Available);
 public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
- new("platform","outbox.read"),new("iam","admin"),
+ new("platform","outbox.read"),new("platform","device.pair"),new("iam","admin"),
 #if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE && CAFE_SALES_CART
  new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","approve-cash-operation"),new("sales","drawer-operation-intent"),new("sales","drawer-operation-complete"),new("sales","drawer-operation-cancel"),new("sales","recipe.manage"),
 #endif
