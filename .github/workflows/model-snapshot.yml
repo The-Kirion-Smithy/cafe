@@ -1,0 +1,37 @@
+name: EF model snapshot diagnostic
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ConnectionStrings__Cafe: Host=localhost;Database=design_only;Username=design;Password=synthetic_design_only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Generate snapshot in disposable checkout only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-model
+          git rev-parse HEAD > evidence-model/sha.txt
+          dotnet tool install dotnet-ef --tool-path /tmp/cafe-tools --version 10.0.0
+          dotnet add src/Cafe.Api/Cafe.Api.csproj package Microsoft.EntityFrameworkCore.Design --version 10.0.0
+          dotnet restore src/Cafe.Api/Cafe.Api.csproj -p:NuGetAudit=true -p:NuGetAuditMode=all
+          /tmp/cafe-tools/dotnet-ef migrations add SnapshotProbe --project src/Cafe.Api --output-dir Persistence/Generated
+          cp src/Cafe.Api/Persistence/Generated/*ModelSnapshot.cs evidence-model/
+          echo SNAPSHOT_BEGIN
+          cat evidence-model/*ModelSnapshot.cs
+          echo SNAPSHOT_END
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: model-${{ github.sha }}
+          path: evidence-model/
+          if-no-files-found: error

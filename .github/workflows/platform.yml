@@ -49,12 +49,25 @@ jobs:
             test -f tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj
             test -f tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj
           fi
+          failures=0
           while IFS= read -r p; do
             name="$(basename "$p" .csproj)"
-            dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all
-            dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"
-            python3 -c 'import sys,xml.etree.ElementTree as E; c=E.parse(sys.argv[1]).find(".//{*}Counters"); assert c is not None and int(c.attrib["executed"])>0 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0' "evidence/$name.trx"
+            minimum=1
+            case "$name" in
+              Cafe.Platform.Tests) minimum=4 ;;
+              Cafe.Sales.Tests) minimum=11 ;;
+              Cafe.Erp.Tests) minimum=18 ;;
+            esac
+            if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
+              echo "$name failed restore or test" | tee -a evidence/suite-status.txt
+              failures=1
+              continue
+            fi
+            if ! python3 -c 'import sys,xml.etree.ElementTree as E; c=E.parse(sys.argv[1]).find(".//{*}Counters"); assert c is not None and int(c.attrib["executed"])>=int(sys.argv[2]) and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0' "evidence/$name.trx" "$minimum"; then
+              failures=1
+            fi
           done < <(find tests -name '*.Tests.csproj' | sort)
+          test "$failures" = 0
       - name: Host migration and readiness
         shell: bash
         run: |
