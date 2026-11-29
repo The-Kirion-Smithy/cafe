@@ -13,6 +13,10 @@ public sealed record PostDrawerFinance(Guid SourceId,Guid OperationId);
 // Policy version and reference must identify an explicitly approved branch credit policy.
 public sealed record OriginateReceivable(Guid SourceId,Guid DocumentId,Guid CustomerId,string Reference,long AmountCentavos,
     long ExpectedPolicyVersion,Guid ApprovalId,string Reason,DateOnly BusinessDate);
+public sealed record RequestReceivable(Guid SourceId,OriginateReceivable Command);
+public sealed record CreditRequestRow(Guid RequestedBy,OriginateReceivable Command,string State,DateTimeOffset CreatedAt,DateTimeOffset? ExpiresAt);
+public sealed record CreditPolicyRow(bool Enabled,long MaxCustomerOutstandingCentavos,long Version,string PolicyReference);
+public sealed record CreditInvoiceRow(Guid DocumentId,Guid CustomerId,string Reference,long PrincipalCentavos,long OutstandingCentavos,Guid JournalId,long PolicyVersion,DateOnly BusinessDate);
 public sealed record ApproveReceivable(Guid SourceId,Guid RequesterId,OriginateReceivable Command);
 
 // Each line completely reverses one original confirmed tender and its historical journal.
@@ -29,6 +33,7 @@ public sealed record MixedReversalResult(IReadOnlyList<Guid> JournalIds,long Cas
 public interface IErpFinance
 {
     Task<ErpResult> PostDrawerFinanceAsync(PlatformWork work,PostDrawerFinance command,CancellationToken ct);
+    Task<ErpResult> RequestReceivableAsync(PlatformWork work,RequestReceivable command,CancellationToken ct);
     Task<ErpResult> ApproveReceivableAsync(PlatformWork work,ApproveReceivable command,CancellationToken ct);
     Task<ErpResult> OriginateReceivableAsync(PlatformWork work,OriginateReceivable command,CancellationToken ct);
     Task<ErpResult> ApproveMixedReversalAsync(PlatformWork work,ApproveMixedReversal command,CancellationToken ct);
