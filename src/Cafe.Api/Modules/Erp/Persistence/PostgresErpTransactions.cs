@@ -27,7 +27,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly IReadOnlyList<StockEffect> Empty = Array.Empty<StockEffect>();
     private static Guid Required(Guid value) => value == Guid.Empty ? throw new ArgumentException("Missing identity") : value;
-    private static void Key(StockKey key) { Required(key.LocationId); Required(key.ItemId); }
+    private static void Key(StockKey key) { ArgumentNullException.ThrowIfNull(key); Required(key.LocationId); Required(key.ItemId); }
     private static decimal Quantity(decimal value)
     {
         StockRules.Positive(value);
