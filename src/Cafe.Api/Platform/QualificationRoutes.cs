@@ -61,12 +61,12 @@ public static class QualificationRoutes
 #if CAFE_ERP_MODULE
   var e=q.MapGroup("/erp");
   Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
-  ErpProc<PurchaseRequest>(e,"purchase-request","execute",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.CreateRequestAsync(w,c,t));
+  ErpProc<PurchaseRequest>(e,"purchase-request","purchase_request",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.CreateRequestAsync(w,c,t));
   ErpProc<ApprovePurchaseRequest>(e,"approve-purchase","approve_purchase",c=>c.SourceId,c=>c.RequestId,(x,w,c,t)=>x.ApproveRequestAsync(w,c,t));
-  ErpProc<CreatePurchaseOrder>(e,"purchase-order","execute",c=>c.SourceId,c=>c.OrderId,(x,w,c,t)=>x.CreateOrderAsync(w,c,t));
-  ErpProc<ReceivePurchaseOrder>(e,"receiving-report","execute",c=>c.SourceId,c=>c.ReceiptId,(x,w,c,t)=>x.ReceiveOrderAsync(w,c,t));
-  ErpProc<MatchSupplierInvoice>(e,"match-invoice","execute",c=>c.SourceId,c=>c.InvoiceId,(x,w,c,t)=>x.MatchInvoiceAsync(w,c,t));
-  ErpProc<AllocateSettlement>(e,"allocate","execute",c=>c.SourceId,c=>c.AllocationId,(x,w,c,t)=>x.AllocateAsync(w,c,t));
+  ErpProc<CreatePurchaseOrder>(e,"purchase-order","purchase_order",c=>c.SourceId,c=>c.OrderId,(x,w,c,t)=>x.CreateOrderAsync(w,c,t));
+  ErpProc<ReceivePurchaseOrder>(e,"receiving-report","purchase_receive",c=>c.SourceId,c=>c.ReceiptId,(x,w,c,t)=>x.ReceiveOrderAsync(w,c,t));
+  ErpProc<MatchSupplierInvoice>(e,"match-invoice","ap_invoice",c=>c.SourceId,c=>c.InvoiceId,(x,w,c,t)=>x.MatchInvoiceAsync(w,c,t));
+  ErpProc<AllocateSettlement>(e,"allocate","settle_document",c=>c.SourceId,c=>c.AllocationId,(x,w,c,t)=>x.AllocateAsync(w,c,t));
 #endif
  }
 #if CAFE_SALES_MODULE

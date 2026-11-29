@@ -15,7 +15,7 @@ public static class IamPolicy
  new("sales","approve-exchange-cancel"),new("sales","exchange-cancel"),
 #endif
 #if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_MODULE
- new("erp","execute"),new("erp","approve_purchase"),new("erp","approve_return"),
+ new("erp","execute"),new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
 #endif
  ];
  public static readonly string[] Features = ["platform","iam","sales","erp","offline","native","fiscal"];

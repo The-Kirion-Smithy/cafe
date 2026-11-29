@@ -107,6 +107,37 @@ public sealed class CommitAndSchemaTests
   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM erp_journal WHERE branch_id={b}").SingleAsync());
  }
  [Fact]
+ public async Task Procurement_schema_rejects_mismatched_approved_pr_and_receipt_totals()
+ {
+  await using var db=Open();
+  var scope=await Seed(db);
+  var b=scope.BranchId;var actor=scope.ActorId;var manager=Guid.NewGuid();
+  var supplier=Guid.NewGuid();var location=Guid.NewGuid();var item=Guid.NewGuid();
+  var pr=Guid.NewGuid();var po=Guid.NewGuid();
+  db.Members.Add(new(b,manager,true));await db.SaveChangesAsync();
+  await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_party VALUES({b},{supplier},'Synthetic supplier',true,false,true)");
+  await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_stock_balance VALUES({b},{location},{item},0,0,0,0,0)");
+  await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_purchase_request(branch_id,request_id,supplier_id,location_id,item_id,quantity,ceiling_centavos,requested_by,state,version,source_id,created_at) VALUES({b},{pr},{supplier},{location},{item},4,400,{actor},'requested',0,{Guid.NewGuid()},now())");
+  var self=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_purchase_request SET state='approved',approved_by={actor},approval_source={Guid.NewGuid()},approved_at=now(),version=1 WHERE branch_id={b} AND request_id={pr}"));
+  Assert.Equal("23514",self.SqlState);
+  await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_purchase_request SET state='approved',approved_by={manager},approval_source={Guid.NewGuid()},approved_at=now(),version=1 WHERE branch_id={b} AND request_id={pr}");
+  async Task CreatePo(int total)
+  {
+   await using var tx=await db.Database.BeginTransactionAsync();
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_purchase_order(branch_id,order_id,request_id,supplier_id,location_id,item_id,ordered_qty,total_centavos,received_qty,received_centavos,version,source_id,actor,created_at) VALUES({b},{po},{pr},{supplier},{location},{item},4,{total},0,0,0,{Guid.NewGuid()},{actor},now())");
+   await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_purchase_request SET state='ordered',version=2 WHERE branch_id={b} AND request_id={pr}");
+   await tx.CommitAsync();
+  }
+  var above=await Assert.ThrowsAsync<PostgresException>(()=>CreatePo(401));
+  Assert.Equal("P0001",above.SqlState);Assert.Contains("PO must match approved PR",above.MessageText);
+  await CreatePo(400);
+  var fabricated=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_purchase_order SET received_qty=1,received_centavos=100,version=1 WHERE branch_id={b} AND order_id={po}"));
+  Assert.Equal("P0001",fabricated.SqlState);Assert.Contains("PO receipt totals mismatch",fabricated.MessageText);
+  var edit=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"UPDATE erp_purchase_order SET total_centavos=399 WHERE branch_id={b} AND order_id={po}"));
+  Assert.Equal("P0001",edit.SqlState);Assert.Contains("Invalid PO receipt transition",edit.MessageText);
+  Assert.Equal(0m,await db.Database.SqlQuery<decimal>($"SELECT received_qty AS \"Value\" FROM erp_purchase_order WHERE branch_id={b} AND order_id={po}").SingleAsync());
+ }
+ [Fact]
  public async Task Clean_and_baseline_upgrade_migration_registry()
  {
   var name="cafe_upgrade_"+Guid.NewGuid().ToString("N");

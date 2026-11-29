@@ -57,7 +57,7 @@ def run(expect_modules):
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"]])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")])
-    buyer,_=provision(owner,branch,"ci-buyer",[("erp","execute")])
+    buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"]])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap"]}
     supplier=uid()
