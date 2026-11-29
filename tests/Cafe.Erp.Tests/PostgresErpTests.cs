@@ -33,6 +33,10 @@ public sealed class PostgresErpTests
         public Guid Cogs {get;}=Id();
         public Guid Cash {get;}=Id();
         public Guid TenderControl {get;}=Id();
+        public Guid Payable {get;}=Id();
+        public Guid Receivable {get;}=Id();
+        public Guid Supplier {get;}=Id();
+        public Guid Customer {get;}=Id();
         public PostgresErpTransactions Service {get;}=new();
         private Fixture(string root)
         {
@@ -60,6 +64,9 @@ public sealed class PostgresErpTests
                 db.Members.Add(new(f.Branch,f.Manager,true));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"sales","approve_void"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
+                db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_purchase"));
+                foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase"})
+                    db.Grants.Add(new(Id(),f.Actor,f.Branch,"erp",action));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 db.Sessions.Add(new(f.ManagerSession,f.Manager,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                 foreach(var feature in new[]{"erp","sales"})
@@ -69,9 +76,9 @@ public sealed class PostgresErpTests
                 }
                 await db.SaveChangesAsync();
                 await f.Run("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,0,0,0,0,0)",("l",f.Key.LocationId),("i",f.Key.ItemId));
-                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cogs,"cogs"),(f.Cash,"cash"),(f.TenderControl,"tender-control")})
+                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cogs,"cogs"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Payable,"ap"),(f.Receivable,"ar")})
                     await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,@code,true,'synthetic')",("id",account),("code",code));
-                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_cash",f.Cash,f.TenderControl)})
+                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_cash",f.Cash,f.TenderControl),("ap_invoice",f.ReceiptControl,f.Payable),("ap_payment",f.Payable,f.Cash),("ar_collection",f.Cash,f.Receivable)})
                     await f.Run("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
                 await f.Run("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,DATE '2026-11-01',DATE '2026-11-30',false,0)",("id",Id()));
                 await f.Run("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES(@b,@d,@t,true)",("d",f.Drawer),("t",f.Terminal));
@@ -80,11 +87,11 @@ public sealed class PostgresErpTests
             }
             catch {await f.DisposeAsync();throw;}
         }
-        public async Task<T> Tx<T>(string feature,Func<PlatformWork,CancellationToken,Task<T>> action)
+        public async Task<T> Tx<T>(string feature,Func<PlatformWork,CancellationToken,Task<T>> action,string permission="execute",Guid? session=null)
         {
             await using var db=Db();
             var access=new BranchAccess(db);
-            var scope=await access.RequireAsync(Session,Branch,feature,"execute",default) ?? throw new UnauthorizedAccessException();
+            var scope=await access.RequireAsync(session??Session,Branch,feature,permission,default) ?? throw new UnauthorizedAccessException();
             return await new PlatformTransactions(db,access).ExecuteAsync(scope,action,default);
         }
         private NpgsqlCommand Command(NpgsqlConnection c,string sql,(string,object)[] args)
@@ -121,6 +128,24 @@ public sealed class PostgresErpTests
             return await Service.ReverseAsync(w,c,ct);
         });
         public Task<ErpResult> Return(ReturnStock c)=>Tx("erp",(w,ct)=>Service.ReturnAsync(w,c,ct));
+        public async Task SeedParties()
+        {
+            await Run("INSERT INTO erp_party(branch_id,party_id,name,supplier,customer,active) VALUES(@b,@s,'Synthetic supplier',true,false,true),(@b,@c,'Synthetic customer',false,true,true)",("s",Supplier),("c",Customer));
+        }
+        public Task<ErpResult> Request(PurchaseRequest c)=>Tx("erp",(w,t)=>Service.CreateRequestAsync(w,c,t),"purchase_request");
+        public Task<ErpResult> Approve(ApprovePurchaseRequest c,bool self=false)=>Tx("erp",(w,t)=>Service.ApproveRequestAsync(w,c,t),"approve_purchase",self?Session:ManagerSession);
+        public Task<ErpResult> Order(CreatePurchaseOrder c)=>Tx("erp",(w,t)=>Service.CreateOrderAsync(w,c,t),"purchase_order");
+        public Task<ErpResult> ReceivePo(ReceivePurchaseOrder c)=>Tx("erp",(w,t)=>Service.ReceiveOrderAsync(w,c,t),"purchase_receive");
+        public Task<ErpResult> Invoice(MatchSupplierInvoice c)=>Tx("erp",(w,t)=>Service.MatchInvoiceAsync(w,c,t),"ap_invoice");
+        public Task<ErpResult> Allocate(AllocateSettlement c)=>Tx("erp",(w,t)=>Service.AllocateAsync(w,c,t),"settle_document");
+        // Only a synthetic existing AR opening document; no credit origination API is introduced.
+        public Task<Guid> SeedExistingAr(long amount)=>Tx("erp",async(w,ct)=>{
+            var doc=Id();var journal=Id();var source=Id();
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at,reason) SELECT {Branch},{journal},period_id,{source},{doc},'ar_invoice',DATE '2026-11-30',{Actor},now(),'synthetic existing AR' FROM erp_period WHERE branch_id={Branch}",ct);
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_journal_line(branch_id,journal_id,line_no,account_id,debit_centavos,credit_centavos) VALUES({Branch},{journal},1,{Receivable},{amount},0),({Branch},{journal},2,{TenderControl},0,{amount})",ct);
+            await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO erp_open_document(branch_id,document_id,party_id,kind,principal_centavos,outstanding_centavos,version,source_id,journal_id,business_date,created_at) VALUES({Branch},{doc},{Customer},'AR',{amount},{amount},0,{source},{journal},DATE '2026-11-30',now())",ct);
+            return doc;
+        });
         public ReserveStock Demand(decimal q,long version)=>new(Id(),Id(),Id(),new[]{new StockDemand(Key,q,version)});
         public async ValueTask DisposeAsync()
         {
@@ -349,6 +374,91 @@ public sealed class PostgresErpTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task Cash_reversal_requires_persisted_approval_and_current_manager_session()
+    {
+        await using var f=await Fixture.Create();
+        var sale=Id();var tender=await f.Post(new(Id(),sale,TenderPosting.Cash,900,Day));
+        var reversal=new ReverseTender(Id(),tender.JournalId!.Value,sale,900,Id(),f.Manager,"void",Day);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Reverse(reversal,false));
+        await f.Run("UPDATE sessions SET \"Revoked\"=true WHERE \"Id\"=@id",("id",f.ManagerSession));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Reverse(reversal));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_approval WHERE branch_id=@b"));
+        Assert.Equal(900m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
+    }
+
+    [Fact]
+    public async Task Procurement_partial_receipts_invoice_matching_and_ap_reconcile()
+    {
+        await using var f=await Fixture.Create();await f.SeedParties();
+        var pr=new PurchaseRequest(Id(),Id(),f.Supplier,f.Key,3,110);
+        await f.Request(pr);
+        var po=new CreatePurchaseOrder(Id(),Id(),pr.RequestId,1,100);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Order(po));
+        var approval=new ApprovePurchaseRequest(Id(),pr.RequestId,0);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Approve(approval,true));
+        await f.Approve(approval);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Order(po with {AgreedTotalCentavos=111}));
+        await f.Order(po);
+        var first=new ReceivePurchaseOrder(Id(),Id(),po.OrderId,1,0,0,Day);
+        var last=new ReceivePurchaseOrder(Id(),Id(),po.OrderId,2,1,1,Day);
+        Assert.Equal(33L,(await f.ReceivePo(first)).CostCentavos);
+        Assert.Equal(67L,(await f.ReceivePo(last)).CostCentavos);
+        Assert.Equal(67L,(await f.ReceivePo(last)).CostCentavos);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.ReceivePo(last with {SourceId=Id(),ReceiptId=Id(),ExpectedOrderVersion=2,ExpectedStockVersion=2}));
+        var one=new MatchSupplierInvoice(Id(),Id(),first.ReceiptId,f.Supplier," rr-01 ",33,Day);
+        var two=new MatchSupplierInvoice(Id(),Id(),last.ReceiptId,f.Supplier,"RR-02",67,Day);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Invoice(one with {SupplierId=f.Customer}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Invoice(one with {AmountCentavos=34}));
+        var invoiced=await f.Invoice(one);
+        Assert.Equal(invoiced.JournalId,(await f.Invoice(one with {SupplierReference="RR-01"})).JournalId);
+        var duplicate=await Assert.ThrowsAsync<PostgresException>(()=>f.Invoice(two with {SupplierReference="rr-01"}));
+        Assert.Equal("23505",duplicate.SqlState);
+        await f.Invoice(two);
+        var pay=new AllocateSettlement(Id(),Id(),two.InvoiceId,f.Supplier,SettlementKind.PayablePayment,40,0,Day);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Allocate(pay with {PartyId=f.Customer}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Allocate(pay with {AmountCentavos=68}));
+        await f.Allocate(pay);
+        await f.Allocate(pay with {SourceId=Id(),AllocationId=Id(),AmountCentavos=27,ExpectedVersion=1});
+        Assert.Equal(3m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(100L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(100m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Inventory)));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.ReceiptControl)));
+        Assert.Equal(-33m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Payable)));
+        Assert.Equal(33m,await f.Scalar<decimal>("SELECT sum(outstanding_centavos) FROM erp_open_document WHERE branch_id=@b AND kind='AP'"));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_receiving_report WHERE branch_id=@b"));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_supplier_invoice WHERE branch_id=@b"));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_settlement_allocation WHERE branch_id=@b"));
+        var immutable=await Assert.ThrowsAsync<PostgresException>(()=>f.Run("UPDATE erp_receiving_report SET cost_centavos=cost_centavos WHERE branch_id=@b"));
+        Assert.Equal("P0001",immutable.SqlState);
+    }
+
+    [Fact]
+    public async Task Existing_ar_concurrent_collection_and_control_account_budget()
+    {
+        await using var f=await Fixture.Create();await f.SeedParties();
+        var doc=await f.SeedExistingAr(100);
+        var allocation=new AllocateSettlement(Id(),Id(),doc,f.Customer,SettlementKind.ReceivableCollection,70,0,Day);
+        await f.Run("UPDATE erp_posting_map SET credit_account_id=@account WHERE branch_id=@b AND posting_type='ar_collection'",("account",f.Inventory));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Allocate(allocation));
+        await f.Run("UPDATE erp_posting_map SET credit_account_id=@account WHERE branch_id=@b AND posting_type='ar_collection'",("account",f.Receivable));
+        async Task<bool> Attempt(AllocateSettlement c)
+        {
+            try{await f.Allocate(c);return true;}
+            catch(InvalidOperationException){return false;}
+            catch(PostgresException e) when(e.SqlState is "40001" or "23505" or "40P01"){return false;}
+        }
+        var results=await Task.WhenAll(Attempt(allocation),Attempt(allocation with {SourceId=Id(),AllocationId=Id()}));
+        Assert.Single(results,x=>x);
+        Assert.Equal(30L,await f.Scalar<long>("SELECT outstanding_centavos FROM erp_open_document WHERE branch_id=@b AND document_id=@id",("id",doc)));
+        Assert.Equal(30m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Receivable)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_settlement_allocation WHERE branch_id=@b"));
+        var inconsistent=await Assert.ThrowsAsync<PostgresException>(()=>f.Run("UPDATE erp_open_document SET outstanding_centavos=0,version=version+1 WHERE branch_id=@b AND document_id=@id",("id",doc)));
+        Assert.Equal("P0001",inconsistent.SqlState);
+        Assert.Equal(30L,await f.Scalar<long>("SELECT outstanding_centavos FROM erp_open_document WHERE branch_id=@b AND document_id=@id",("id",doc)));
     }
 
     [Fact]
