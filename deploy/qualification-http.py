@@ -31,11 +31,12 @@ def env(body):
     return {"request":{"sourceId":uid(),"key":uid()},"command":body}
 def erp_env(body):
     return {"key":uid(),"command":dict(body,sourceId=uid())}
-def provision(owner,branch,name,grants):
+def provision(owner,branch,name,grants,authenticate=True):
     root=f"/api/v1/platform/branches/{branch}/iam"
     role=uid()
     owner.call(root+"/roles/"+role,"PUT",{"name":name,"permissions":[{"feature":f,"action":a} for f,a in grants]},204)
     owner.call(root+"/users","POST",{"username":name,"displayName":name,"password":PASSWORD,"roleId":role},204)
+    if not authenticate: return None,None
     c=Client(); actor=c.login(name,PASSWORD)
     return c,actor["actorId"]
 def run(expect_modules,seed_browser=False):
@@ -58,8 +59,8 @@ def run(expect_modules,seed_browser=False):
     workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in permissions)
     cart=any(x["feature"]=="sales" and x["action"]=="confirm-cart" for x in permissions)
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])])
-    kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")])
-    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else []))
+    kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else []),authenticate=not seed_browser)
     buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing"]}
@@ -115,8 +116,9 @@ def run(expect_modules,seed_browser=False):
     assert stock["costCentavos"]==1000
     menu=cashier.call(q+"/sales/menu")
     assert menu==[{"variantId":variant,"revisionId":revision,"description":"Synthetic coffee","unitCentavos":10000,"availableQuantity":10}]
-    kitchen.call(q+"/sales/menu",expect=403)
+    if not seed_browser: kitchen.call(q+"/sales/menu",expect=403)
     if seed_browser:
+        # The browser must independently sign in; do not spend its IP rate budget on redundant fixture sessions.
         print("Synthetic named browser fixture ready; business journey NOT RUN")
         return
     shift=uid(); order=uid(); exchange=uid()
