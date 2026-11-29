@@ -46,14 +46,25 @@ public static class ErpWorkspace
         Read<ReceivingReportRow>(e,"receiving-reports","procurement_read",(s,w,n,o,t)=>s.ReceiptsAsync(w,n,o,t));
         Read<SupplierInvoiceRow>(e,"supplier-invoices","finance_read",(s,w,n,o,t)=>s.InvoicesAsync(w,n,o,t));
         Read<AccountRow>(e,"accounts","journal_read",(s,w,n,o,t)=>s.AccountsAsync(w,n,o,t));
+        Read<CreditRequestRow>(e,"credit-requests","ar_originate",(s,w,n,o,t)=>s.CreditRequestsAsync(w,n,o,false,t));
+        Read<CreditRequestRow>(e,"credit-approval-queue","approve_finance",(s,w,n,o,t)=>s.CreditRequestsAsync(w,n,o,true,t));
+        Read<CreditInvoiceRow>(e,"credit-invoices","finance_read",(s,w,n,o,t)=>s.CreditInvoicesAsync(w,n,o,t));
         Read<OpenDocumentRow>(e,"documents","finance_read",(s,w,n,o,t)=>s.DocumentsAsync(w,n,o,t));
         Read<AllocationRow>(e,"allocations","finance_read",(s,w,n,o,t)=>s.AllocationsAsync(w,n,o,t));
         Read<JournalRow>(e,"journals","journal_read",(s,w,n,o,t)=>s.JournalsAsync(w,n,o,t));
         Read<MovementRow>(e,"movements","stock_read",(s,w,n,o,t)=>s.MovementsAsync(w,n,o,t));
+        e.MapGet("/credit-policy",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            if(scope is null)return Results.Forbid();
+            return Results.Json(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPolicyAsync(w,t),ct));
+        }));
         e.MapGet("/journals/{journalId:guid}",(Guid branchId,Guid journalId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.JournalDetailAsync(w,journalId,t),ct));
         }));
+        Write<RequestReceivable>(e,"request-receivable","ar_originate",c=>c.SourceId,c=>c.Command?.DocumentId??Guid.Empty,(s,w,c,t)=>s.RequestReceivableAsync(w,c,t));
+        Write<ApproveReceivable>(e,"approve-receivable","approve_finance",c=>c.SourceId,c=>c.Command?.DocumentId??Guid.Empty,(s,w,c,t)=>s.ApproveReceivableAsync(w,c,t));
+        Write<OriginateReceivable>(e,"originate-receivable","ar_originate",c=>c.SourceId,c=>c.DocumentId,(s,w,c,t)=>s.OriginateReceivableAsync(w,c,t));
         Write<SaveLocation>(e,"location","stock_setup",c=>c.SourceId,c=>c.LocationId,(s,w,c,t)=>s.SaveLocationAsync(w,c,t));
         Write<SaveItem>(e,"item","stock_setup",c=>c.SourceId,c=>c.ItemId,(s,w,c,t)=>s.SaveItemAsync(w,c,t));
         Write<PublishRecipe>(e,"recipe-version","catalog_write",c=>c.SourceId,c=>c.RecipeId,(s,w,c,t)=>s.PublishRecipeAsync(w,c,t));
