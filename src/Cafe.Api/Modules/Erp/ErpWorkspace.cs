@@ -44,6 +44,8 @@ public static class ErpWorkspace
         Read<PurchaseRequestRow>(e,"purchase-requests","procurement_read",(s,w,n,o,t)=>s.RequestsAsync(w,n,o,t));
         Read<PurchaseOrderRow>(e,"purchase-orders","procurement_read",(s,w,n,o,t)=>s.OrdersAsync(w,n,o,t));
         Read<ReceivingReportRow>(e,"receiving-reports","procurement_read",(s,w,n,o,t)=>s.ReceiptsAsync(w,n,o,t));
+        Read<SupplierInvoiceRow>(e,"supplier-invoices","finance_read",(s,w,n,o,t)=>s.InvoicesAsync(w,n,o,t));
+        Read<AccountRow>(e,"accounts","journal_read",(s,w,n,o,t)=>s.AccountsAsync(w,n,o,t));
         Read<OpenDocumentRow>(e,"documents","finance_read",(s,w,n,o,t)=>s.DocumentsAsync(w,n,o,t));
         Read<AllocationRow>(e,"allocations","finance_read",(s,w,n,o,t)=>s.AllocationsAsync(w,n,o,t));
         Read<JournalRow>(e,"journals","journal_read",(s,w,n,o,t)=>s.JournalsAsync(w,n,o,t));
