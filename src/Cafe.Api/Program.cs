@@ -1,8 +1,9 @@
+using Microsoft.AspNetCore.RateLimiting;
 using Cafe.Api.Persistence;
 using Cafe.Api.Platform;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
-var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate").ToArray());
+var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate" && a != "--bootstrap-owner").ToArray());
 var connection = builder.Configuration.GetConnectionString("Cafe") ?? throw new InvalidOperationException("ConnectionStrings:Cafe required");
 builder.Services.AddDbContext<CafeDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddScoped<IBranchAccess,BranchAccess>();
@@ -10,6 +11,9 @@ builder.Services.AddScoped<IPlatformTransactions,PlatformTransactions>();
 builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions,SessionAuthentication>("Session",_=>{});
 builder.Services.AddAuthorization();
 builder.Services.AddProblemDetails();
+builder.Services.AddAntiforgery(o=>{o.HeaderName="X-CSRF-TOKEN";o.Cookie.Name="__Host-cafe-csrf";o.Cookie.Path="/";o.Cookie.HttpOnly=true;o.Cookie.SecurePolicy=CookieSecurePolicy.Always;o.Cookie.SameSite=SameSiteMode.Strict;});
+builder.Services.AddRateLimiter(o=>{o.RejectionStatusCode=429;o.AddPolicy("login",c=>System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(c.Connection.RemoteIpAddress?.ToString()??"unknown",_=>new(){PermitLimit=10,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));});
+builder.Services.AddSignalR();
 
 ICafeModule[] modules = []; // W04 explicit registration only; business features disabled
 foreach(var module in modules) module.Register(builder.Services);
@@ -17,6 +21,22 @@ var app = builder.Build();
 app.UseExceptionHandler();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
+app.Use(async (context,next)=>{
+ if(context.Request.Path.StartsWithSegments("/api/v1") && !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) && !HttpMethods.IsOptions(context.Request.Method))
+ {
+  try {await context.RequestServices.GetRequiredService<Microsoft.AspNetCore.Antiforgery.IAntiforgery>().ValidateRequestAsync(context);}
+  catch(Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException){context.Response.StatusCode=400;await context.Response.WriteAsJsonAsync(new{code="csrf_invalid"});return;}
+ }
+ if(context.Request.Path.StartsWithSegments("/api/v1"))context.Response.Headers.CacheControl="no-store";
+ await next();
+});
+if (args.Contains("--bootstrap-owner"))
+{
+ await using var scope = app.Services.CreateAsyncScope();
+ await IamEndpoints.BootstrapAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),builder.Configuration,default);
+ return;
+}
 if (args.Contains("--migrate"))
 {
  await using var scope = app.Services.CreateAsyncScope();
@@ -28,6 +48,8 @@ app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
 app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await SchemaReadiness.IsReadyAsync(db,ct) ? Results.Ok(new {status="ready"}) : Results.StatusCode(503));
 
 var api = app.MapGroup("/api/v1").RequireAuthorization();
+IamEndpoints.Map(app,api);
+app.MapHub<PlatformHub>("/hubs/platform").RequireAuthorization();
 api.MapGet("/platform/access/{branchId:guid}/{feature}/{action}",async (Guid branchId,string feature,string action,HttpContext context,IBranchAccess access,CancellationToken ct) =>
 {
  if (!Guid.TryParse(context.User.FindFirst("session_id")?.Value,out var session)) return Results.Unauthorized();

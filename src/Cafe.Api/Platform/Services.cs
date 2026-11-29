@@ -14,7 +14,7 @@ public sealed class BranchAccess(CafeDbContext db) : IBranchAccess
   if (session is null) return null;
   if (!await db.Members.AnyAsync(m => m.BranchId == branchId && m.ActorId == session.ActorId && m.Enabled, ct)) return null;
   if (!await db.Features.AnyAsync(f => f.BranchId == branchId && f.Feature == feature && f.Enabled, ct)) return null;
-  if (!await db.Grants.AnyAsync(g => g.ActorId == session.ActorId && g.BranchId == branchId && g.Feature == feature && g.Action == action, ct)) return null;
+  if (!await IamPolicy.HasGrantAsync(db,session.ActorId,branchId,feature,action,ct)) return null;
   return new(session.ActorId, sessionId, branchId, feature, action);
  }
 }
@@ -71,13 +71,13 @@ public sealed class SessionAuthentication(Microsoft.Extensions.Options.IOptionsM
  protected override async Task<Microsoft.AspNetCore.Authentication.AuthenticateResult> HandleAuthenticateAsync()
  {
   var header = Request.Headers.Authorization.ToString();
-  if (!header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult();
-  var token = header[7..];
+  var token = header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? header[7..] : Request.Cookies[IamEndpoints.CookieName];
+  if (token is null) return Microsoft.AspNetCore.Authentication.AuthenticateResult.NoResult();
   if (token.Length != 64 || !token.All(Uri.IsHexDigit)) return Microsoft.AspNetCore.Authentication.AuthenticateResult.Fail("Invalid session");
   var digest = SessionTokens.Digest(token);
   var now = DateTimeOffset.UtcNow;
   var session = await db.Sessions.AsNoTracking().SingleOrDefaultAsync(s => s.TokenDigest == digest && !s.Revoked && s.ExpiresAt > now,Context.RequestAborted);
-  if(session is null) return Microsoft.AspNetCore.Authentication.AuthenticateResult.Fail("Invalid session");
+  if(session is null || !await db.Users.AnyAsync(u=>u.Id==session.ActorId,Context.RequestAborted)) return Microsoft.AspNetCore.Authentication.AuthenticateResult.Fail("Invalid session");
   var claims = new[] {new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier,session.ActorId.ToString()),new System.Security.Claims.Claim("session_id",session.Id.ToString())};
   var principal = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(claims,Scheme.Name));
   return Microsoft.AspNetCore.Authentication.AuthenticateResult.Success(new Microsoft.AspNetCore.Authentication.AuthenticationTicket(principal,Scheme.Name));

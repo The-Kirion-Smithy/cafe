@@ -104,11 +104,11 @@ public sealed class CommitAndSchemaTests
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
    await db.Database.MigrateAsync();
-   Assert.Equal(5,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(6,(await db.Database.GetAppliedMigrationsAsync()).Count());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(5,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(6,(await db.Database.GetAppliedMigrationsAsync()).Count());
    await db.Database.ExecuteSqlRawAsync("DROP TABLE sales_ticket");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
   }

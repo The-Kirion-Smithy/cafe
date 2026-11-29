@@ -20,9 +20,25 @@ public sealed class CafeDbContext(DbContextOptions<CafeDbContext> options) : DbC
     public DbSet<AuditEntry> Audits => Set<AuditEntry>();
     public DbSet<OutboxEntry> Outbox => Set<OutboxEntry>();
     public DbSet<MutationReceipt> Receipts => Set<MutationReceipt>();
+    public DbSet<NamedUser> Users => Set<NamedUser>();
+    public DbSet<BranchProfile> BranchProfiles => Set<BranchProfile>();
+    public DbSet<BranchRole> Roles => Set<BranchRole>();
+    public DbSet<RolePermission> RolePermissions => Set<RolePermission>();
+    public DbSet<RoleAssignment> RoleAssignments => Set<RoleAssignment>();
     protected override void OnModelCreating(ModelBuilder b)
     {
         b.Entity<Branch>().ToTable("branches");
+        b.Entity<NamedUser>().ToTable("named_users").HasIndex(x=>x.Username).IsUnique();
+        b.Entity<BranchProfile>().ToTable("branch_profiles").HasKey(x=>x.BranchId);
+        b.Entity<BranchProfile>().HasOne<Branch>().WithMany().HasForeignKey(x=>x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<BranchRole>().ToTable("branch_roles").HasKey(x=>new{x.BranchId,x.RoleId});
+        b.Entity<BranchRole>().HasOne<Branch>().WithMany().HasForeignKey(x=>x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RolePermission>().ToTable("role_permissions").HasKey(x=>new{x.BranchId,x.RoleId,x.Feature,x.Action});
+        b.Entity<RolePermission>().HasOne<BranchRole>().WithMany().HasForeignKey(x=>new{x.BranchId,x.RoleId}).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RoleAssignment>().ToTable("role_assignments").HasKey(x=>new{x.BranchId,x.ActorId});
+        b.Entity<RoleAssignment>().HasOne<BranchRole>().WithMany().HasForeignKey(x=>new{x.BranchId,x.RoleId}).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RoleAssignment>().HasOne<BranchMember>().WithMany().HasForeignKey(x=>new{x.BranchId,x.ActorId}).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<RoleAssignment>().HasOne<NamedUser>().WithMany().HasForeignKey(x=>x.ActorId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<BranchMember>().ToTable("branch_members").HasKey(x => new {x.BranchId,x.ActorId});
         b.Entity<BranchMember>().HasOne<Branch>().WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<Session>().ToTable("sessions").HasIndex(x => x.TokenDigest).IsUnique();
