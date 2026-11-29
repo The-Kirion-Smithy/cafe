@@ -101,7 +101,7 @@ public sealed class PostgresErpTests
         public Task<ErpResult> Reverse(ReverseTender c)=>Tx("sales",(w,ct)=>Service.ReverseAsync(w,c,ct));
         public Task<ErpResult> Return(ReturnStock c)=>Tx("erp",(w,ct)=>Service.ReturnAsync(w,c,ct));
         public ReserveStock Demand(decimal q,long version)=>new(Id(),Id(),Id(),new[]{new StockDemand(Key,q,version)});
-        public async Task DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             await using var c=new NpgsqlConnection(root);await c.OpenAsync();
             await using var cmd=new NpgsqlCommand("DROP SCHEMA IF EXISTS "+schema+" CASCADE",c);await cmd.ExecuteNonQueryAsync();
