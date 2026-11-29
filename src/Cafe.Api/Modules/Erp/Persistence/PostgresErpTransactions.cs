@@ -21,7 +21,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
 {
     private sealed record Balance(StockBalance Stock, decimal Allocated, long Version);
     private sealed record Reservation(StockKey Key, decimal Quantity);
-    private sealed record Original(StockKey Key, decimal Quantity, long Cost, Guid? Journal);
+    private sealed record Original(StockKey Key, decimal Quantity, long Cost, Guid? Journal, Guid Subject, Guid Source);
     private sealed record Mapping(Guid Debit, Guid Credit);
     private sealed record Header(string Kind, Guid Subject, Guid? Reversal);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -91,11 +91,11 @@ public sealed class PostgresErpTransactions : IErpTransactions
         await sql.One("SELECT \"Id\" FROM branches WHERE \"Id\"=@branch FOR UPDATE",r=>r.GetGuid(0));
         var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { actor = sql.Actor, branch = sql.Branch, operation, command }, Json)));
-        var prior = await sql.Read("SELECT digest,result FROM erp_operation_receipt WHERE branch_id=@branch AND operation=@op AND source_event_id=@source",
-            x => (Digest:x.GetString(0), Result:x.GetString(1)),("op",operation),("source",source));
+        var prior = await sql.Read("SELECT operation,digest,result FROM erp_operation_receipt WHERE branch_id=@branch AND source_event_id=@source",
+            x => (Operation:x.GetString(0), Digest:x.GetString(1), Result:x.GetString(2)),("source",source));
         if (prior.Count != 0)
         {
-            if (prior.Count != 1 || prior[0].Digest != digest) throw new InvalidOperationException("ERP semantic replay conflict");
+            if (prior.Count != 1 || prior[0].Operation != operation || prior[0].Digest != digest) throw new InvalidOperationException("ERP semantic replay conflict");
             return JsonSerializer.Deserialize<ErpResult>(prior[0].Result,Json) ?? throw new InvalidOperationException("Invalid ERP receipt");
         }
         var result = await action(sql);
@@ -124,6 +124,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         var effect = new StockEffect(Guid.NewGuid(),key,next.OnHand-old.Stock.OnHand,next.Reserved-old.Stock.Reserved,
             checked(next.ValueCentavos-old.Stock.ValueCentavos),version);
         if (effect.ValueDeltaCentavos != 0 && journal is null) throw new InvalidOperationException("Missing monetary journal");
+        if (effect.ValueDeltaCentavos == 0) journal = null;
         string disposition = effect.PostingDisposition;
         // Preserve approved reason separately in the same immutable movement text.
         reason = disposition + (string.IsNullOrEmpty(reason) ? "" : ": " + reason);
@@ -133,6 +134,16 @@ public sealed class PostgresErpTransactions : IErpTransactions
             ("id",effect.MovementId),("location",key.LocationId),("item",key.ItemId),("source",source),("subject",subject),("kind",kind),
             ("q",effect.QuantityDelta),("r",effect.ReservedDelta),("v",effect.ValueDeltaCentavos),("version",version),("original",original),("journal",journal),("approval",approval),("approver",approver),("reason",reason),("actor",s.Actor));
         return effect;
+    }
+
+    // The calling Sales/ERP approval workflow still binds the durable approval to the exact
+    // operation, actor, expiry and payload. This check independently denies unqualified managers.
+    private static async Task RequireApprover(Sql s, Guid approver, Guid approval, string feature)
+    {
+        var allowed=await s.One("SELECT EXISTS (SELECT 1 FROM branch_members m JOIN branch_grants g ON g.\"BranchId\"=m.\"BranchId\" AND g.\"ActorId\"=m.\"ActorId\" WHERE m.\"BranchId\"=@branch AND m.\"ActorId\"=@actor AND m.\"Enabled\" AND g.\"Feature\"=@feature AND ((@feature='erp' AND g.\"Action\"='approve_return') OR (@feature='sales' AND g.\"Action\" IN ('approve_void','approve_refund'))))",r=>r.GetBoolean(0),("actor",approver),("feature",feature));
+        if(!allowed) throw new UnauthorizedAccessException("Current scoped manager grant required");
+        var used=await s.One("SELECT EXISTS (SELECT 1 FROM erp_journal WHERE branch_id=@branch AND approval_id=@approval UNION ALL SELECT 1 FROM erp_stock_movement WHERE branch_id=@branch AND approval_id=@approval)",r=>r.GetBoolean(0),("approval",approval));
+        if(used) throw new InvalidOperationException("Approval effect already consumed");
     }
 
     private static Task<Mapping> Mapped(Sql s,string kind) => s.One(
@@ -259,8 +270,9 @@ public sealed class PostgresErpTransactions : IErpTransactions
         if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent return approval required");
         c=c with {ApprovedQuantity=Quantity(c.ApprovedQuantity),Reason=c.Reason.Trim()};
         return Execute(w,"return",c.SourceId,c,async s=>{
-            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
-                r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4)),("id",c.OriginalMovementId));
+            await RequireApprover(s,c.ApproverId,c.ApprovalId,"erp");
+            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
+                r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4),r.GetGuid(5),r.GetGuid(6)),("id",c.OriginalMovementId));
             if(c.ApprovedQuantity!=original.Quantity) throw new InvalidOperationException("Only full original movement return enabled");
             if((await s.Read("SELECT movement_id FROM erp_stock_movement WHERE branch_id=@branch AND (original_movement_id=@id OR approval_id=@approval) AND effect_kind='return'",r=>r.GetGuid(0),("id",c.OriginalMovementId),("approval",c.ApprovalId))).Count!=0)
                 throw new InvalidOperationException("Original movement already returned");
@@ -272,9 +284,13 @@ public sealed class PostgresErpTransactions : IErpTransactions
             if(original.Cost>0)
             {
                 if(original.Journal is not Guid old) throw new InvalidOperationException("Missing original cost journal");
+                var h=await s.One("SELECT posting_type,subject_id,source_event_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",r=>(Kind:r.GetString(0),Subject:r.GetGuid(1),Source:r.GetGuid(2)),("id",old));
+                if(h.Kind!="cost_of_goods" || h.Subject!=original.Subject || h.Source!=original.Source) throw new InvalidOperationException("Original cost journal lineage mismatch");
                 var lines=await Lines(s,old);
                 JournalRules.Validate(lines,true);
                 if(lines.Count!=2 || lines.Sum(x=>x.DebitCentavos)<original.Cost) throw new InvalidOperationException("Invalid original cost mapping");
+                var priorCost=await s.One("SELECT COALESCE(sum(r.value_delta_centavos),0) FROM erp_stock_movement r JOIN erp_stock_movement o ON o.branch_id=r.branch_id AND o.movement_id=r.original_movement_id WHERE r.branch_id=@branch AND r.effect_kind='return' AND o.journal_id=@id",r=>r.GetDecimal(0),("id",old));
+                if(priorCost+original.Cost>lines.Sum(x=>x.DebitCentavos)) throw new InvalidOperationException("Historical journal return budget exceeded");
                 var debit=lines.Single(x=>x.CreditCentavos>0).AccountId;
                 var credit=lines.Single(x=>x.DebitCentavos>0).AccountId;
                 journal=await Journal(s,c.SourceId,c.OriginalMovementId,"stock_return",c.BusinessDate,Pair(new(debit,credit),original.Cost));
@@ -299,6 +315,7 @@ public sealed class PostgresErpTransactions : IErpTransactions
         if(c.ApproverId==w.Scope.ActorId || string.IsNullOrWhiteSpace(c.Reason)) throw new UnauthorizedAccessException("Independent approval required");
         c=c with {Reason=c.Reason.Trim()};
         return Execute(w,"reverse_tender",c.SourceId,c,async s=>{
+            await RequireApprover(s,c.ApproverId,c.ApprovalId,"sales");
             var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",
                 r=>new Header(r.GetString(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetGuid(2)),("id",c.OriginalJournalId));
             if(h.Kind!="tender_cash" || h.Reversal is not null || h.Subject!=c.SaleId) throw new InvalidOperationException("Only original cash tender full reversal enabled");
