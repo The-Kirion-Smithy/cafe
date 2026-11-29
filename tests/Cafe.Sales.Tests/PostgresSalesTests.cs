@@ -36,6 +36,7 @@ public sealed class PostgresSalesTests
         public Guid Cash{get;}=Id();
         public Guid TenderControl{get;}=Id();
         public Guid Cogs{get;}=Id();
+        public Guid Clearing{get;}=Id();
         public Guid ShiftId{get;}=Id();
         public Guid SaleId{get;}=Id();
         public Guid ExchangeId{get;}=Id();
@@ -58,8 +59,8 @@ public sealed class PostgresSalesTests
                 await using var db=f.Db();await db.Database.MigrateAsync();
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
-                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel"}),
-                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel"}),
+                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"}),
+                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel"}),
                     (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready"})})
                 {
                     db.Members.Add(new(f.Branch,actor,true));
@@ -71,9 +72,9 @@ public sealed class PostgresSalesTests
                 await f.Sql("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES(@b,@d,@t,true)",("d",f.Drawer),("t",f.Terminal));
                 await f.Sql("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,0,0,0,0,0)",("l",f.Stock.LocationId),("i",f.Stock.ItemId));
                 await f.Sql("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES(@b,@v,@r,'Coffee',10000,@l,@i,1,true)",("v",f.Variant),("r",f.Revision),("l",f.Stock.LocationId),("i",f.Stock.ItemId));
-                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Cogs,"cogs")})
+                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Cogs,"cogs"),(f.Clearing,"clearing")})
                     await f.Sql("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,@code,true,'synthetic')",("id",account),("code",code));
-                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("tender_cash",f.Cash,f.TenderControl),("cost_of_goods",f.Cogs,f.Inventory)})
+                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("tender_cash",f.Cash,f.TenderControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_clearing",f.Clearing,f.TenderControl)})
                     await f.Sql("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
                 await f.Sql("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,@start,@end,false,0)",("id",Id()),("start",f.Day.AddDays(-1)),("end",f.Day.AddDays(1)));
                 await using var stockDb=f.Db();var access=new BranchAccess(stockDb);
@@ -250,6 +251,89 @@ public sealed class PostgresSalesTests
         Assert.Single(results,x=>x);
         Assert.Equal(results[0]?"Counted":"Open",await f.Scalar<string>("SELECT state FROM sales_shift WHERE branch_id=@b"));
         Assert.Equal(results[0]?1L:2L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task RecipeCart_AggregatesSharedIngredient_FreezesPriceAndConsumesOriginalRecipe()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var recipe=Id();var ingredient=Id();var variant=Id();var revision=Id();
+        await f.Sql("INSERT INTO erp_location(branch_id,location_id,name,active,version) VALUES(@b,@l,'Kitchen',true,0)",("l",f.Stock.LocationId));
+        await f.Sql("INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version) VALUES(@b,@i,'Coffee','each',true,0),(@b,@i2,'Milk','ml',true,0)",("i",f.Stock.ItemId),("i2",ingredient));
+        await f.Sql("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,20,0,0,400,0)",("l",f.Stock.LocationId),("i",ingredient));
+        var lines=JsonSerializer.Serialize(new[]{new{itemId=f.Stock.ItemId,quantity=2m},new{itemId=ingredient,quantity=3m}});
+        await f.Sql("INSERT INTO erp_recipe_version(branch_id,recipe_id,version_id,description,min_sale_increment,yield_qty,lines_json,source_id,actor,created_at) VALUES(@b,@r,@r,'Latte',1,1,@lines,@r,@actor,now())",("r",recipe),("lines",lines),("actor",f.Manager));
+        await f.Sql("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled,recipe_version_id) VALUES(@b,@v,@r,'Latte',15000,@l,@i,1,true,@recipe)",("v",variant),("r",revision),("l",f.Stock.LocationId),("i",f.Stock.ItemId),("recipe",recipe));
+        var stale=new ConfirmCart(f.At(1),Id(),new[]{new CartLine(variant,Id(),1)});
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("confirm-cart",(s,a)=>s.ConfirmCartAsync(a,Request(),stale)));
+        var shortage=new ConfirmCart(f.At(1),Id(),new[]{new CartLine(variant,revision,6),new CartLine(f.Variant,f.Revision,1)});
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("confirm-cart",(s,a)=>s.ConfirmCartAsync(a,Request(),shortage)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
+        var cart=new ConfirmCart(f.At(1),f.SaleId,new[]{new CartLine(variant,revision,2),new CartLine(f.Variant,f.Revision,1),new CartLine(f.Variant,f.Revision,1)});
+        var confirmed=Read<SaleView>(await f.Call("confirm-cart",(s,a)=>s.ConfirmCartAsync(a,Request(),cart)));
+        Assert.Equal(50000L,confirmed.TotalCentavos);
+        Assert.Equal(6m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",f.Stock.ItemId)));
+        Assert.Equal(6m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",ingredient)));
+        Assert.Equal(2,await f.Scalar<int>("SELECT jsonb_array_length(bill_snapshot->'lines') FROM sales_order WHERE branch_id=@b"));
+        await f.Sql("UPDATE sales_catalog SET unit_centavos=20000,revision_id=@r WHERE branch_id=@b AND variant_id=@v",("r",Id()),("v",variant));
+        await f.Intent(50000);await f.Complete(Request());await f.Ack();await f.Prepare();
+        Assert.Equal(4m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",f.Stock.ItemId)));
+        Assert.Equal(14m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",ingredient)));
+        Assert.Equal(720m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cogs)));
+    }
+
+    [Fact]
+    public async Task MixedTender_IndependentReview_OnlyFullPaymentCreatesTicket()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();
+        var tender=Id();var request=Request();
+        var command=new SubmitEvidence(f.At(1),f.SaleId,1,tender,"gcash","proof-001",7000);
+        var pending=Read<TenderView>(await f.Call("evidence-submit",(s,a)=>s.SubmitEvidenceAsync(a,request,command)));
+        Assert.False(pending.FullyPaid);Assert.Equal(0L,pending.PaidCentavos);
+        Assert.True((await f.Call("evidence-submit",(s,a)=>s.SubmitEvidenceAsync(a,request,command))).Replayed);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(f.At(1),f.SaleId,2,f.ExchangeId,20000))));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("evidence-resolve",(s,a)=>s.ResolveEvidenceAsync(a,Request(),new(f.SaleId,2,tender,true,"Verified"))));
+        var resolved=Read<TenderView>(await f.Call("evidence-resolve",(s,a)=>s.ResolveEvidenceAsync(a,Request(),new(f.SaleId,2,tender,true,"Verified provider evidence")),f.Manager));
+        Assert.False(resolved.FullyPaid);Assert.Equal(7000L,resolved.PaidCentavos);Assert.Equal(13000L,resolved.RemainingCentavos);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare(3));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("evidence-submit",(s,a)=>s.SubmitEvidenceAsync(a,Request(),new(f.At(1),f.SaleId,3,Id(),"GCASH","new-proof",13001))));
+        var intent=Read<ExchangeView>(await f.Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(f.At(1),f.SaleId,3,f.ExchangeId,15000))));
+        Assert.Equal(13000L,intent.AppliedCentavos);Assert.Equal(2000L,intent.ChangeCentavos);
+        var complete=Request();var pay=new CompleteCash(f.At(2),f.SaleId,3,f.ExchangeId);
+        await f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,complete,pay));
+        Assert.True((await f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,complete,pay))).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        Assert.Equal(13000L,await f.Scalar<long>("SELECT amount_centavos FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(7000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Clearing)));
+        Assert.Equal(13000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("approve_void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,4,Id(),Id(),"Unsupported mixed reversal")),f.Manager));
+        var outbox=await f.Scalar<Guid>("SELECT outbox_id FROM sales_ticket WHERE branch_id=@b");
+        await f.Call("kitchen-ack",(s,a)=>s.AcknowledgeAsync(a,Request(),new(f.SaleId,4,outbox)),f.Kitchen);
+        await f.Prepare(5);
+        await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,6)),f.Kitchen);
+        await f.Call("fulfill",(s,a)=>s.FulfillAsync(a,Request(),new(f.SaleId,7)));
+        await f.Count(3,23000);
+        Assert.Equal(23000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task DrawerDrop_ApprovalExactAmount_PendingFencesCount_ReplayAndClose()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var operation=Id();var approval=Id();
+        await f.Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),new(f.ShiftId,1,operation,"Drop",3000,approval,"Vault transfer")),f.Manager);
+        var begin=new BeginDrawerOperation(f.At(1),operation,"Drop",3000,approval,"Vault transfer");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),begin with{AmountCentavos=3001})));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),begin));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,7000));
+        var complete=Request();
+        await f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,complete,new(f.At(2),operation)));
+        Assert.True((await f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,complete,new(f.At(2),operation)))).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b AND movement_type='Drop'"));
+        await f.Count(3,7000);
+        Assert.Equal(7000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+        Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
     }
 
 }
