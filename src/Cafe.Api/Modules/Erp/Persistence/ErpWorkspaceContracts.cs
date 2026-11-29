@@ -31,3 +31,5 @@ public sealed record SaveItem(Guid SourceId,Guid ItemId,string Name,string BaseU
 public sealed record RecipeIngredient(Guid ItemId,decimal Quantity);
 public sealed record PublishRecipe(Guid SourceId,Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients);
 public sealed record RecipeRow(Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients,DateTimeOffset CreatedAt);
+public sealed record SupplierInvoiceRow(Guid InvoiceId,Guid ReceiptId,Guid SupplierId,string Reference,long PrincipalCentavos,long OutstandingCentavos,long Version,Guid JournalId,DateOnly BusinessDate);
+public sealed record AccountRow(Guid AccountId,string Code,string Classification,string? ControlMapping,bool Active);
