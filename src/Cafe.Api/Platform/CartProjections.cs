@@ -10,6 +10,26 @@ public static class CartProjections
  public sealed record RecipeBinding(Guid SourceId,string Key,Guid ExpectedRevisionId,Guid RevisionId,Guid? RecipeVersionId);
  public static void Map(RouteGroupBuilder s)
  {
+  s.MapGet("/approvals",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
+   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   var raw=await w.Db.Database.SqlQuery<string>($"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT a.approval_id AS "approvalId",a.shift_id AS "shiftId",a.action,c.shift_version AS "shiftVersion",c.reason,c.operation_id AS "operationId",c.kind,c.amount_centavos AS "amountCentavos",a.expires_at AS "expiresAt",a.approved_session_id AS "managerSessionId"
+    FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sales_shift s USING(branch_id,shift_id)
+    WHERE a.branch_id={branchId} AND a.requested_by={w.Scope.ActorId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value}
+    AND a.consumed_at IS NULL AND a.expires_at>now() AND s.version=c.shift_version
+    AND ((a.action='close' AND s.state='Counted') OR (a.action='cash-operation' AND s.state='Open'))
+    ORDER BY a.expires_at DESC LIMIT 100) q
+    """).SingleAsync(t);
+   var result=new List<Dictionary<string,JsonElement>>();
+   foreach(var row in JsonSerializer.Deserialize<List<Dictionary<string,JsonElement>>>(raw)??[])
+   {
+    var action=row["action"].GetString()=="close"?"approve-close":"approve-cash-operation";
+    if(await a.RequireAsync(row["managerSessionId"].GetGuid(),branchId,"sales",action,t) is null)continue;
+    row.Remove("managerSessionId");result.Add(row);
+   }
+   return Results.Json(result);
+  },ct));
   s.MapGet("/evidence-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"evidence-resolve",(w,t)=>OperatorProjections.Query(w,$"""
    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.channel,t.evidence_reference AS "evidenceReference",t.applied_centavos AS "amountCentavos"

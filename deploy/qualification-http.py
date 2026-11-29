@@ -58,7 +58,7 @@ def run(expect_modules,seed_browser=False):
     permissions=owner.call(path+"/permissions")["permissions"]
     workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in permissions)
     cart=any(x["feature"]=="sales" and x["action"]=="confirm-cart" for x in permissions)
-    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])])
+    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else []),authenticate=not seed_browser)
     buyer,_=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else [])])
@@ -121,6 +121,20 @@ def run(expect_modules,seed_browser=False):
         # The browser must independently sign in; do not spend its IP rate budget on redundant fixture sessions.
         print("Synthetic named browser fixture ready; business journey NOT RUN")
         return
+    device=uid()
+    devices=path+"/devices"
+    issue={"deviceId":device,"terminalId":terminal,"actorId":actor,"label":"Synthetic registered terminal"}
+    cashier.call(devices+"/issue","POST",issue,403)
+    issued=owner.call(devices+"/issue","POST",issue)
+    assert "pairingCode" not in owner.call(devices)[0] and "credentialDigest" not in owner.call(devices)[0]
+    # Once enrolled, no synthetic fallback even before pairing.
+    cashier.call(q+"/sales/registers",expect=403)
+    cashier.call(devices+"/pair","POST",{"deviceId":device,"code":"0"*64},403)
+    cashier.call(devices+"/pair","POST",{"deviceId":device,"code":issued["pairingCode"]},204)
+    cashier.call(devices+"/pair","POST",{"deviceId":device,"code":issued["pairingCode"]},403)
+    assert cashier.call(devices+"/current")["terminalId"]==terminal
+    assert cashier.call(q+"/sales/registers")[0]["drawerId"]==drawer
+    print("Named one-time device pairing and no-fallback fence PASS")
     shift=uid(); order=uid(); exchange=uid()
     def custody(v):return {"shiftId":shift,"terminalId":terminal,"epoch":1,"version":v}
     opened={"shiftId":shift,"drawerId":drawer,"terminalId":terminal,"openingCentavos":10000}
