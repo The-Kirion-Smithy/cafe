@@ -124,6 +124,18 @@ public sealed class PostgresSalesTests
         {
             await using var conn=new NpgsqlConnection(cs);await conn.OpenAsync();await using var cmd=Command(conn,sql,args);await cmd.ExecuteNonQueryAsync();
         }
+        public async Task RefuseSql(string message,string sql,params (string,object)[] args)
+        {
+            await using var conn=new NpgsqlConnection(cs);await conn.OpenAsync();
+            await using var transaction=await conn.BeginTransactionAsync();
+            await using var cmd=Command(conn,sql,args);cmd.Transaction=transaction;
+            var failure=await Assert.ThrowsAsync<PostgresException>(async()=>{
+                await cmd.ExecuteNonQueryAsync();
+                await transaction.CommitAsync();
+            });
+            Assert.Equal("P0001",failure.SqlState);
+            Assert.Contains(message,failure.MessageText,StringComparison.Ordinal);
+        }
         public async Task<T> Scalar<T>(string sql,params (string,object)[] args)
         {
             await using var conn=new NpgsqlConnection(cs);await conn.OpenAsync();await using var cmd=Command(conn,sql,args);return (T)(await cmd.ExecuteScalarAsync()??throw new InvalidOperationException("Missing scalar"));
@@ -613,6 +625,13 @@ public sealed class PostgresSalesTests
     {
         await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
         var journals=await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b");
+        await f.RefuseSql("Revoked driver requires supervised recovery",
+            "UPDATE sales_delivery SET state='Failed',version=version+1,reason='Unapproved' WHERE branch_id=@b AND sale_id=@sale",("sale",f.SaleId));
+        await f.RefuseSql("Recovery review requires same-transaction receipt and audit","""
+            INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
+            VALUES(@b,@id,@sale,3,5,@driver,@observer,'ReturnedOriginalSuitable','FORGED','Missing receipt',@digest,now())
+            """,("id",Id()),("sale",f.SaleId),("driver",f.Kitchen),("observer",f.RecoveryObserver),("digest",new string('A',64)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_review WHERE branch_id=@b"));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-fail",(s,a)=>s.FailDeliveryAsync(a,Request(),new(f.SaleId,3,5,"Failure")),f.Kitchen));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,Request(),new(f.SaleId,3,5,"Delivery")),f.Kitchen));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),new(f.SaleId,3,5,f.ReplacementDriver,"Retry","RETURN-CASE-16")),f.Manager));
@@ -639,14 +658,27 @@ public sealed class PostgresSalesTests
         var journalRows=await f.Scalar<string>("SELECT string_agg(to_jsonb(j)::text,';' ORDER BY journal_id) FROM erp_journal j WHERE branch_id=@b");
         var lines=await f.Scalar<string>("SELECT string_agg(to_jsonb(l)::text,';' ORDER BY journal_id,line_no) FROM erp_journal_line l WHERE branch_id=@b");
         var stock=await f.Scalar<string>("SELECT to_jsonb(b)::text FROM erp_stock_balance b WHERE branch_id=@b");
+        var tenders=await f.Scalar<string>("SELECT string_agg(to_jsonb(t)::text,';' ORDER BY tender_id) FROM sales_tender t WHERE branch_id=@b");
+        var movements=await f.Scalar<string>("SELECT string_agg(to_jsonb(m)::text,';' ORDER BY movement_id) FROM sales_cash_movement m WHERE branch_id=@b");
         var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
         var c=Resolution(f,review);await ApproveDispatch(f,c);
+        await f.RefuseSql("Recovery approval consumed without exact resolution",
+            "UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id=@b AND approval_id=@approval",("approval",c.RecoveryApprovalId));
+        await f.RefuseSql("Recovery resolution requires exact current consumed approval","""
+            INSERT INTO sales_delivery_recovery_resolution(branch_id,resolution_id,approval_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,executor_id,created_at)
+            VALUES(@b,@resolution,@approval,@review,@sale,3,5,@driver,@executor,now())
+            """,("resolution",c.ResolutionId),("approval",c.RecoveryApprovalId),("review",c.ReviewId),("sale",f.SaleId),("driver",f.Kitchen),("executor",f.Cashier));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
         var request=RecoveryRequest(c.ResolutionId);var result=Read<ResolveDispatchResult>(await ResolveDispatch(f,c,request));
         Assert.Equal("Failed",result.State);Assert.Equal(4L,result.DeliveryVersion);
         Assert.True((await ResolveDispatch(f,c,request)).Replayed);
         await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c,RecoveryRequest(c.ResolutionId)));
         await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c with{EvidenceDigest=new string('0',64)},request));
         Assert.Equal(f.Kitchen,await f.Scalar<Guid>("SELECT assignee_id FROM sales_delivery WHERE branch_id=@b"));
+        await f.RefuseSql("Recovery evidence immutable","UPDATE sales_delivery_recovery_review SET reason='Rewritten' WHERE branch_id=@b AND review_id=@review",("review",c.ReviewId));
+        await f.RefuseSql("Recovery resolution immutable","DELETE FROM sales_delivery_recovery_resolution WHERE branch_id=@b AND resolution_id=@resolution",("resolution",c.ResolutionId));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
         Assert.Equal(f.Cashier,await f.Scalar<Guid>("SELECT executor_id FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
@@ -660,6 +692,10 @@ public sealed class PostgresSalesTests
         Assert.Equal(lines,await f.Scalar<string>("SELECT string_agg(to_jsonb(l)::text,';' ORDER BY journal_id,line_no) FROM erp_journal_line l WHERE branch_id=@b"));
         Assert.Equal(stock,await f.Scalar<string>("SELECT to_jsonb(b)::text FROM erp_stock_balance b WHERE branch_id=@b"));
         Assert.Equal(1500L,await f.Scalar<long>("SELECT fee_centavos FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal(tenders,await f.Scalar<string>("SELECT string_agg(to_jsonb(t)::text,';' ORDER BY tender_id) FROM sales_tender t WHERE branch_id=@b"));
+        Assert.Equal(movements,await f.Scalar<string>("SELECT string_agg(to_jsonb(m)::text,';' ORDER BY movement_id) FROM sales_cash_movement m WHERE branch_id=@b"));
+        await f.Sql("UPDATE branch_members SET \"Enabled\"=false WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Cashier));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ResolveDispatch(f,c,request));
     }
     [Fact]
     public async Task SR08_RevokedDriver_StaleWrongEvidenceAndRevokedApprovalRefused()
