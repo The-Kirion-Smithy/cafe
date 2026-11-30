@@ -12,6 +12,6 @@ const path=(b:string,mod:string,p:string)=>{if(!qualification)throw new Error('Q
 export const read=<T>(b:string,m:string,p:string,signal?:AbortSignal)=>request<T>(path(b,m,p),'GET',undefined,undefined,signal);
 export type Operation={module:'sales'|'erp';path:string;method:'POST'|'PUT';body:unknown};
 export const sales=(action:string,command:unknown):Operation=>({module:'sales',path:action,method:'POST',body:{request:{sourceId:uid(),key:uid()},command}});
-export const erp=(action:string,command:Row):Operation=>({module:'erp',path:action,method:'POST',body:{key:uid(),command:{...command,sourceId:action==='catalog-variant'?id(command.revisionId):action==='recipe-version'?id(command.versionId):uid()}}});
+export const erp=(action:string,command:Row):Operation=>({module:'erp',path:action,method:'POST',body:{key:uid(),command:{...command,sourceId:action==='catalog-variant'?id(command.revisionId):action==='recipe-version'?id(command.versionId):action==='originate-receivable'?id(command.sourceId):uid()}}});
 export const register=(drawer:string,terminal:string,enabled:boolean):Operation=>({module:'sales',path:'registers/'+id(drawer),method:'PUT',body:{sourceId:uid(),key:uid(),terminalId:id(terminal),enabled}});
 export async function execute(branch:string,op:Operation){const r=await change<Receipt>(path(branch,op.module,op.path),op.method,op.body);if(!r||typeof r.replayed!=='boolean'||!r.result||typeof r.result!=='object')throw new Error('Unexpected receipt. Do not assume the operation failed.');return r;}
