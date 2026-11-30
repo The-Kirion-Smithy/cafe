@@ -79,6 +79,9 @@ def run(expect_modules,seed_browser=False):
     INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable"),("drawer_cash_in","cash","vault"),("drawer_cash_out","vault","cash"),("drawer_drop","vault","cash"),("cash_expense","expense","cash")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
     COMMIT;""")
+    if fulfillment:
+        driver,driver_id=provision(owner,branch,"ci-driver",[("sales",x) for x in ["delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"]],authenticate=not seed_browser)
+        booking_staff,_=provision(owner,branch,"ci-booking",[("sales",x) for x in ["booking-resources.read","booking.read","booking-reserve","booking-revise","booking-cancel"]],authenticate=not seed_browser)
     day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
     q=f"/api/v1/qualification/branches/{branch}"
     def sale(c,action,body,expect=200):
@@ -307,6 +310,8 @@ def run(expect_modules,seed_browser=False):
         from pathlib import Path
         oracle=runpy.run_path(str(Path(__file__).resolve().parent.parent/"tests/Cafe.Sales.Tests/qualification-finance.py"))["finance_oracle"]
         oracle(cashier,manager,db,branch,actor,drawer,terminal,variant,revision,day)
+    if fulfillment and finance_custody:
+        runpy.run_path(str(Path(__file__).resolve().parent.parent/"tests/Cafe.Sales.Tests/qualification-fulfillment.py"))["fulfillment_oracle"](owner,cashier,manager,kitchen,driver,booking_staff,db,branch,driver_id,drawer,terminal,variant,revision)
     if finance:
         customer=uid()
         setup("party",{"partyId":customer,"name":"Synthetic named customer","supplier":False,"customer":True,"active":True,"expected":None})

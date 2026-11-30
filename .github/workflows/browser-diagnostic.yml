@@ -35,7 +35,7 @@ jobs:
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 75eb459d22d6e72eb1cf9e31b7e54a2871148b01
+          ref: 370b8f413496025d5caadcd6601469a6a72e365c
           path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -143,7 +143,7 @@ jobs:
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 75eb459d22d6e72eb1cf9e31b7e54a2871148b01
+          ref: 370b8f413496025d5caadcd6601469a6a72e365c
           path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
