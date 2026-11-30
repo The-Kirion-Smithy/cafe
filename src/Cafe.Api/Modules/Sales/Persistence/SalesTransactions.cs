@@ -367,7 +367,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         Must(await PaidAmount(s,o.Id)==0,"Paid order requires physical refund");
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",o.Id)),"Pending payment");
         await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",UnpaidDigest(sh,o,Reason(c.Reason)),true);
-        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);await Bump(s,o,"Voided");
+        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
         return View(o,"Voided");
     },ct);
 
@@ -454,6 +454,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         }).OrderBy(x=>x.TenderId).ToArray();
         Must(lines.Select(x=>x.TenderId).Distinct().Count()==lines.Length&&lines.Select(x=>x.OriginalJournalId).Distinct().Count()==lines.Length&&lines.Select(x=>x.EvidenceId).Distinct().Count()==lines.Length&&lines.All(x=>x.EvidenceId!=c.SourceId&&x.EvidenceId!=c.ApprovalId),"Distinct original tenders and evidence required");
         Must(lines.Where(x=>x.CashExchangeId.HasValue).Select(x=>x.CashExchangeId).Distinct().Count()<=1,"One aggregate refund exchange required");
+        Must(lines.Where(x=>x.ExternalReference!=null).Select(x=>x.ExternalReference).Distinct().Count()==lines.Count(x=>x.ExternalReference!=null),"Distinct external refund references required");
         return c with{Lines=lines,Reason=Reason(c.Reason)};
     }
     private async Task<Guid> MixedApproval(Sql s,ReverseMixedTenders c)
@@ -474,13 +475,14 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         foreach(var line in c.Lines)
         {
             var kind=line.CashExchangeId.HasValue?"Cash":"ManualClearing";
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender_reversal_evidence WHERE branch_id=@b AND (evidence_id=@id OR (@reference<>\'\' AND upper(trim(external_reference))=@reference)))",x=>x.GetBoolean(0),("id",line.EvidenceId),("reference",line.ExternalReference??"")),"Refund evidence already used");
             Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id WHERE t.branch_id=@b AND t.sale_id=@sale AND t.tender_id=@id AND t.kind=@kind AND t.state='Confirmed' AND t.applied_centavos=@amount AND j.journal_id=@journal AND j.reversal_of IS NULL AND j.posting_type=CASE WHEN t.kind='Cash' THEN 'tender_cash' ELSE 'tender_clearing' END AND NOT EXISTS(SELECT 1 FROM sales_reversal sr WHERE sr.branch_id=t.branch_id AND sr.original_tender_id=t.tender_id))",x=>x.GetBoolean(0),("sale",o.Id),("id",line.TenderId),("kind",kind),("amount",line.AmountCentavos),("journal",line.OriginalJournalId)),"Original tender mismatch");
         }
         await s.One("SELECT order_id FROM erp_reservation_order WHERE branch_id=@b AND order_id=@sale AND state='reserved' FOR UPDATE",x=>x.GetGuid(0),("sale",o.Id));
     }
     // Persist intent before any external refund. Completion attests ALL approved channel effects;
     // an unknown outcome stays Pending and blocks preparation/count. No automatic provider payout.
-    public Task<MutationOutcome> BeginMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-intent",c.Reversal.SaleId,c,async(w,s,t)=>{
+    public Task<MutationOutcome> BeginMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-intent",c.Reversal?.SaleId??Guid.Empty,c,async(w,s,t)=>{
         var command=NormalizeRefund(c.Reversal);var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,command.SaleId);
         await ValidateRefund(s,sh,o,command);await MixedApproval(s,command);
         Must(r.SourceId!=command.SourceId&&r.SourceId!=command.ApprovalId&&command.Lines.All(x=>x.EvidenceId!=r.SourceId),"Distinct intent source required");
@@ -494,7 +496,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         await Bump(s,sh,"Open");
         return new MixedRefundView(o.Id,o.Version,checked(sh.Version+1),command.ApprovalId,"Pending",cash,checked(command.Lines.Sum(x=>x.AmountCentavos)-cash));
     },ct);
-    public Task<MutationOutcome> CompleteMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-complete",c.Reversal.SaleId,c,async(w,s,t)=>{
+    public Task<MutationOutcome> CompleteMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-complete",c.Reversal?.SaleId??Guid.Empty,c,async(w,s,t)=>{
         var command=NormalizeRefund(c.Reversal);var sh=await Own(s,c.Custody);var o=await OrderBy(s,command.SaleId);
         var pending=await s.One("SELECT shift_id,sale_id,custody_epoch,actor_id,terminal_id,command_json,state FROM sales_mixed_intent WHERE branch_id=@b AND approval_id=@approval FOR UPDATE",x=>new MixedIntent(x.GetGuid(0),x.GetGuid(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetString(5),x.GetString(6)),("approval",command.ApprovalId));
         Must(pending.State=="Pending"&&pending.Shift==sh.Id&&pending.Sale==o.Id&&pending.Epoch==sh.Epoch&&pending.Actor==s.Actor&&pending.Terminal==sh.Terminal&&pending.Command==JsonSerializer.Serialize(command,Json),"Exact original refund intent required");
@@ -516,7 +518,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
         foreach(var line in command.Lines)
             await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",command.SourceId),("tender",line.TenderId),("amount",line.AmountCentavos),("actor",s.Actor),("manager",manager),("approval",command.ApprovalId),("reason",command.Reason));
-        await Bump(s,o,"Voided");
+        await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
         await s.Change("UPDATE sales_mixed_intent SET state='Applied',completed_at=now() WHERE branch_id=@b AND approval_id=@approval AND state='Pending'",("approval",command.ApprovalId));
         await Bump(s,sh,"Open");
         await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);
