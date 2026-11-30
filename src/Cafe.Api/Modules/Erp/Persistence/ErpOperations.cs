@@ -23,3 +23,9 @@ public sealed record TrialBalanceReport(DateOnly From,DateOnly Through,IReadOnly
 public sealed record StatementEntry(Guid DocumentId,Guid SourceId,Guid JournalId,string EntryKind,DateOnly BusinessDate,decimal IncreaseCentavos,decimal DecreaseCentavos);
 public sealed record PartyStatement(Guid PartyId,string PartyName,string Kind,DateOnly From,DateOnly Through,
     decimal OpeningCentavos,decimal ChargesCentavos,decimal SettledCentavos,decimal ClosingCentavos,int EntryCount,IReadOnlyList<StatementEntry> Entries);
+
+public sealed record SupplierReturnRow(Guid ReturnId,Guid ReceiptId,Guid SupplierId,decimal Quantity,long CostCentavos,Guid MovementId,Guid? JournalId,DateOnly BusinessDate);
+public sealed record ControlReconciliationRow(string Kind,Guid AccountId,string Code,decimal OutstandingCentavos,decimal LedgerCentavos,bool SharedControlAccount);
+public sealed record LedgerReconciliationReport(decimal StockValueCentavos,decimal StockMovementValueCentavos,int StockKeyMismatches,
+    Guid? CurrentInventoryAccountId,decimal? CurrentInventoryLedgerCentavos,int HistoricalInventoryAccountCount,
+    int UnlinkedDocumentCount,int UnpostedDrawerMovementCount,IReadOnlyList<ControlReconciliationRow> Controls);
