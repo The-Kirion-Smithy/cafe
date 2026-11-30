@@ -1,0 +1,52 @@
+name: W04 BETA-R1 restricted server package
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+    paths: ['deploy/Dockerfile','deploy/beta/**','.github/workflows/beta-package-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - name: Assemble exact isolated source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir combined evidence-package
+          base=06c28a610bdc7a7527e5c912e62a72cf3301815b
+          sales=c97e8d86a4e5b364c9b4a99f5fa0054868839532
+          erp=bd8361058d1cf719e11ea695911914f8cdeaa7e8
+          experience=b3beba28dac99ad9b3ca85744e7207a4f548df99
+          authority=8932865cf1e0093e46c19653fe116c4c920a6e49
+          for pin in "$base" "$sales" "$erp" "$experience" "$GITHUB_SHA" "$authority"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-package/donor-trees.txt
+          git -C donor archive "$base" | tar -x -C combined
+          rm -rf combined/src/Cafe.Api/Modules/Sales combined/src/Cafe.Api/Modules/Erp combined/web combined/clients combined/tests/browser
+          git -C donor archive "$sales" src/Cafe.Api/Modules/Sales | tar -x -C combined
+          git -C donor archive "$erp" src/Cafe.Api/Modules/Erp | tar -x -C combined
+          git -C donor archive "$experience" web clients tests/browser | tar -x -C combined
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > evidence-package/overlay.txt
+          while IFS= read -r p; do
+            test -f "donor/$p"
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-package/overlay-hashes.txt
+          done < evidence-package/overlay.txt
+          cd combined
+          bash deploy/beta/package.sh --restricted-ci-only "cafe-beta-r1-restricted-${GITHUB_SHA:0:12}" "$PWD/../server-package" "$PWD/../evidence-package/donor-trees.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: restricted-server-evidence-${{ github.sha }}
+          path: evidence-package/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cafe-beta-r1-restricted-${{ github.sha }}
+          path: server-package/
+          if-no-files-found: error
