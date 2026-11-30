@@ -25,6 +25,9 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
   if (string.IsNullOrWhiteSpace(identity.Operation) || identity.Operation.Length > 100 || string.IsNullOrWhiteSpace(identity.Key) || identity.Key.Length > 128 || identity.SourceId == Guid.Empty || string.IsNullOrWhiteSpace(identity.Resource) || identity.Resource.Length > 200 || identity.Digest.Length != 64 || !identity.Digest.All(Uri.IsHexDigit))
    throw new ArgumentException("Invalid mutation identity");
   var op = scope.Feature + "." + scope.Action + "." + identity.Operation;
+  var recovery=scope.Feature=="sales" && scope.Action is ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review");
+  if(recovery && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))
+   throw new ArgumentException("Canonical recovery command required");
   return ExecuteAsync(scope,async(w,token)=>{
    var matches = await db.Receipts.AsNoTracking().Where(r=>r.BranchId==scope.BranchId && r.Operation==op && (r.Key==identity.Key || r.SourceId==identity.SourceId)).ToListAsync(token);
    if(matches.Count>1) throw new MutationConflictException();
@@ -40,11 +43,18 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
      throw new UnauthorizedAccessException();
 #endif
     }
+    if(recovery && !await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_proof WHERE branch_id={scope.BranchId} AND action={scope.Action} AND source_id={identity.SourceId} AND actor_id={scope.ActorId} AND command_json={identity.RecoveryCommandJson} AND command_digest={identity.Digest} AND result_json={prior.Result}) AS \"Value\"").SingleAsync(token))
+     throw new UnauthorizedAccessException("Historical recovery receipt not eligible for replay");
     return new MutationOutcome(prior.Result,true);
    }
    var result=await operation(w,token);
    if(approval is not null)await approval.RecordAsync(w,token);
    using var validated=System.Text.Json.JsonDocument.Parse(result);
+   if(recovery)
+   {
+    if(w.RecoveryEvidenceJson is null)throw new InvalidOperationException("Recovery evidence binding required");
+    await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_proof(branch_id,action,source_id,actor_id,session_id,resource,key,command_json,command_digest,evidence_json,intent_json,result_json) VALUES({scope.BranchId},{scope.Action},{identity.SourceId},{scope.ActorId},{scope.SessionId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{w.RecoveryEvidenceJson},{w.RecoveryIntentJson},{result})",token);
+   }
    db.Receipts.Add(new(scope.BranchId,op,identity.Key,identity.Digest,result,scope.ActorId,identity.Resource,identity.SourceId));
    w.AppendAudit("mutation",identity.Resource,identity.Digest,identity.Key);
    return new MutationOutcome(result,false);
