@@ -7,6 +7,9 @@ public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
  new("platform","outbox.read"),new("platform","device.pair"),new("iam","admin"),
+#if CAFE_SALES_RECOVERY
+ new("sales","delivery-recover"),new("sales","physical-recovery-review"),
+#endif
 #if CAFE_SALES_FINANCE
  new("sales","mixed-reversal-intent"),new("sales","mixed-reversal-complete"),
 #endif

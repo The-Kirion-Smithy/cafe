@@ -6,7 +6,7 @@ stats=data["stats"]
 required={
  "ordinary": (5,["owner-320.png","owner-768.png","owner-1440.png","login-320.png","login-768.png","login-1440.png"],
  ["actual HTTPS IAM: login, create role and user, deny nonowner, logout","unauthenticated deep links do not expose operations","responsive unauthenticated 320","responsive unauthenticated 768","responsive unauthenticated 1440"]),
- "operations": (2,["cashier-320.png","cashier-768.png","cashier-1440.png","kitchen.png","owner-reconciliation.png","erp.png","buyer-procurement-ap.png"],
+ "operations": (2,["cashier-320.png","cashier-768.png","cashier-1440.png","kitchen.png","owner-reconciliation.png","erp.png","buyer-procurement-ap.png","device-paired.png","manager-reconciliation.png","mixed-tender.png","drawer-movement.png","owner-journal-detail.png","finance-mixed-reversal.png","finance-expense.png","fulfillment-delivery.png","fulfillment-reservations.png","buyer-receivable.png"],
  ["actual named cashier, kitchen, manager and owner journey","actual buyer procurement, independent approval and partial AP settlement"])
 }
 minimum, names, cases=required[mode]

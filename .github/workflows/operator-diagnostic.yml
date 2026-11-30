@@ -34,7 +34,7 @@ jobs:
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 370b8f413496025d5caadcd6601469a6a72e365c
+          ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
           path: sales-donor
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -69,7 +69,7 @@ jobs:
           dotnet test tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=erp.trx' --results-directory "$PWD/../evidence-operator"
           python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=38 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           dotnet test tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=sales.trx' --results-directory "$PWD/../evidence-operator"
-          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=29 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
+          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=31 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           export CAFE_QUALIFICATION_BUSINESS=true
           source deploy/start-qualification.sh
           python3 deploy/qualification-http.py --expect-modules | tee ../evidence-operator/result.txt

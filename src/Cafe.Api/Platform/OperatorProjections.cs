@@ -101,7 +101,7 @@ public static class OperatorProjections
      if(!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))throw new UnauthorizedAccessException();
      var active=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id={branchId} AND drawer_id={drawerId} AND state<>'Closed') AS \"Value\"").SingleAsync(t);
      if(active)throw new InvalidOperationException();
-     var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{command.Label==null?null:command.Label.Trim()}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
+     var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{(command.Label==null?null:command.Label.Trim())}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
      if(count!=1)throw new InvalidOperationException();
      await w.AppendEventAsync("sales.register-config",JsonSerializer.Serialize(new{drawerId},Json),t);
      var label=await w.Db.Database.SqlQuery<string?>($"SELECT label AS \"Value\" FROM sales_register WHERE branch_id={branchId} AND drawer_id={drawerId}").SingleAsync(t);

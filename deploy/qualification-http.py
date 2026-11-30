@@ -61,9 +61,10 @@ def run(expect_modules,seed_browser=False):
     finance=any(x["feature"]=="erp" and x["action"]=="ar_originate" for x in permissions)
     finance_custody=any(x["feature"]=="sales" and x["action"]=="mixed-reversal-intent" for x in permissions)
     fulfillment=any(x["feature"]=="sales" and x["action"]=="booking-reserve" for x in permissions)
+    recovery=any(x["feature"]=="sales" and x["action"]=="physical-recovery-review" for x in permissions)
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else []) + (["mixed-reversal-intent","mixed-reversal-complete"] if finance_custody else []) + (["delivery-rates.read","confirm-delivery"] if fulfillment else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
-    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else [])+([("sales",x) for x in ["delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel"]] if fulfillment else []),authenticate=not seed_browser)
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else [])+([("sales",x) for x in ["delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel"]] if fulfillment else [])+([("sales","delivery-recover"),("sales","physical-recovery-review")] if recovery else []),authenticate=not seed_browser)
     buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else []) + (["ar_originate"] if finance else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable","vault","expense"]}
@@ -289,6 +290,16 @@ def run(expect_modules,seed_browser=False):
         assert len(choices)==1 and choices[0]["operationId"]==operation and choices[0]["amountCentavos"]==3000 and choices[0]["kind"]=="Drop"
         sale(cashier,"drawer-operation-intent",{"custody":cur(),"operationId":operation,"kind":"Drop","amountCentavos":3000,"approvalId":approval,"reason":reason})
         assert cashier.call(q+"/sales/drawer-operations")[0]["state"]=="Pending"
+        if recovery:
+            review={"shiftId":shift,"shiftVersion":cur()["version"],"intentId":operation,"kind":"Drawer","observation":"Unknown","observedCashCentavos":None,"evidenceReference":"Synthetic unknown observation","reason":"Independent check only"}
+            cashier.call(q+"/sales/physical-recovery",expect=403)
+            sale(cashier,"physical-recovery-review",review,403)
+            assert any(x["intentId"]==operation for x in manager.call(q+"/sales/physical-recovery"))
+            sale(manager,"physical-recovery-review",review)
+            observed=next(x for x in manager.call(q+"/sales/physical-recovery") if x["intentId"]==operation)
+            assert observed["reviews"][0]["evidence"]["observation"]=="Unknown"
+            assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{operation}'")=="0"
+            print("Independent unknown physical recovery evidence, pending custody preserved PASS")
         sale(cashier,"count",{"custody":cur(),"actualCentavos":50000},409)
         assert sale(cashier,"drawer-operation-complete",{"custody":cur(),"operationId":operation})["state"]=="Applied"
         assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{operation}' AND direction=-1 AND amount_centavos=3000")=="1"

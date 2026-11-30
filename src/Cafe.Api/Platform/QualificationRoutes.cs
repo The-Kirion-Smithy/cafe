@@ -38,6 +38,11 @@ public static class QualificationRoutes
   Sale<DisableDeliveryRate>(s,"delivery-rate-disable",(x,a,r,c,t)=>x.DisableDeliveryRateAsync(a,r,c,t));
   Sale<ConfirmDelivery>(s,"confirm-delivery",(x,a,r,c,t)=>x.ConfirmDeliveryAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<AssignDelivery>(s,"delivery-assign",(x,a,r,c,t)=>x.AssignDeliveryAsync(a,r,c,t));
+#if CAFE_SALES_RECOVERY
+  Sale<RecoverDelivery>(s,"delivery-recover",(x,a,r,c,t)=>x.RecoverDeliveryAsync(a,r,c,t));
+  Sale<ReviewPhysicalRecovery>(s,"physical-recovery-review",(x,a,r,c,t)=>x.ReviewPhysicalRecoveryAsync(a,r,c,t));
+  RecoveryProjections.Map(s);
+#endif
   Sale<DeliveryStep>(s,"delivery-dispatch",(x,a,r,c,t)=>x.DispatchDeliveryAsync(a,r,c,t));
   Sale<DeliveryStep>(s,"delivery-deliver",(x,a,r,c,t)=>x.DeliverAsync(a,r,c,t));
   Sale<DeliveryStep>(s,"delivery-fail",(x,a,r,c,t)=>x.FailDeliveryAsync(a,r,c,t));
@@ -129,6 +134,9 @@ public static class QualificationRoutes
    }
 #if CAFE_SALES_FULFILLMENT
    if(body.Command is AssignDelivery assign)http.RequestServices.GetRequiredService<DeliveryEligibility>().AssigneeId=assign.AssigneeId;
+#if CAFE_SALES_RECOVERY
+   if(body.Command is RecoverDelivery recover)http.RequestServices.GetRequiredService<DeliveryEligibility>().AssigneeId=recover.AssigneeId;
+#endif
 #endif
    var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
    if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);

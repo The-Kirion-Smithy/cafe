@@ -31,11 +31,11 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0635025ceec97016ac56b47a102b3ff0a3b2bb38
+          ref: 555a116a8c5f6fb8c8a00d713a4df67f9a090a67
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 370b8f413496025d5caadcd6601469a6a72e365c
+          ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
           path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -139,11 +139,11 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0635025ceec97016ac56b47a102b3ff0a3b2bb38
+          ref: 555a116a8c5f6fb8c8a00d713a4df67f9a090a67
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 370b8f413496025d5caadcd6601469a6a72e365c
+          ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
           path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -241,7 +241,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0635025ceec97016ac56b47a102b3ff0a3b2bb38
+          ref: 555a116a8c5f6fb8c8a00d713a4df67f9a090a67
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
