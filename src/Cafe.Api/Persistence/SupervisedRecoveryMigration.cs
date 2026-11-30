@@ -48,7 +48,7 @@ public sealed class SupervisedRecoveryMigration:Migration
  ALTER TABLE mutation_receipts ADD COLUMN recovery_xid xid8;
  ALTER TABLE audit_entries ADD COLUMN recovery_xid xid8;
  ALTER TABLE outbox ADD COLUMN recovery_xid xid8;
- CREATE FUNCTION platform_tag_recovery_write() RETURNS trigger LANGUAGE plpgsql AS $
+ CREATE FUNCTION platform_tag_recovery_write() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
  NEW.recovery_xid=NULL;
  IF TG_TABLE_NAME='mutation_receipts' THEN
@@ -59,7 +59,7 @@ public sealed class SupervisedRecoveryMigration:Migration
  IF NEW."Type"='sales.delivery-failed' AND NEW."Payload"::jsonb ? 'resolutionId' THEN NEW.recovery_xid=pg_current_xact_id(); END IF;
  END IF;
  RETURN NEW;
- END $;
+ END $$;
  CREATE TRIGGER platform_recovery_receipt_tag BEFORE INSERT ON mutation_receipts FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
  CREATE TRIGGER platform_recovery_audit_tag BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
  CREATE TRIGGER platform_recovery_outbox_tag BEFORE INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
