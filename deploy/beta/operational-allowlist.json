@@ -1,0 +1,295 @@
+{
+  "schemaVersion": 1,
+  "authority": "8932865cf1e0093e46c19653fe116c4c920a6e49",
+  "profile": "BETA-R1-operational-staging-design-only",
+  "runtimeEnabled": false,
+  "denyByDefault": true,
+  "productionRole": "cafe_runtime",
+  "proposedStagingRole": "cafe_beta_stage_runtime",
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/menu",
+      "feature": "sales",
+      "action": "menu.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_catalog",
+        "erp_stock_balance",
+        "erp_recipe_version",
+        "erp_item",
+        "erp_location"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/registers",
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_register"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/current-shift",
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_shift"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/orders",
+      "feature": "sales",
+      "action": "orders.read",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_order",
+        "sales_shift",
+        "sales_tender",
+        "sales_exchange"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/tenders",
+      "feature": "sales",
+      "action": "orders.read",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "readTables": [
+        "sales_order",
+        "sales_shift",
+        "sales_tender"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/evidence-queue",
+      "feature": "sales",
+      "action": "evidence-resolve",
+      "scope": "named-independent-manager",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "readTables": [
+        "sales_tender",
+        "sales_order",
+        "sales_shift"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/kitchen-queue",
+      "feature": "sales",
+      "action": "kitchen.read",
+      "scope": "named-kitchen",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_order",
+        "sales_ticket",
+        "sales_tender",
+        "sales_exchange"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/close-queue",
+      "feature": "sales",
+      "action": "close-review",
+      "scope": "named-independent-manager",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "readTables": [
+        "sales_shift",
+        "sales_count"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/close-review/{shiftId:guid}",
+      "feature": "sales",
+      "action": "close-review",
+      "scope": "named-independent-manager",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [
+        "sales_shift",
+        "sales_count"
+      ],
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/open",
+      "feature": "sales",
+      "action": "open",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/confirm-cart",
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/cash-intent",
+      "feature": "sales",
+      "action": "cash-intent",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/cash-complete",
+      "feature": "sales",
+      "action": "cash-complete",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/evidence-submit",
+      "feature": "sales",
+      "action": "evidence-submit",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/evidence-resolve",
+      "feature": "sales",
+      "action": "evidence-resolve",
+      "scope": "named-independent-manager",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/kitchen-ack",
+      "feature": "sales",
+      "action": "kitchen-ack",
+      "scope": "named-kitchen",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/prepare",
+      "feature": "sales",
+      "action": "prepare",
+      "scope": "named-kitchen",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/ready",
+      "feature": "sales",
+      "action": "ready",
+      "scope": "named-kitchen",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/fulfill",
+      "feature": "sales",
+      "action": "fulfill",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/blind-view",
+      "feature": "sales",
+      "action": "blind-view",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/count",
+      "feature": "sales",
+      "action": "count",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve-close",
+      "feature": "sales",
+      "action": "approve-close",
+      "scope": "named-independent-manager",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/close",
+      "feature": "sales",
+      "action": "close",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "readTables": [],
+      "mutation": true
+    }
+  ],
+  "deny": [
+    "/api/v1/qualification/**",
+    "/api/v1/business/** not explicitly listed",
+    "fixture/bootstrap/setup routes",
+    "generic SQL or execute route",
+    "offline/replication",
+    "native/fiscal activation",
+    "drawer-recovery completion",
+    "postrestore activation"
+  ],
+  "catchUp": {
+    "hub": "/hubs/platform",
+    "method": "Watch",
+    "grant": "platform/outbox.read",
+    "payload": "committed branch watermark only",
+    "proposedCatchUp": "GET /api/v1/business/branches/{branchId:guid}/cursor?after={cursor}",
+    "authorizeEveryRead": true,
+    "rawOutboxToOperator": false,
+    "source": "src/Cafe.Api/Platform/PlatformHub.cs"
+  }
+}
