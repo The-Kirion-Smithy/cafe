@@ -34,6 +34,17 @@ public static class ErpWorkspace
     public static void MapQualification(RouteGroupBuilder e)
     {
         e.RequireAuthorization();
+        Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
+        Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
+        Read<PurchaseBatchRow>(e,"purchase-batches","procurement_read",(s,w,n,o,t)=>s.PurchaseBatchesAsync(w,n,o,t));
+        e.MapGet("/trial-balance",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.TrialBalanceAsync(w,from,through,t),ct));
+        }));
+        e.MapGet("/party-statement",(Guid branchId,Guid partyId,string kind,DateOnly from,DateOnly through,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PartyStatementAsync(w,partyId,kind,from,through,limit??50,offset??0,t),ct));
+        }));
         Read<LocationRow>(e,"locations","stock_read",(s,w,n,o,t)=>s.LocationsAsync(w,n,o,t));
         Read<ItemRow>(e,"items","stock_read",(s,w,n,o,t)=>s.ItemsAsync(w,n,o,t));
         Read<RecipeRow>(e,"recipes","catalog_read",(s,w,n,o,t)=>s.RecipesAsync(w,n,o,t));
@@ -62,6 +73,13 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.JournalDetailAsync(w,journalId,t),ct));
         }));
+        Write<RequestStockOperation>(e,"request-stock-operation","stock_manage",c=>c.SourceId,c=>c.Command?.RequestId??Guid.Empty,(s,w,c,t)=>s.RequestStockOperationAsync(w,c,t));
+        Write<ApproveStockOperation>(e,"approve-stock-operation","approve_finance",c=>c.SourceId,c=>c.Command?.RequestId??Guid.Empty,(s,w,c,t)=>s.ApproveStockOperationAsync(w,c,t));
+        Write<StockOperation>(e,"post-stock-operation","stock_manage",c=>c.SourceId,c=>c.RequestId,(s,w,c,t)=>s.PostStockOperationAsync(w,c,t));
+        Write<CreatePurchaseBatch>(e,"purchase-batch-request","purchase_request",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.CreatePurchaseBatchAsync(w,c,t));
+        Write<ApprovePurchaseBatch>(e,"purchase-batch-approve","approve_purchase",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.ApprovePurchaseBatchAsync(w,c,t));
+        Write<OrderPurchaseBatch>(e,"purchase-batch-order","purchase_order",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.OrderPurchaseBatchAsync(w,c,t));
+        Write<ReceivePurchaseBatch>(e,"purchase-batch-receive","purchase_receive",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.ReceivePurchaseBatchAsync(w,c,t));
         Write<RequestReceivable>(e,"request-receivable","ar_originate",c=>c.SourceId,c=>c.Command?.DocumentId??Guid.Empty,(s,w,c,t)=>s.RequestReceivableAsync(w,c,t));
         Write<ApproveReceivable>(e,"approve-receivable","approve_finance",c=>c.SourceId,c=>c.Command?.DocumentId??Guid.Empty,(s,w,c,t)=>s.ApproveReceivableAsync(w,c,t));
         Write<OriginateReceivable>(e,"originate-receivable","ar_originate",c=>c.SourceId,c=>c.DocumentId,(s,w,c,t)=>s.OriginateReceivableAsync(w,c,t));
