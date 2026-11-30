@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 192b6d0d181849efb2c48fd605c9e137a1967038
+          ref: 8cfbdfa77f772af3a528620647e9ee5d389ec135
           path: combined
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -40,8 +40,8 @@ jobs:
           set -euo pipefail
           mkdir evidence-host
           git -C donor rev-parse HEAD > evidence-host/w04-sha.txt
-          git -C combined rev-parse HEAD > evidence-host/r05-sha.txt
-          git -C donor diff --name-only 936f19039a1892638f3060b8fa1771ade0fbee03 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-host/overlay.txt
+          git -C combined rev-parse HEAD > evidence-host/r06-sha.txt
+          git -C donor diff --name-only cb6296213b7f520f078a5c4021df3f2645709755 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-host/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
@@ -53,14 +53,28 @@ jobs:
           export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe;Password=synthetic_ci_only'
           export CAFE_BOOTSTRAP_USERNAME=ci-owner CAFE_BOOTSTRAP_PASSWORD='Synthetic-CI-owner-2026!' CAFE_BOOTSTRAP_DISPLAY_NAME='CI Owner' CAFE_BOOTSTRAP_BRANCH='CI Branch'
           dll="$RUNNER_TEMP/ordinary/Cafe.Api.dll"
+          export PGHOST=127.0.0.1 PGDATABASE=cafe_test PGUSER=cafe PGPASSWORD=synthetic_ci_only
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE cafe_migrator LOGIN NOINHERIT PASSWORD 'synthetic_migrator_only';
+          CREATE ROLE cafe_runtime LOGIN NOINHERIT PASSWORD 'synthetic_runtime_only';
+          CREATE ROLE cafe_backup LOGIN NOINHERIT PASSWORD 'synthetic_backup_only';
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -f deploy/database-roles-prepare.sql
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe_migrator;Password=synthetic_migrator_only'
           dotnet "$dll" --migrate
           dotnet "$dll" --bootstrap-owner
+          PGUSER=cafe_migrator PGPASSWORD=synthetic_migrator_only psql -X -v ON_ERROR_STOP=1 -f deploy/database-roles-grant.sql
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe_runtime;Password=synthetic_runtime_only'
           export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_WEB_ROOT="$PWD/web/dist"
           export CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/cafe-keys"
           mkdir -m 700 "$CAFE_DATA_PROTECTION_DIR"
           export ASPNETCORE_Kestrel__Certificates__Default__Path="$RUNNER_TEMP/ordinary.pfx" ASPNETCORE_Kestrel__Certificates__Default__Password=synthetic-cert-only
           dotnet dev-certs https -ep "$ASPNETCORE_Kestrel__Certificates__Default__Path" -p "$ASPNETCORE_Kestrel__Certificates__Default__Password"
           export ASPNETCORE_URLS='https://localhost:5443;http://127.0.0.1:5080'
+          # The production startup gate refuses privileged identities even if TLS is configured.
+          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe;Password=synthetic_ci_only' timeout 15 dotnet "$dll" > ../evidence-host/privileged-start.log 2>&1; then exit 1; fi
+          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-host/privileged-start.log
+          bash deploy/verify-database-privileges.sh | tee ../evidence-host/privileges.txt
           dotnet "$dll" > ../evidence-host/host.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
