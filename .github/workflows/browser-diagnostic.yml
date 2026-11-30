@@ -1,4 +1,4 @@
-name: W04 pinned R10 browser corrective diagnostic
+name: W04 pinned R11 browser corrective diagnostic
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
@@ -27,7 +27,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -47,10 +47,10 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r10-sha.txt
-          for pin in a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only c55367a7cb20ca0c648eecb637b85446d843c415 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
@@ -143,7 +143,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -163,10 +163,10 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r10-sha.txt
-          for pin in a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only c55367a7cb20ca0c648eecb637b85446d843c415 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"

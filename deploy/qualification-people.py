@@ -49,6 +49,40 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     post(worker,"people/correction-request",overlap)
     post(supervisor,"people/correction-decide",{"correctionId":overlap["correctionId"],"approved":True,"reason":"Overlap must fail"},409)
     assert db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id='{overlap['correctionId']}'")=="0"
+    adjacent=dict(cmd,correctionId=uid(),attendanceId=second,proposedIn=past.isoformat(),proposedOut=(past+timedelta(hours=1)).isoformat())
+    post(worker,"people/correction-request",adjacent)
+    post(supervisor,"people/correction-decide",{"correctionId":adjacent["correctionId"],"approved":True,"reason":"Valid adjacent interval"})
+    assert db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id='{adjacent['correctionId']}' AND approved")=="1"
+    # Competing approvals by separate currently authorized actors for different punches.
+    import concurrent.futures,threading,urllib.error,urllib.request,json
+    candidate=[]
+    for _ in range(2):
+        a=uid();post(worker,"people/clock-in",{"attendanceId":a});post(worker,"people/clock-out",{"attendanceId":a})
+        x=dict(cmd,correctionId=uid(),attendanceId=a,proposedIn=(past-timedelta(days=2)).isoformat(),proposedOut=(past-timedelta(days=2)+timedelta(hours=1)).isoformat())
+        post(worker,"people/correction-request",x);candidate.append(x)
+    barrier=threading.Barrier(2)
+    def compete(client,x):
+        decision=env({"correctionId":x["correctionId"],"approved":True,"reason":"Concurrent independent decision"})
+        req=urllib.request.Request("https://localhost:5443"+q+"/people/correction-decide",data=json.dumps(decision).encode(),headers={"Content-Type":"application/json","X-CSRF-TOKEN":client.token},method="POST")
+        barrier.wait(timeout=10)
+        try:
+            with client.opener.open(req,timeout=30) as res:return res.status
+        except urllib.error.HTTPError as e:return e.code
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        futures=[pool.submit(compete,client,x) for client,x in zip((supervisor,owner),candidate)]
+        assert sorted(f.result(timeout=40) for f in futures)==[200,409]
+    assert db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id IN ('{candidate[0]['correctionId']}','{candidate[1]['correctionId']}') AND approved")=="1"
+    # A proposed historic correction crossing a currently open punch must be refused.
+    open_punch=uid();post(worker,"people/clock-in",{"attendanceId":open_punch})
+    time.sleep(0.15)
+    loser=next(x for x in candidate if db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id='{x['correctionId']}'")=="0")
+    now=datetime.now(timezone.utc)
+    crossing=dict(cmd,correctionId=uid(),attendanceId=loser["attendanceId"],proposedIn=(now-timedelta(minutes=1)).isoformat(),proposedOut=now.isoformat())
+    post(worker,"people/correction-request",crossing)
+    post(supervisor,"people/correction-decide",{"correctionId":crossing["correctionId"],"approved":True,"reason":"Open overlap must refuse"},409)
+    assert db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id='{crossing['correctionId']}'")=="0"
+    post(worker,"people/clock-out",{"attendanceId":open_punch})
+    print("Concurrent correction one 200/one 409, valid half-open adjacency, open attendance overlap refused PASS")
     post(supervisor,"people/incident-record",{"incidentId":incident,"employeeId":emp,"category":"Synthetic","description":"Restricted observation"})
     get(worker,"people/incidents",403);assert get(supervisor,"people/incidents")[0]["incidentId"]==incident
     post(supervisor,"people/employee-save",dict(updated,active=False,expectedVersion=1))
@@ -81,6 +115,27 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     post(supervisor,"documents/reprint",printcmd,403,payload=payload)
     assert get(supervisor,"documents/registry")[0]["state"]=="Voided"
     assert db(f"SELECT count(*) FROM erp_receiving_report WHERE branch_id='{branch}' AND receipt_id='{receipt}'")=="1"
+    po=db(f"SELECT order_id FROM erp_receiving_report WHERE branch_id='{branch}' AND receipt_id='{receipt}'")
+    po_doc=uid();po_issue=env({"documentId":po_doc,"kind":"PO","sourceId":po,"series":"INT-PO"})
+    assert not post(supervisor,"documents/issue",po_issue["command"],payload=po_issue)["replayed"]
+    po_print=env({"printId":uid(),"documentId":po_doc,"reason":"Synthetic PO copy"})
+    po_result=post(supervisor,"documents/reprint",po_print["command"],payload=po_print)["result"]
+    po_bytes=base64.b64decode(po_result["base64"])
+    assert hashlib.sha256(po_bytes).hexdigest().upper()==po_result["sha256"] and po.encode() in po_bytes and b"procurement-v1" in po_bytes and b"source_id" not in po_bytes and b"actor" not in po_bytes
+    role=db(f"""SELECT "RoleId" FROM role_assignments WHERE "BranchId"='{branch}' AND "ActorId"='{supervisor_id}'""")
+    grants=[{"feature":"people","action":x} for x in ["employee.read","employee.manage","attendance.manage","attendance.approve","incident.read","incident.write"]]+[{"feature":"documents","action":x} for x in ["read","issue","reprint","void"]]
+    def set_role(g):owner.call(iam+"/roles/"+role,"PUT",{"name":"ci-people-supervisor","permissions":g},204)
+    def document_stamp():
+        return db(f"""SELECT md5(coalesce(string_agg(row_to_json(t)::text,'' ORDER BY "Operation","Key"),'')) FROM mutation_receipts t WHERE "BranchId"='{branch}' AND "Operation" LIKE 'documents.%'""")
+    stamp=document_stamp();set_role(grants)
+    post(supervisor,"documents/issue",po_issue["command"],403,payload=po_issue)
+    post(supervisor,"documents/reprint",po_print["command"],403,payload=po_print)
+    get(supervisor,"documents/registry",403)
+    assert stamp==document_stamp()
+    set_role(grants+[{"feature":"erp","action":"procurement_read"}])
+    assert post(supervisor,"documents/reprint",po_print["command"],payload=po_print)=={"result":po_result,"replayed":True}
+    assert stamp==document_stamp()
+    print("Actual minimized PO issue/reprint, current source grant revocation and exact authorized replay PASS")
     owner.call(iam+"/features/people","PUT",{"enabled":False},204);get(supervisor,"people/employees",403)
     owner.call(iam+"/features/people","PUT",{"enabled":True},204)
     print("Named employee create/update/deactivate, roster conflict/cancel, duplicate attendance, independent correction, restricted incidents and source-linked internal document issue/reprint/void PASS")

@@ -63,7 +63,20 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     assert_unconsumed(bad_waste)
     assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{bad_waste['sourceId']}'")=="0"
     assert stock(key)==[qty,version]
-    print("Direct SQL approved-context false count and wrong waste refused; approval/result/movement rolled back PASS")
+    wrong_version=command("count",float(qty))
+    post(buyer,"request-stock-operation",{"sourceId":uid(),"command":wrong_version})
+    post(manager,"approve-stock-operation",{"sourceId":uid(),"requesterId":buyer_id,"command":wrong_version})
+    advance=f"UPDATE erp_stock_balance SET version=version+1 WHERE branch_id='{branch}' AND location_id='{key['locationId']}' AND item_id='{key['itemId']}';"
+    reject_sql(invalid_result(wrong_version,advance),"Count result does not match approved target and version")
+    assert_unconsumed(wrong_version)
+    assert stock(key)==[qty,version]
+    before_count=balance(key)
+    reduced=command("count",before_count[0]-1)
+    result=execute(reduced)["result"]
+    assert balance(key)==(before_count[0]-1,before_count[1]-result["costCentavos"])
+    assert int(stock(key)[1])==int(version)+1 and len(result["effects"])==1
+    assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{reduced['sourceId']}' AND quantity_delta=-1 AND resulting_version={int(version)+1} AND effect_kind='count'")=="1"
+    print("Direct SQL approved-context false count, wrong count version and wrong waste refused; rollback and legitimate count reduction PASS")
     before=balance(key); dest=balance(target)
     c=command("transfer",1,destinationLocationId=destination,expectedDestinationVersion=int(stock(target)[1]))
     result=execute(c)["result"]
@@ -101,6 +114,20 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     before=balance(key)
     original=receipts[0]["receiptId"]
     c=command("supplier_return",1,receiptId=original)
+    corrupt=command("supplier_return",1,receiptId=original)
+    post(buyer,"request-stock-operation",{"sourceId":uid(),"command":corrupt})
+    post(manager,"approve-stock-operation",{"sourceId":uid(),"requesterId":buyer_id,"command":corrupt})
+    mgr=db(f"SELECT approved_by FROM erp_finance_approval WHERE branch_id='{branch}' AND approval_id='{corrupt['approvalId']}'")
+    movement=db(f"SELECT movement_id FROM erp_receiving_report WHERE branch_id='{branch}' AND receipt_id='{original}'")
+    v=int(stock(key)[1])
+    forged=f"""INSERT INTO erp_stock_movement(branch_id,movement_id,location_id,item_id,event_source,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,original_movement_id,actor,occurred_at,reason,subject_id,approval_id,approved_by)
+    VALUES('{branch}','{uid()}','{key['locationId']}','{key['itemId']}','{corrupt['sourceId']}','supplier_return',-2,0,0,{v+1},'{movement}','{buyer_id}',now(),'Synthetic corrupt return','{corrupt['requestId']}','{corrupt['approvalId']}','{mgr}');"""
+    reject_sql(invalid_result(corrupt,forged),"Stock result quantity differs from approved command")
+    assert_unconsumed(corrupt)
+    assert balance(key)==before and int(stock(key)[1])==v
+    assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{corrupt['sourceId']}'")=="0"
+    assert db(f"SELECT count(*) FROM erp_supplier_return WHERE branch_id='{branch}' AND receipt_id='{original}'")=="0"
+    print("Corrupt approved supplier-return quantity refused at result fence; all effects rolled back PASS")
     returned=execute(c)["result"]
     assert returned["costCentavos"]==134 and balance(key)==(before[0]-1,before[1]-134)
     assert next(x for x in get(buyer,"supplier-returns") if x["receiptId"]==original)["costCentavos"]==134
@@ -115,6 +142,33 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     trial=get(buyer,f"trial-balance?from={day}&through={day}")
     for prefix in ("opening","movement","closing"):assert trial[prefix+"Debit"]==trial[prefix+"Credit"]
     stmt=get(buyer,f"party-statement?partyId={supplier}&kind=AP&from={day}&through={day}&limit=1&offset=0")
-    assert stmt["openingCentavos"]+stmt["chargesCentavos"]-stmt["settledCentavos"]==stmt["closingCentavos"]
+    assert (stmt["openingCentavos"],stmt["chargesCentavos"],stmt["settledCentavos"],stmt["closingCentavos"],stmt["entryCount"])==(0,200,100,100,2),stmt
+    page2=get(buyer,f"party-statement?partyId={supplier}&kind=AP&from={day}&through={day}&limit=1&offset=1")
+    assert len(stmt["entries"])==len(page2["entries"])==1
+    entries=stmt["entries"]+page2["entries"]
+    assert sum(x["increaseCentavos"] for x in entries)==200 and sum(x["decreaseCentavos"] for x in entries)==100
+    assert len({x["journalId"] for x in entries})==2
+    # Independent SQL oracle for every trial-balance row, not merely self-balancing totals.
+    import json
+    ledger=json.loads(db(f"""SELECT coalesce(json_agg(row_to_json(q)),'[]') FROM (
+      SELECT a.account_id AS "accountId",coalesce(sum(l.debit_centavos) FILTER(WHERE j.business_date<'{day}'),0) AS od,
+      coalesce(sum(l.credit_centavos) FILTER(WHERE j.business_date<'{day}'),0) AS oc,
+      coalesce(sum(l.debit_centavos) FILTER(WHERE j.business_date='{day}'),0) AS md,
+      coalesce(sum(l.credit_centavos) FILTER(WHERE j.business_date='{day}'),0) AS mc
+      FROM erp_account a LEFT JOIN erp_journal_line l USING(branch_id,account_id) LEFT JOIN erp_journal j USING(branch_id,journal_id)
+      WHERE a.branch_id='{branch}' GROUP BY a.account_id) q"""))
+    actual={x["accountId"]:x for x in trial["accounts"]}
+    for x in ledger:
+        opening=x["od"]-x["oc"];closing=opening+x["md"]-x["mc"]
+        if not any((opening,x["md"],x["mc"])) and x["accountId"] not in actual:continue
+        row=actual[x["accountId"]]
+        assert [row[k] for k in ("openingDebit","openingCredit","movementDebit","movementCredit","closingDebit","closingCredit")]==[max(opening,0),max(-opening,0),x["md"],x["mc"],max(closing,0),max(-closing,0)],row
+    for prefix in ("opening","movement","closing"):
+        for side in ("Debit","Credit"):
+            assert trial[prefix+side]==sum(x[prefix+side] for x in actual.values())
+    for kind,expected in (("AP",100),("AR",350)):
+        rows=[x for x in recon["controls"] if x["kind"]==kind]
+        assert rows and sum(x["outstandingCentavos"] for x in rows)==expected and sum(x["ledgerCentavos"] for x in rows)==expected,rows
+    print("Exact AP 200-100=100, AR 600-250=350, control accounts and independently queried trial balance rows/totals PASS")
     get(cashier,f"trial-balance?from={day}&through={day}",403)
     print("Named ERP count/waste independent approval and replay, positive-count refusal, complete trial balance and paginated AP statement PASS")
