@@ -71,7 +71,7 @@ public sealed partial class PostgresErpTests
                 db.Grants.Add(new(Id(),f.Actor,f.Branch,"sales","mixed-reversal-complete"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_return"));
                 db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_purchase"));
-                foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase","stock_read","stock_setup","catalog_read","catalog_write","party_read","party_write","procurement_read","finance_read","journal_read"})
+                foreach(var action in new[]{"purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","approve_purchase","stock_read","stock_setup","stock_manage","catalog_read","catalog_write","party_read","party_write","procurement_read","finance_read","journal_read"})
                     db.Grants.Add(new(Id(),f.Actor,f.Branch,"erp",action));
                 db.Grants.Add(new(Id(),f.Actor,f.Branch,"sales","menu_read"));
                 db.Sessions.Add(new(f.Session,f.Actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
