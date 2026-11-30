@@ -19,10 +19,11 @@ public static class ProductionDatabase
       (c.relname NOT IN ('sessions','named_users','branch_members','branch_features','branch_roles','role_permissions','role_assignments','audit_entries','platform_device') AND has_any_column_privilege(current_user,c.oid,'INSERT')) OR
       (c.relname NOT IN ('sessions','branch_features','branch_roles','role_assignments','platform_device','branches') AND has_any_column_privilege(current_user,c.oid,'UPDATE')) OR
       (c.relname<>'role_permissions' AND has_table_privilege(current_user,c.oid,'DELETE'))))
-    AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold)
    ) AS "Value"
    """).SingleAsync(ct);
   if(!safe)throw new InvalidOperationException("Production database privilege or recovery gate refused startup.");
   if(!await SchemaReadiness.IsReadyAsync(db,ct))throw new InvalidOperationException("Production schema not ready; run authorized offline migration.");
+  if(await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_hold) AS \"Value\"").SingleAsync(ct))
+   throw new InvalidOperationException("Production database recovery hold refused startup after privilege and schema verification.");
  }
 }

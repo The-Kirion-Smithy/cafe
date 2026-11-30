@@ -87,7 +87,7 @@ jobs:
           ulimit -c 0
           if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-operator/restored-startup.log 2>&1; then exit 1; fi
           cat ../evidence-operator/restored-startup.log
-          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-operator/restored-startup.log
+          grep -q 'Production database recovery hold refused startup after privilege and schema verification.' ../evidence-operator/restored-startup.log
           echo "Ordinary runtime refused restored database under recovery hold PASS" | tee -a ../evidence-operator/recovery.txt
       - name: Capture synthetic host log
         if: always()

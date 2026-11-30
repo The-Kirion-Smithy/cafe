@@ -1,5 +1,6 @@
 """Named ERP command/report qualification on actual HTTP."""
 from uuid import uuid4
+import subprocess
 def uid():return str(uuid4())
 def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup,customer):
     q=f"/api/v1/qualification/branches/{branch}/erp"
@@ -31,6 +32,38 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     setup("stock-key",{"key":target})
     def balance(k):
         return tuple(map(int,db(f"SELECT quantity::bigint||'|'||value_centavos FROM erp_stock_balance WHERE branch_id='{branch}' AND location_id='{k['locationId']}' AND item_id='{k['itemId']}'").split("|")))
+    # Direct SQL with a genuinely approved command: a false no-op must fail at the new result fence.
+    qty,version=stock(key)
+    false_count=command("count",float(qty)-1)
+    post(buyer,"request-stock-operation",{"sourceId":uid(),"command":false_count})
+    post(manager,"approve-stock-operation",{"sourceId":uid(),"requesterId":buyer_id,"command":false_count})
+    def reject_sql(sql,expected):
+        import os
+        probe=subprocess.run(["psql","-XqAt","-h","127.0.0.1","-U","cafe","-d","cafe_qualification","-v","ON_ERROR_STOP=1","-c",sql],env=dict(os.environ,PGPASSWORD="synthetic_ci_only"),capture_output=True,text=True)
+        assert probe.returncode!=0 and expected in probe.stderr,probe.stderr
+    def invalid_result(cmd,extra=""):
+        return f"""BEGIN;
+        UPDATE erp_finance_approval SET consumed_at=now() WHERE branch_id='{branch}' AND approval_id='{cmd['approvalId']}';
+        {extra}
+        INSERT INTO erp_stock_command_result(branch_id,request_id,source_id,journal_id,created_at) VALUES('{branch}','{cmd['requestId']}','{cmd['sourceId']}',NULL,now());
+        COMMIT;"""
+    def assert_unconsumed(cmd):
+        assert db(f"SELECT count(*) FROM erp_finance_approval WHERE branch_id='{branch}' AND approval_id='{cmd['approvalId']}' AND consumed_at IS NULL")=="1"
+        assert db(f"SELECT count(*) FROM erp_stock_command_result WHERE branch_id='{branch}' AND request_id='{cmd['requestId']}'")=="0"
+    reject_sql(invalid_result(false_count),"Count result does not match approved target and version")
+    assert_unconsumed(false_count)
+    # Use a real independent approval, but a fabricated two-unit waste for a one-unit command.
+    bad_waste=command("waste",1)
+    post(buyer,"request-stock-operation",{"sourceId":uid(),"command":bad_waste})
+    post(manager,"approve-stock-operation",{"sourceId":uid(),"requesterId":buyer_id,"command":bad_waste})
+    manager_actor=db(f"SELECT approved_by FROM erp_finance_approval WHERE branch_id='{branch}' AND approval_id='{bad_waste['approvalId']}'")
+    wrong=f"""INSERT INTO erp_stock_movement(branch_id,movement_id,location_id,item_id,event_source,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,actor,occurred_at,reason,subject_id,approval_id,approved_by)
+    VALUES('{branch}','{uid()}','{key['locationId']}','{key['itemId']}','{bad_waste['sourceId']}','waste',-2,0,0,{int(version)+1},'{buyer_id}',now(),'Synthetic invalid quantity','{bad_waste['requestId']}','{bad_waste['approvalId']}','{manager_actor}');"""
+    reject_sql(invalid_result(bad_waste,wrong),"Stock result quantity differs from approved command")
+    assert_unconsumed(bad_waste)
+    assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{bad_waste['sourceId']}'")=="0"
+    assert stock(key)==[qty,version]
+    print("Direct SQL approved-context false count and wrong waste refused; approval/result/movement rolled back PASS")
     before=balance(key); dest=balance(target)
     c=command("transfer",1,destinationLocationId=destination,expectedDestinationVersion=int(stock(target)[1]))
     result=execute(c)["result"]

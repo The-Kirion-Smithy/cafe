@@ -57,6 +57,10 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     issue={"documentId":doc,"kind":"RR","sourceId":receipt,"series":"INT-RR"}
     post(worker,"documents/issue",issue,403)
     post(doc_only,"documents/issue",issue,403)
+    other=uid()
+    db(f"""INSERT INTO branches("Id") VALUES('{other}')""")
+    supervisor.call(f"/api/v1/qualification/branches/{other}/documents/issue","POST",env(issue),403)
+    supervisor.call(f"/api/v1/qualification/branches/{other}/documents/registry",expect=403)
     get(doc_only,"documents/registry",403)
     post(supervisor,"documents/issue",dict(issue,kind="AP"),400)
     post(supervisor,"documents/issue",dict(issue,sourceId=uid()),409)
@@ -67,6 +71,7 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     post(doc_only,"documents/reprint",printcmd,403)
     first=post(supervisor,"documents/reprint",printcmd,payload=payload)["result"];data=base64.b64decode(first["base64"])
     assert hashlib.sha256(data).hexdigest().upper()==first["sha256"] and b"NON-FISCAL" in data and receipt.encode() in data
+    assert b"procurement-v1" in data and b"movement_id" not in data and b"actor" not in data and b"source_id" not in data
     assert post(supervisor,"documents/reprint",printcmd,payload=payload)["replayed"]
     assert len(get(supervisor,"documents/prints"))==1
     post(supervisor,"documents/void",{"documentId":doc,"reason":"Registry copy superseded"})
