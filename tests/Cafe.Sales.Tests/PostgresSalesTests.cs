@@ -15,6 +15,7 @@ public sealed class PostgresSalesTests
 {
     private static Guid Id()=>Guid.NewGuid();
     private static SalesRequest Request()=>new(Id(),Id().ToString("N"));
+    private static SalesRequest RecoveryRequest(Guid id)=>new(id,Id().ToString("N"));
     private static T Read<T>(MutationOutcome o)=>JsonSerializer.Deserialize<T>(o.Json,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     private sealed class Fixture : IAsyncDisposable
     {
@@ -23,6 +24,10 @@ public sealed class PostgresSalesTests
         public Guid Cashier{get;}=Id();
         public Guid Manager{get;}=Id();
         public Guid Kitchen{get;}=Id();
+        public Guid RecoveryObserver{get;}=Id();
+        public Guid ReplacementDriver{get;}=Id();
+        private Guid ObserverSession{get;}=Id();
+        private Guid ReplacementSession{get;}=Id();
         private Guid CashierSession{get;}=Id();
         private Guid ManagerSession{get;}=Id();
         private Guid KitchenSession{get;}=Id();
@@ -61,9 +66,11 @@ public sealed class PostgresSalesTests
                 await using var db=f.Db();await db.Database.MigrateAsync();
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
-                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete","confirm-delivery","booking-reserve","booking-revise","booking-cancel"}),
-                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel","physical-recovery-review","delivery-recover","delivery-rate-publish","delivery-rate-disable","delivery-assign","booking-resource-save"}),
-                    (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready","delivery-dispatch","delivery-deliver","delivery-fail"})})
+                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete","confirm-delivery","booking-reserve","booking-revise","booking-cancel","delivery-custody-resolve"}),
+                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel","physical-recovery-review","delivery-recover","delivery-rate-publish","delivery-rate-disable","delivery-assign","booking-resource-save","delivery-custody-approve"}),
+                    (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready","delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"}),
+                    (f.RecoveryObserver,f.ObserverSession,new[]{"delivery-custody-review","drawer-recovery-review"}),
+                    (f.ReplacementDriver,f.ReplacementSession,new[]{"delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"})})
                 {
                     db.Members.Add(new(f.Branch,actor,true));
                     db.Sessions.Add(new(session,actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
@@ -88,11 +95,18 @@ public sealed class PostgresSalesTests
         }
         public async Task<MutationOutcome> Call(string action,Func<SalesTransactions,BranchScope,Task<MutationOutcome>> call,Guid? actor=null,Guid? branch=null,ApprovalContext? approval=null)
         {
-            var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:KitchenSession;
+            var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:a==Kitchen?KitchenSession:a==RecoveryObserver?ObserverSession:ReplacementSession;
             await using var db=Db();var access=new BranchAccess(db);
             var scope=await access.RequireAsync(session,branch??Branch,"sales",action,default)??throw new UnauthorizedAccessException();
             var erp=new PostgresErpTransactions();
             return await call(new SalesTransactions(new PlatformTransactions(db,access,approval),erp,access,erp),scope);
+        }
+        public async Task<DrawerRecoveryIntentView> ReadRecoveryIntent(Guid operation,long version)
+        {
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(ObserverSession,Branch,"sales","drawer-recovery-review",default)??throw new UnauthorizedAccessException();
+            var erp=new PostgresErpTransactions();
+            return await new SalesTransactions(new PlatformTransactions(db,access),erp,access,erp).ReadDrawerRecoveryIntentAsync(scope,ShiftId,operation,version);
         }
         public Task<MutationOutcome> ApproveDrawer(ApproveDrawerOperation command)=>Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),command),Manager,approval:new ApprovalContext{Pending=new(command.ApprovalId,command.ShiftId,command.ShiftVersion,command.Reason,command.OperationId,command.Kind,command.AmountCentavos)});
         public async Task ApproveMixed(ReverseMixedTenders command)
@@ -570,6 +584,141 @@ public sealed class PostgresSalesTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
         Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id",("id",operation)));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
+    }
+
+    private static async Task PrepareRevokedDispatch(Fixture f)
+    {
+        await f.Open();
+        var rate=Id();await f.Call("delivery-rate-publish",(s,a)=>s.PublishDeliveryRateAsync(a,Request(),new(rate,"Local",1500)),f.Manager);
+        await f.Call("confirm-delivery",(s,a)=>s.ConfirmDeliveryAsync(a,Request(),new(f.At(1),f.SaleId,new[]{new CartLine(f.Variant,f.Revision,2)},rate,"Recipient","555","Address")));
+        await f.Intent(21500);await f.Complete(Request());await f.Ack();await f.Prepare();
+        await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,4)),f.Kitchen);
+        await f.Call("delivery-assign",(s,a)=>s.AssignDeliveryAsync(a,Request(),new(f.SaleId,1,f.Kitchen)),f.Manager);
+        await f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,Request(),new(f.SaleId,2,5,"Dispatched")),f.Kitchen);
+        await f.Sql("UPDATE branch_members SET \"Enabled\"=false WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Kitchen));
+    }
+    private static ReviewDispatchedCustody DispatchReviewCommand(Fixture f,string observation)
+        =>new(Id(),f.SaleId,3,5,f.Kitchen,observation,"RETURN-CASE-16","Independent original goods custody review");
+    private static async Task<DispatchCustodyReviewView> ObserveDispatch(Fixture f,ReviewDispatchedCustody c)
+        =>Read<DispatchCustodyReviewView>(await f.Call("delivery-custody-review",(s,a)=>s.ReviewDispatchedCustodyAsync(a,RecoveryRequest(c.ReviewId),c),f.RecoveryObserver));
+    private static ResolveRevokedDispatch Resolution(Fixture f,DispatchCustodyReviewView review)
+        =>new(Id(),f.SaleId,3,5,f.Kitchen,review.ReviewId,review.EvidenceDigest,Id());
+    private static Task<MutationOutcome> ApproveDispatch(Fixture f,ResolveRevokedDispatch c,Guid? executor=null)
+        =>f.Call("delivery-custody-approve",(s,a)=>s.ApproveRevokedDispatchAsync(a,RecoveryRequest(c.RecoveryApprovalId),new(c.RecoveryApprovalId,executor??f.Cashier,c)),f.Manager);
+    private static Task<MutationOutcome> ResolveDispatch(Fixture f,ResolveRevokedDispatch c,SalesRequest r)
+        =>f.Call("delivery-custody-resolve",(s,a)=>s.ResolveRevokedDispatchAsync(a,r,c),f.Cashier);
+
+    [Fact]
+    public async Task SR06_RevokedDispatchedDriver_UnknownAndDisputedRemainFenced()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var journals=await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-fail",(s,a)=>s.FailDeliveryAsync(a,Request(),new(f.SaleId,3,5,"Failure")),f.Kitchen));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,Request(),new(f.SaleId,3,5,"Delivery")),f.Kitchen));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),new(f.SaleId,3,5,f.ReplacementDriver,"Retry","RETURN-CASE-16")),f.Manager));
+        foreach(var observation in new[]{"Unknown","Disputed"})
+        {
+            var review=await ObserveDispatch(f,DispatchReviewCommand(f,observation));
+            Assert.Equal(observation,review.Observation);
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>ApproveDispatch(f,Resolution(f,review)));
+        }
+        var subsequent=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ApproveDispatch(f,Resolution(f,subsequent)));
+        Assert.Equal(3L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_review WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal("Ready",await f.Scalar<string>("SELECT state FROM sales_order WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(3,31500));
+        Assert.Equal(journals,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(8m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+    }
+    [Fact]
+    public async Task SR07_IndependentReturnedGoods_ResolveReplayRetry_ExactFinancialLineage()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var journalRows=await f.Scalar<string>("SELECT string_agg(to_jsonb(j)::text,';' ORDER BY journal_id) FROM erp_journal j WHERE branch_id=@b");
+        var lines=await f.Scalar<string>("SELECT string_agg(to_jsonb(l)::text,';' ORDER BY journal_id,line_no) FROM erp_journal_line l WHERE branch_id=@b");
+        var stock=await f.Scalar<string>("SELECT to_jsonb(b)::text FROM erp_stock_balance b WHERE branch_id=@b");
+        var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        var c=Resolution(f,review);await ApproveDispatch(f,c);
+        var request=RecoveryRequest(c.ResolutionId);var result=Read<ResolveDispatchResult>(await ResolveDispatch(f,c,request));
+        Assert.Equal("Failed",result.State);Assert.Equal(4L,result.DeliveryVersion);
+        Assert.True((await ResolveDispatch(f,c,request)).Replayed);
+        await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c,RecoveryRequest(c.ResolutionId)));
+        await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c with{EvidenceDigest=new string('0',64)},request));
+        Assert.Equal(f.Kitchen,await f.Scalar<Guid>("SELECT assignee_id FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal(f.Cashier,await f.Scalar<Guid>("SELECT executor_id FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(3,31500));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),new(f.SaleId,4,5,f.ReplacementDriver,"Retry","OTHER-RETURN")),f.Manager));
+        await f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),new(f.SaleId,4,5,f.ReplacementDriver,"Retry","RETURN-CASE-16")),f.Manager);
+        await f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,Request(),new(f.SaleId,5,5,"Retry")),f.ReplacementDriver);
+        await f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,Request(),new(f.SaleId,6,5,"Delivered")),f.ReplacementDriver);
+        await f.Count(3,31500);
+        Assert.Equal(journalRows,await f.Scalar<string>("SELECT string_agg(to_jsonb(j)::text,';' ORDER BY journal_id) FROM erp_journal j WHERE branch_id=@b"));
+        Assert.Equal(lines,await f.Scalar<string>("SELECT string_agg(to_jsonb(l)::text,';' ORDER BY journal_id,line_no) FROM erp_journal_line l WHERE branch_id=@b"));
+        Assert.Equal(stock,await f.Scalar<string>("SELECT to_jsonb(b)::text FROM erp_stock_balance b WHERE branch_id=@b"));
+        Assert.Equal(1500L,await f.Scalar<long>("SELECT fee_centavos FROM sales_delivery WHERE branch_id=@b"));
+    }
+    [Fact]
+    public async Task SR08_RevokedDriver_StaleWrongEvidenceAndRevokedApprovalRefused()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var raw=DispatchReviewCommand(f,"ReturnedOriginalSuitable");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ObserveDispatch(f,raw with{DeliveryVersion=2}));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-custody-review",(s,a)=>s.ReviewDispatchedCustodyAsync(a,RecoveryRequest(raw.ReviewId),raw),f.RecoveryObserver,Id()));
+        var review=await ObserveDispatch(f,raw);var c=Resolution(f,review);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ApproveDispatch(f,c with{EvidenceDigest=new string('0',64)}));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ApproveDispatch(f,c,f.RecoveryObserver));
+        await ApproveDispatch(f,c);
+        await f.Sql("UPDATE branch_members SET \"Enabled\"=false WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Manager));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ResolveDispatch(f,c,RecoveryRequest(c.ResolutionId)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+        Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
+    }
+    [Fact]
+    public async Task DrawerRecovery_ExactAppliedEvidence_AfterOriginalApprovalRevoked_StillPending()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var operation=Id();var approval=Id();
+        await f.ApproveDrawer(new(f.ShiftId,1,operation,"Expense",250,approval,"Supplies"));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),operation,"Expense",250,approval,"Supplies")));
+        await f.Sql("UPDATE branch_members SET \"Enabled\"=false WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Manager));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,Request(),new(f.At(2),operation))));
+        var intent=await f.ReadRecoveryIntent(operation,2);
+        Assert.Equal("Out",intent.Direction);Assert.Equal(250L,intent.AmountCentavos);Assert.Equal(f.Cashier,intent.OriginalActorId);
+        var c=new ReviewDrawerEffect(Id(),operation,f.ShiftId,2,intent.IntentDigest,"Applied","Out",250,null,"DRAWER-16","Independent evidence");
+        var request=RecoveryRequest(c.ReviewId);
+        var result=Read<DrawerEffectReviewView>(await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,request,c),f.RecoveryObserver));
+        Assert.Equal("Pending",result.State);
+        Assert.True((await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,request,c),f.RecoveryObserver)).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND observed_centavos=250 AND observed_direction='Out' AND observed_effect_at IS NULL"));
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,9750));
+    }
+    [Fact]
+    public async Task DrawerRecovery_WrongDigestDirectionAmount_UnknownEvidenceNeverSettles()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var operation=Id();var approval=Id();
+        await f.ApproveDrawer(new(f.ShiftId,1,operation,"CashIn",250,approval,"Float"));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),operation,"CashIn",250,approval,"Float")));
+        var intent=await f.ReadRecoveryIntent(operation,2);
+        Assert.Equal("In",intent.Direction);
+        var c=new ReviewDrawerEffect(Id(),operation,f.ShiftId,2,intent.IntentDigest,"Applied","In",250,null,"DRAWER-IN","Independent evidence");
+        foreach(var bad in new[]{c with{IntentDigest=new string('0',64)},c with{ObservedDirection="Out"},c with{ObservedCentavos=251},c with{ExpectedShiftVersion=1}})
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,RecoveryRequest(bad.ReviewId),bad),f.RecoveryObserver));
+        await f.Sql("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        var unknown=c with{Observation="Unknown",ObservedDirection=null,ObservedCentavos=null};
+        Assert.Equal("Pending",Read<DrawerEffectReviewView>(await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,RecoveryRequest(unknown.ReviewId),unknown),f.RecoveryObserver)).State);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND observed_centavos IS NULL AND observed_direction IS NULL"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,10000));
     }
 
 }

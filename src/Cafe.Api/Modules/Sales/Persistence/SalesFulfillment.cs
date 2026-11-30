@@ -52,7 +52,7 @@ public sealed partial class SalesTransactions
         if(!await w.Db.Members.AnyAsync(m=>m.BranchId==s.Branch&&m.ActorId==actor&&m.Enabled,t) ||
            !await w.Db.Features.AnyAsync(f=>f.BranchId==s.Branch&&f.Feature=="sales"&&f.Enabled,t))
             throw new UnauthorizedAccessException("Driver membership or feature unavailable");
-        foreach(var grant in new[]{"delivery-dispatch","delivery-deliver","delivery-fail"})
+        foreach(var grant in new[]{"delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"})
             if(!await IamPolicy.HasGrantAsync(w.Db,actor,s.Branch,"sales",grant,t))throw new UnauthorizedAccessException("Driver lacks effective delivery grants");
     }
     public Task<MutationOutcome> AssignDeliveryAsync(BranchScope scope,SalesRequest r,AssignDelivery c,CancellationToken ct=default)=>Run(scope,r,"delivery-assign",c.SaleId,c,async(w,s,t)=>{
@@ -83,6 +83,12 @@ public sealed partial class SalesTransactions
         var sh=await ShiftBy(s,o.Shift);Must(sh.State=="Open","Shift closed");
         await EligibleDriver(w,s,c.AssigneeId,t);
         var reason=Reason(c.Reason);var evidence=Bounded(c.ReturnEvidenceReference,160);
+        // A supervised failure is bound to its immutable dispatch review; ordinary failures remain unchanged.
+        Must(await s.One("""
+            SELECT NOT EXISTS(SELECT 1 FROM sales_delivery_recovery_resolution WHERE branch_id=@b AND sale_id=@sale AND delivery_version=@prior)
+            OR EXISTS(SELECT 1 FROM sales_delivery_recovery_resolution r JOIN sales_delivery_recovery_review e ON e.branch_id=r.branch_id AND e.review_id=r.review_id
+              WHERE r.branch_id=@b AND r.sale_id=@sale AND r.delivery_version=@prior AND e.evidence_reference=@evidence AND e.observation='ReturnedOriginalSuitable')
+            """,x=>x.GetBoolean(0),("sale",o.Id),("prior",d.Version-1),("evidence",evidence)),"Supervised retry requires original return evidence");
         // Attestation that the original goods returned to controlled custody and remain suitable
         // for retry. No new goods, stock consumption, fee, journal or fictitious fulfillment.
         await s.Change("UPDATE sales_delivery SET state='Assigned',assignee_id=@assignee,version=version+1,reason=@reason WHERE branch_id=@b AND sale_id=@sale AND state='Failed' AND version=@v",("assignee",c.AssigneeId),("reason",reason),("sale",o.Id),("v",d.Version));
