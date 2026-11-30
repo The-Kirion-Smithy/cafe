@@ -58,6 +58,61 @@ public static class PeopleDocuments
   }));
  }
  static async Task<Guid> Self(PlatformWork w,CancellationToken t){var id=await w.Db.Database.SqlQuery<Guid>($"SELECT employee_id AS \"Value\" FROM platform_employee WHERE branch_id={w.Scope.BranchId} AND actor_id={w.Scope.ActorId} AND active").SingleOrDefaultAsync(t);return id!=Guid.Empty?id:throw new UnauthorizedAccessException();}
+ // Use exactly the same canonical renderer for a new copy and replay verification.
+ static byte[] Render(string content)
+ {
+   var html="<!doctype html><html><head><meta charset=\"utf-8\"><title>Internal record</title><style>@page{size:A4;margin:15mm}body{font:12pt sans-serif}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>INTERNAL RECORD — NON-FISCAL</h1><p>Not a tax invoice or receipt. No physical print attestation.</p><pre>"+WebUtility.HtmlEncode(content)+"</pre></body></html>";
+   return Encoding.UTF8.GetBytes(html);
+ }
+ static async Task<string?> EligibleContent(PlatformWork w,Guid documentId,bool requireActive,CancellationToken t)
+ {
+  var b=w.Scope.BranchId;
+  // Closed key sets and source identity: no legacy whole-row snapshots or additional fields.
+  return await w.Db.Database.SqlQuery<string>($"""
+   SELECT jsonb_build_object('kind',kind,'series',series,'number',number,'snapshot',snapshot_json::jsonb)::text AS "Value"
+   FROM platform_document d WHERE branch_id={b} AND document_id={documentId}
+   AND snapshot_json::jsonb->>'projection'='procurement-v1'
+   AND CASE kind
+    WHEN 'PR' THEN snapshot_json::jsonb ?& ARRAY['projection','requestId','supplierId','locationId','itemId','quantity','ceilingCentavos','state'] AND (snapshot_json::jsonb-ARRAY['projection','requestId','supplierId','locationId','itemId','quantity','ceilingCentavos','state'])=jsonb_build_object() AND snapshot_json::jsonb->>'requestId'=source_id::text
+    WHEN 'PO' THEN snapshot_json::jsonb ?& ARRAY['projection','orderId','requestId','supplierId','locationId','itemId','quantity','totalCentavos'] AND (snapshot_json::jsonb-ARRAY['projection','orderId','requestId','supplierId','locationId','itemId','quantity','totalCentavos'])=jsonb_build_object() AND snapshot_json::jsonb->>'orderId'=source_id::text
+    WHEN 'RR' THEN snapshot_json::jsonb ?& ARRAY['projection','receiptId','orderId','supplierId','quantity','costCentavos','businessDate'] AND (snapshot_json::jsonb-ARRAY['projection','receiptId','orderId','supplierId','quantity','costCentavos','businessDate'])=jsonb_build_object() AND snapshot_json::jsonb->>'receiptId'=source_id::text
+    ELSE false END
+   AND (NOT {requireActive} OR NOT EXISTS(SELECT 1 FROM platform_document_void v WHERE v.branch_id=d.branch_id AND v.document_id=d.document_id))
+   """).SingleOrDefaultAsync(t);
+ }
+ internal static async Task RequireEligibleReplay(PlatformWork w,MutationIdentity identity,MutationReceipt prior,CancellationToken t)
+ {
+  // The generic transaction has already rechecked live document and source-read permissions
+  // and all receipt identity fields. Never return historic bytes without reconstructing them.
+  if(!Guid.TryParseExact(identity.Resource,"D",out var resource))throw new UnauthorizedAccessException();
+  try
+  {
+   using var parsed=JsonDocument.Parse(prior.Result);var row=parsed.RootElement;
+   if(identity.Operation=="reprint")
+   {
+    var doc=row.GetProperty("documentId").GetGuid();var b=w.Scope.BranchId;
+    var content=await EligibleContent(w,doc,true,t);
+    if(content is null)throw new UnauthorizedAccessException();
+    var bytes=Render(content);var digest=Convert.ToHexString(SHA256.HashData(bytes));
+    if(!await Exists(w,$"SELECT EXISTS(SELECT 1 FROM platform_document_print WHERE branch_id={b} AND print_id={resource} AND document_id={doc} AND actor={w.Scope.ActorId} AND sha256={digest}) AS \"Value\"",t))throw new UnauthorizedAccessException();
+    var expected=JsonSerializer.Serialize(new{printId=resource,documentId=doc,sha256=digest,mediaType="text/html",base64=Convert.ToBase64String(bytes)},Json);
+    if(!string.Equals(expected,prior.Result,StringComparison.Ordinal))throw new UnauthorizedAccessException();
+   }
+   else if(identity.Operation is "issue" or "void")
+   {
+    var content=await EligibleContent(w,resource,false,t);
+    if(content is null)throw new UnauthorizedAccessException();
+    using var current=JsonDocument.Parse(content);var d=current.RootElement;
+    var expected=identity.Operation=="issue"
+     ?JsonSerializer.Serialize(new{documentId=resource,series=d.GetProperty("series").GetString(),number=d.GetProperty("number").GetInt64(),classification="INTERNAL NON-FISCAL"},Json)
+     :JsonSerializer.Serialize(new{documentId=resource,state="Voided",financialEffect=false},Json);
+    if(!string.Equals(expected,prior.Result,StringComparison.Ordinal))throw new UnauthorizedAccessException();
+   }
+   else throw new UnauthorizedAccessException();
+  }
+  catch(Exception e) when(e is JsonException or KeyNotFoundException or FormatException or InvalidOperationException)
+  {throw new UnauthorizedAccessException("Document receipt is not eligible for replay.");}
+ }
  public static void Map(RouteGroupBuilder q)
  {
   var p=q.MapGroup("/people");
@@ -134,9 +189,8 @@ public static class PeopleDocuments
   });
   Write<Print>(d,"documents","reprint","reprint",c=>c.PrintId,async(w,c,t)=>{
    var b=w.Scope.BranchId;var reason=Bounded(c.Reason,500);
-   var content=await w.Db.Database.SqlQuery<string>($"SELECT jsonb_build_object('kind',kind,'series',series,'number',number,'snapshot',snapshot_json::jsonb)::text AS \"Value\" FROM platform_document WHERE branch_id={b} AND document_id={c.DocumentId} AND kind IN ('PR','PO','RR') AND snapshot_json::jsonb->>'projection'='procurement-v1' AND NOT EXISTS(SELECT 1 FROM platform_document_void v WHERE v.branch_id={b} AND v.document_id={c.DocumentId})").SingleAsync(t);
-   var html="<!doctype html><html><head><meta charset=\"utf-8\"><title>Internal record</title><style>@page{size:A4;margin:15mm}body{font:12pt sans-serif}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>INTERNAL RECORD — NON-FISCAL</h1><p>Not a tax invoice or receipt. No physical print attestation.</p><pre>"+WebUtility.HtmlEncode(content)+"</pre></body></html>";
-   var bytes=Encoding.UTF8.GetBytes(html);var digest=Convert.ToHexString(SHA256.HashData(bytes));
+   var content=await EligibleContent(w,c.DocumentId,true,t)??throw new InvalidOperationException();
+   var bytes=Render(content);var digest=Convert.ToHexString(SHA256.HashData(bytes));
    await Change(w,$"INSERT INTO platform_document_print VALUES({b},{c.PrintId},{c.DocumentId},{w.Scope.ActorId},{reason},{digest},now())",t);
    return new{c.PrintId,c.DocumentId,sha256=digest,mediaType="text/html",base64=Convert.ToBase64String(bytes)};
   });

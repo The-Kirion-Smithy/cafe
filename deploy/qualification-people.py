@@ -72,10 +72,13 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     first=post(supervisor,"documents/reprint",printcmd,payload=payload)["result"];data=base64.b64decode(first["base64"])
     assert hashlib.sha256(data).hexdigest().upper()==first["sha256"] and b"NON-FISCAL" in data and receipt.encode() in data
     assert b"procurement-v1" in data and b"movement_id" not in data and b"actor" not in data and b"source_id" not in data
-    assert post(supervisor,"documents/reprint",printcmd,payload=payload)["replayed"]
+    replay=post(supervisor,"documents/reprint",printcmd,payload=payload)
+    assert replay["replayed"] and replay["result"]==first
+    post(doc_only,"documents/reprint",printcmd,403,payload=payload)
     assert len(get(supervisor,"documents/prints"))==1
     post(supervisor,"documents/void",{"documentId":doc,"reason":"Registry copy superseded"})
     post(supervisor,"documents/reprint",dict(printcmd,printId=uid()),409)
+    post(supervisor,"documents/reprint",printcmd,403,payload=payload)
     assert get(supervisor,"documents/registry")[0]["state"]=="Voided"
     assert db(f"SELECT count(*) FROM erp_receiving_report WHERE branch_id='{branch}' AND receipt_id='{receipt}'")=="1"
     owner.call(iam+"/features/people","PUT",{"enabled":False},204);get(supervisor,"people/employees",403)

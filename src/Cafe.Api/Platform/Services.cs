@@ -32,6 +32,14 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
    {
     var prior=matches[0];
     if(prior.Key!=identity.Key || prior.ActorId!=scope.ActorId || prior.Resource!=identity.Resource || prior.SourceId!=identity.SourceId || prior.Digest!=identity.Digest) throw new MutationConflictException();
+    if(scope.Feature=="documents")
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+     await PeopleDocuments.RequireEligibleReplay(w,identity,prior,token);
+#else
+     throw new UnauthorizedAccessException();
+#endif
+    }
     return new MutationOutcome(prior.Result,true);
    }
    var result=await operation(w,token);
