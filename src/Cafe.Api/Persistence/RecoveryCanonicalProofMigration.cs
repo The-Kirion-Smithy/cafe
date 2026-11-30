@@ -99,6 +99,23 @@ public sealed class RecoveryCanonicalProofMigration:Migration
  IF p.result_json::jsonb IS DISTINCT FROM expected THEN RAISE EXCEPTION 'RF01 canonical result mismatch'; END IF;
  RETURN NULL;
  END $$;
+ CREATE FUNCTION rf01_check_tagged_write() RETURNS trigger LANGUAGE plpgsql AS $$
+ DECLARE p platform_recovery_proof%ROWTYPE;
+ BEGIN
+ IF TG_TABLE_NAME='mutation_receipts' THEN
+  SELECT * INTO p FROM platform_recovery_proof q WHERE q.branch_id=NEW."BranchId" AND q.actor_id=NEW."ActorId" AND q.source_id=NEW."SourceId" AND q.resource=NEW."Resource" AND q.key=NEW."Key" AND NEW."Operation"='sales.'||q.action||'.'||q.action AND q.command_digest=NEW."Digest" AND q.result_json=NEW."Result";
+ ELSIF TG_TABLE_NAME='audit_entries' THEN
+  SELECT * INTO p FROM platform_recovery_proof q WHERE q.branch_id=NEW."BranchId" AND q.actor_id=NEW."ActorId" AND q.action=NEW."Action" AND q.resource=NEW."EntityId"
+  AND ((NEW."Entity"='mutation' AND q.key=NEW."Correlation" AND q.command_digest=NEW."Reason") OR (NEW."Entity" IN ('sales.'||q.action,'sales.delivery-custody-resolved') AND q.source_id::text=NEW."Correlation"));
+ ELSE
+  SELECT * INTO p FROM platform_recovery_proof q WHERE q.branch_id=NEW."BranchId" AND q.action='delivery-custody-resolve' AND q.source_id::text=NEW."Payload"::jsonb->>'resolutionId' AND q.resource=NEW."Payload"::jsonb->>'saleId';
+ END IF;
+ IF NOT FOUND OR p.created_xid<>pg_current_xact_id() OR p.created_xid<>NEW.recovery_xid THEN RAISE EXCEPTION 'RF01 orphan or prior-transaction recovery lineage'; END IF;
+ RETURN NULL;
+ END $$;
+ CREATE CONSTRAINT TRIGGER zz_rf01_tagged_receipt AFTER INSERT ON mutation_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.recovery_xid IS NOT NULL) EXECUTE FUNCTION rf01_check_tagged_write();
+ CREATE CONSTRAINT TRIGGER zz_rf01_tagged_audit AFTER INSERT ON audit_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.recovery_xid IS NOT NULL) EXECUTE FUNCTION rf01_check_tagged_write();
+ CREATE CONSTRAINT TRIGGER zz_rf01_tagged_outbox AFTER INSERT ON outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.recovery_xid IS NOT NULL) EXECUTE FUNCTION rf01_check_tagged_write();
  CREATE CONSTRAINT TRIGGER zz_rf01_proof AFTER INSERT ON platform_recovery_proof DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rf01_check_proof();
  CREATE CONSTRAINT TRIGGER zz_rf01_review AFTER INSERT ON sales_delivery_recovery_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rf01_check_proof();
  CREATE CONSTRAINT TRIGGER zz_rf01_approval AFTER INSERT ON sales_delivery_recovery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION rf01_check_proof();
