@@ -34,7 +34,7 @@ export function App(){
  useEffect(()=>{void refresh();return()=>{generation.current++;};},[refresh]);
  useEffect(()=>{const update=()=>{setRoute(readRoute());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
  useEffect(()=>{if(!session||busy)return;const focus=()=>{void refresh();};const timer=window.setInterval(focus,60000);window.addEventListener('focus',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);};},[session,busy,refresh]);
- async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);await refresh();location.hash='/owner';}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
+ async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);await refresh();if(readRoute()==='login')location.hash='/owner';}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
  async function logout(){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.logout();clear();location.hash='/login';}catch(e){clear();setError('Sign-out not confirmed. '+reason(e));location.hash='/login';}finally{authBusy.current=false;setBusy(false);}}
  async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id)setEffective(e);}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
  const branch=branches.find(b=>b.branchId===branchId);
@@ -49,8 +49,9 @@ export function App(){
  if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
  else if(loading)view=<section className="panel" aria-busy="true">Checking session…</section>;
  else if(!session)view=<Login onLogin={login} busy={busy} error={error}/>;
+ else if(route==='admin'&&branch&&effective&&!admin)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
  else if(!branch||!effective)view=<section className="panel"><h2>Branch access</h2><p>{error||'Select an authorized branch to load effective permissions.'}</p><button className="secondary" onClick={()=>void refresh()}>Refresh access</button></section>;
- else if(restricted)view=<Note title="Access denied">Administration requires an effective IAM admin grant.</Note>;
+ else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
  else if(route==='admin')view=<Administration key={branchId} branch={branchId} refresh={refresh} onError={onError}/>;
  else if(Qualification&&qualification&&((route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;

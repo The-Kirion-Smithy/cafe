@@ -32,8 +32,8 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  const ownerData=await (await page.request.get('/api/v1/platform/branches/'+branch+'/iam')).json();const protectedOwner=ownerData.members.find((m:{isOwner:boolean})=>m.isOwner);const createdRole=ownerData.roles.find((r:{name:string})=>r.name===name);expect(protectedOwner).toBeTruthy();expect(createdRole).toBeTruthy();
  expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/members/'+protectedOwner.actorId+'/role',{headers:{'X-CSRF-TOKEN':csrf.token},data:{roleId:createdRole.roleId}})).status()).toBe(403);
  const ctx=await browser.newContext({baseURL:base,ignoreHTTPSErrors:new URL(base).hostname==='localhost'});try{
-  const cashier=await ctx.newPage();await cashier.goto('/#/login');await cashier.getByLabel('Username',{exact:true}).fill(user);await cashier.getByLabel('Password',{exact:true}).fill(secret);await cashier.getByRole('button',{name:'Sign in',exact:true}).click();await expect(cashier.getByRole('button',{name:'Sign out'})).toBeVisible();
-  await cashier.goto('/#/admin');await expect(cashier.getByText('Access denied')).toBeVisible();
+  const cashier=await ctx.newPage();await cashier.goto('/#/login');await cashier.getByLabel('Username',{exact:true}).fill(user);await cashier.getByLabel('Password',{exact:true}).fill(secret);await cashier.getByRole('button',{name:'Sign in',exact:true}).click();await expect(cashier.getByRole('button',{name:'Sign out'})).toBeEnabled();
+  await cashier.goto('/#/admin');await expect(cashier).toHaveURL(/#\/admin$/);await expect(cashier.getByText('Access denied',{exact:true})).toBeVisible();await expect(cashier.getByText('Role permissions')).toHaveCount(0);
   expect((await ctx.request.get('/api/v1/platform/branches/'+branch+'/iam')).status()).toBe(403);
   await cashier.getByRole('button',{name:'Sign out'}).click();await expect(cashier.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();
   expect((await ctx.request.get('/api/v1/auth/session')).status()).toBe(401);
