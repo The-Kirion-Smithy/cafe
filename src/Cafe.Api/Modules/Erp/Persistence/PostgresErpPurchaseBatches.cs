@@ -41,6 +41,12 @@ public sealed partial class PostgresErpTransactions
             await s.Changed("INSERT INTO erp_procurement_batch_line(branch_id,batch_id,line_id,ordinal) VALUES(@branch,@batch,@id,@ordinal)",
                 ("batch",id),("id",lines[i]),("ordinal",i+1));
     }
+    private static async Task FreshBatchSources(Sql s,IEnumerable<Guid> sources)
+    {
+        foreach(var source in sources)
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_operation_receipt WHERE branch_id=@branch AND source_event_id=@source)",r=>r.GetBoolean(0),("source",source)))
+                throw new InvalidOperationException("Batch line source already used; retry original parent command");
+    }
     private static async Task RequireUngrouped(Sql s,Guid id,bool inBatch)
     {
         if(!inBatch&&await s.One("SELECT EXISTS(SELECT 1 FROM erp_procurement_batch_line WHERE branch_id=@branch AND line_id=@id)",r=>r.GetBoolean(0),("id",id)))
@@ -57,6 +63,7 @@ public sealed partial class PostgresErpTransactions
             throw new ArgumentException("One supplier and distinct stock keys required");
         c=c with{Lines=lines};
         return Execute(w,"proc_batch_request",c.SourceId,c,async s=>{
+            await FreshBatchSources(s,lines.Select(x=>x.SourceId));
             foreach(var line in lines)await CreateRequestAsync(w,line,ct);
             await AddBatch(s,c.BatchId,"request",null,c.SourceId,c.SupplierId,lines.Select(x=>x.RequestId).ToArray());
             return Document();
@@ -70,6 +77,7 @@ public sealed partial class PostgresErpTransactions
         BatchIds(c.SourceId,c.BatchId,lines.Select(x=>x.SourceId).ToArray(),lines.Select(x=>x.RequestId).ToArray());
         c=c with{Lines=lines};
         return Execute(w,"proc_batch_approve",c.SourceId,c,async s=>{
+            await FreshBatchSources(s,lines.Select(x=>x.SourceId));
             await LoadBatch(s,c.BatchId,"request");
             MatchBatchLines(await BatchLines(s,c.BatchId),lines.Select(x=>x.RequestId).ToArray(),true);
             foreach(var line in lines)await ApproveRequestCore(w,line,true,ct);
@@ -84,6 +92,7 @@ public sealed partial class PostgresErpTransactions
         BatchIds(c.SourceId,c.BatchId,lines.Select(x=>x.SourceId).ToArray(),lines.Select(x=>x.OrderId).ToArray());
         c=c with{Lines=lines};
         return Execute(w,"proc_batch_order",c.SourceId,c,async s=>{
+            await FreshBatchSources(s,lines.Select(x=>x.SourceId));
             var b=await LoadBatch(s,c.RequestBatchId,"request");
             MatchBatchLines(await BatchLines(s,c.RequestBatchId),lines.Select(x=>x.RequestId).ToArray(),true);
             foreach(var line in lines)await CreateOrderCore(w,line,true,ct);
@@ -100,17 +109,19 @@ public sealed partial class PostgresErpTransactions
         if(lines.Select(x=>x.BusinessDate).Distinct().Count()!=1)throw new ArgumentException("One business date per receipt batch required");
         c=c with{Lines=lines};
         return Execute(w,"proc_batch_receipt",c.SourceId,c,async s=>{
+            await FreshBatchSources(s,lines.Select(x=>x.SourceId));
             var b=await LoadBatch(s,c.OrderBatchId,"order");
             MatchBatchLines(await BatchLines(s,c.OrderBatchId),lines.Select(x=>x.OrderId).ToArray(),false);
-            var effects=new List<StockEffect>();long cost=0;
+            var effects=new List<StockEffect>();var journals=new List<Guid>();long cost=0;
             foreach(var line in lines)
             {
                 var result=await ReceiveOrderCore(w,line,true,ct);
                 effects.AddRange(result.Effects);cost=checked(cost+result.CostCentavos);
+                if(result.JournalId is Guid journal)journals.Add(journal);
             }
             await AddBatch(s,c.BatchId,"receipt",c.OrderBatchId,c.SourceId,b.Supplier,lines.Select(x=>x.ReceiptId).ToArray());
             // Each receipt line owns its exact historical journal; never invent a header journal.
-            return new(effects,null,cost);
+            return new(effects,null,cost){RelatedJournalIds=journals.AsReadOnly()};
         },ct);
     }
     public Task<List<PurchaseBatchRow>> PurchaseBatchesAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
