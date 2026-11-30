@@ -67,4 +67,77 @@ public sealed partial class PostgresErpTransactions
             """,r=>new StatementEntry(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),Day(r,4),r.GetInt64(5),r.GetInt64(6)),args.Concat(Page(limit,offset)).ToArray());
         return new(party,name,kind,from,through,totals.Opening,totals.Charges,totals.Settled,totals.Opening+totals.Charges-totals.Settled,totals.Count,rows);
     }
+
+    public Task<List<SupplierReturnRow>> SupplierReturnsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        Scope(w,"procurement_read");
+        return new Sql(w,ct).Read("""
+            SELECT sr.return_id,sr.receipt_id,rr.supplier_id,sr.quantity,sr.cost_centavos,sr.movement_id,sr.journal_id,sr.business_date
+            FROM erp_supplier_return sr JOIN erp_receiving_report rr USING(branch_id,receipt_id)
+            WHERE sr.branch_id=@branch ORDER BY sr.created_at DESC,sr.return_id LIMIT @limit OFFSET @offset
+            """,r=>new SupplierReturnRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetDecimal(3),r.GetInt64(4),r.GetGuid(5),NullableGuid(r,6),Day(r,7)),Page(limit,offset));
+    }
+
+    public async Task<LedgerReconciliationReport> LedgerReconciliationAsync(PlatformWork w,CancellationToken ct)
+    {
+        Scope(w,"journal_read");
+        var s=new Sql(w,ct);
+        // Current all-posted snapshot, not an arbitrary historical inventory valuation.
+        var stock=await s.One("""
+            WITH movements AS (
+                SELECT location_id,item_id,sum(quantity_delta) qty,sum(reserved_delta) reserved,sum(value_delta_centavos) value
+                FROM erp_stock_movement WHERE branch_id=@branch GROUP BY location_id,item_id
+            ), balances AS (
+                SELECT location_id,item_id,quantity,reserved,value_centavos FROM erp_stock_balance WHERE branch_id=@branch
+            )
+            SELECT COALESCE(sum(b.value_centavos),0),COALESCE(sum(m.value),0),
+                count(*) FILTER(WHERE COALESCE(b.quantity,0)<>COALESCE(m.qty,0)
+                    OR COALESCE(b.reserved,0)<>COALESCE(m.reserved,0) OR COALESCE(b.value_centavos,0)<>COALESCE(m.value,0))::int
+            FROM balances b FULL JOIN movements m USING(location_id,item_id)
+            """,r=>(Balance:r.GetDecimal(0),Movement:r.GetDecimal(1),Mismatch:r.GetInt32(2)));
+        var inventory=await s.Read("""
+            SELECT p.debit_account_id,COALESCE((SELECT sum(l.debit_centavos::numeric-l.credit_centavos) FROM erp_journal_line l
+                WHERE l.branch_id=p.branch_id AND l.account_id=p.debit_account_id),0)
+            FROM erp_posting_map p WHERE p.branch_id=@branch AND p.posting_type='inventory_receipt' AND p.policy_approved
+            """,r=>(Account:r.GetGuid(0),Balance:r.GetDecimal(1)));
+        // Distinct historical stock account identities; do not hide mapping drift under a net total.
+        var historical=await s.One("""
+            SELECT count(DISTINCT l.account_id)::int FROM erp_stock_movement m
+            JOIN erp_journal_line l ON l.branch_id=m.branch_id AND l.journal_id=m.journal_id
+            WHERE m.branch_id=@branch AND ((m.value_delta_centavos>0 AND l.debit_centavos>0) OR
+                (m.value_delta_centavos<0 AND l.credit_centavos>0))
+            """,r=>r.GetInt32(0));
+        const string control="""
+            WITH documents AS (
+                SELECT d.kind,d.document_id,d.outstanding_centavos,
+                    (SELECT CASE WHEN count(*)=1 THEN (array_agg(l.account_id))[1] ELSE NULL END
+                     FROM erp_journal_line l WHERE l.branch_id=d.branch_id AND l.journal_id=d.journal_id
+                     AND ((d.kind='AP' AND l.credit_centavos>0) OR (d.kind='AR' AND l.debit_centavos>0))) account_id
+                FROM erp_open_document d WHERE d.branch_id=@branch
+            ), keys AS (
+                SELECT kind,account_id FROM documents WHERE account_id IS NOT NULL
+                UNION
+                SELECT CASE WHEN posting_type='ap_invoice' THEN 'AP' ELSE 'AR' END,
+                    CASE WHEN posting_type='ap_invoice' THEN credit_account_id ELSE debit_account_id END
+                FROM erp_posting_map WHERE branch_id=@branch AND policy_approved AND posting_type IN ('ap_invoice','ar_invoice')
+            )
+            """;
+        var controls=await s.Read(control+"""
+            SELECT k.kind,k.account_id,a.code,COALESCE((SELECT sum(d.outstanding_centavos) FROM documents d
+                 WHERE d.kind=k.kind AND d.account_id=k.account_id),0),
+                COALESCE((SELECT sum(CASE WHEN k.kind='AP' THEN l.credit_centavos::numeric-l.debit_centavos
+                    ELSE l.debit_centavos::numeric-l.credit_centavos END)
+                    FROM erp_journal_line l WHERE l.branch_id=@branch AND l.account_id=k.account_id),0),
+                EXISTS(SELECT 1 FROM keys other WHERE other.account_id=k.account_id AND other.kind<>k.kind)
+            FROM keys k JOIN erp_account a ON a.branch_id=@branch AND a.account_id=k.account_id ORDER BY k.kind,a.code
+            """,r=>new ControlReconciliationRow(r.GetString(0),r.GetGuid(1),r.GetString(2),r.GetDecimal(3),r.GetDecimal(4),r.GetBoolean(5)));
+        var unlinked=await s.One(control+"SELECT count(*)::int FROM documents WHERE account_id IS NULL",r=>r.GetInt32(0));
+        var drawer=await s.One("""
+            SELECT count(*)::int FROM sales_drawer_operation d WHERE d.branch_id=@branch AND d.state='Applied'
+                AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=d.branch_id AND j.source_event_id=d.operation_id
+                  AND j.subject_id=d.operation_id AND j.posting_type IN ('drawer_cash_in','drawer_cash_out','drawer_drop','cash_expense'))
+            """,r=>r.GetInt32(0));
+        return new(stock.Balance,stock.Movement,stock.Mismatch,inventory.Count==1?inventory[0].Account:null,
+            inventory.Count==1?inventory[0].Balance:null,historical,unlinked,drawer,controls);
+    }
 }
