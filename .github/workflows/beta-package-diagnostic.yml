@@ -38,6 +38,7 @@ jobs:
             sha256sum "combined/$p" >> evidence-package/overlay-hashes.txt
           done < evidence-package/overlay.txt
           cd combined
+          python3 deploy/beta/validate-operational-plan.py | tee ../evidence-package/operational-plan-static.txt
           bash deploy/beta/package.sh --restricted-ci-only "cafe-beta-r1-restricted-${GITHUB_SHA:0:12}" "$PWD/../server-package" "$PWD/../evidence-package/donor-trees.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

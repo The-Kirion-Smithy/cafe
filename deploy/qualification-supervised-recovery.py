@@ -18,7 +18,7 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     financial=("sales_order","sales_tender","sales_cash_movement","erp_stock_balance","erp_stock_movement","erp_journal","erp_journal_line")
     recovery=("platform_recovery_proof","sales_delivery","sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review")
     def stamp():
-        return snapshot(financial+recovery)+[db(f"""SELECT row_to_json(t)::text FROM {t} t WHERE "BranchId"='{branch}' ORDER BY row_to_json(t)::text""") for t in ("mutation_receipts","audit_entries","outbox")]
+        return snapshot(financial+recovery+("branch_sequences",))+[db(f"""SELECT row_to_json(t)::text FROM {t} t WHERE "BranchId"='{branch}' ORDER BY row_to_json(t)::text""") for t in ("mutation_receipts","audit_entries","outbox")]
     def refused(sql,msg):
         before=stamp()
         reject(sql,msg)
@@ -65,10 +65,10 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     refused(f"""INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
     SELECT branch_id,'{uid()}',sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,now() FROM sales_delivery_recovery_review WHERE branch_id='{branch}' AND review_id='{rid}'""","Recovery review requires same-transaction receipt and audit")
     observer=owner.call("/api/v1/auth/session")["actorId"]
-    for mode,msg in (("digest","RF01 canonical command digest mismatch"),("result","RF01 canonical result mismatch"),("version","RF01 dispatch review canonical lineage mismatch"),("branch","RF01 dispatch review canonical lineage mismatch"),("evidence","RF01 dispatch review canonical lineage mismatch")):
+    for mode,msg in (("digest","RF01 canonical command digest mismatch"),("result","RF01 canonical result mismatch"),("version","RF01 dispatch review canonical lineage mismatch"),("branch","RF01 dispatch review canonical lineage mismatch"),("evidence","RF01 dispatch review canonical lineage mismatch"),("actor","RF01 dispatch review canonical lineage mismatch")):
         fake=uid();k=uid();raw=dict(review,reviewId=fake);canonical=dict(raw)
         if mode=="version":raw["deliveryVersion"]=canonical["deliveryVersion"]=4
-        e=compact(dict(branch=uid() if mode=="branch" else branch,observer=observer,command=canonical))
+        e=compact(dict(branch=uid() if mode=="branch" else branch,observer=driver_id if mode=="actor" else observer,command=canonical))
         digest=hashtext(compact(raw)) if mode!="digest" else "A"*64
         ed=hashtext(e) if mode!="evidence" else "B"*64
         result=compact(dict(reviewId=fake,saleId=sale,deliveryVersion=3,observation=review["observation"],evidenceDigest=ed,**({"forged":True} if mode=="result" else {})))
@@ -97,6 +97,24 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     refused(f"UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id='{branch}' AND approval_id='{aid}'","Recovery approval consumed without exact resolution")
     refused(f"""INSERT INTO sales_delivery_recovery_resolution(branch_id,resolution_id,approval_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,executor_id,created_at)
     VALUES('{branch}','{cmd['resolutionId']}','{aid}','{rid}','{sale}',3,{sv},'{driver_id}','{executor_id}',now())""","Recovery resolution requires exact current consumed approval")
+    # Coherent 02400 resolution rows with deliberately wrong result, audit or outbox.
+    src=cmd["resolutionId"];action="delivery-custody-resolve"
+    raw=compact(cmd);e=compact(dict(branch=branch,executor=executor_id,command=cmd));digest=hashtext(raw)
+    for mode,msg in (("outbox","RF01 exact resolution audit and outbox lineage required"),("audit","RF01 exact resolution audit and outbox lineage required"),("result","RF01 canonical result mismatch")):
+        k=uid()
+        result=compact(dict(resolutionId=src,saleId=sale,deliveryVersion=4,saleVersion=sv,state="Delivered" if mode=="result" else "Failed"))
+        detail=compact(dict(resolutionId=src,reviewId=rid,recoveryApprovalId=aid,originalAssignee=driver_id,executor=executor_id,priorVersion=4 if mode=="audit" else 3))
+        event=compact(dict(saleId=sale,state="Delivered" if mode=="outbox" else "Failed",resolutionId=src))
+        rows=f"""
+        UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id='{branch}' AND approval_id='{aid}';
+        INSERT INTO sales_delivery_recovery_resolution(branch_id,resolution_id,approval_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,executor_id,created_at)
+        VALUES('{branch}','{src}','{aid}','{rid}','{sale}',3,{sv},'{driver_id}','{executor_id}',now());
+        UPDATE sales_delivery SET state='Failed',version=version+1,reason='Supervised original suitable goods returned' WHERE branch_id='{branch}' AND sale_id='{sale}';
+        INSERT INTO audit_entries("Id","ActorId","BranchId","Feature","Action","Entity","EntityId","Reason","Correlation","OccurredAt") VALUES('{uid()}','{executor_id}','{branch}','sales','{action}','sales.delivery-custody-resolved','{sale}',{literal(detail)},'{src}',now());
+        WITH seq AS (UPDATE branch_sequences SET last_sequence=last_sequence+1 WHERE branch_id='{branch}' RETURNING last_sequence)
+        INSERT INTO outbox("Id","BranchId","Sequence","Type","Payload","OccurredAt") SELECT '{uid()}','{branch}',last_sequence,'sales.delivery-failed',{literal(event)},now() FROM seq;
+        """
+        refused("BEGIN;"+rows+tags(executor_id,action,src,sale,k,digest,result)+old_check(executor_id,action,src,sale)+proof(executor_id,action,src,sale,k,raw,digest,e,result)+"SET CONSTRAINTS ALL IMMEDIATE; COMMIT;",msg)
     fin=snapshot(financial);payload=env(cmd,cmd["resolutionId"])
     post(cashier,"delivery-custody-resolve",cmd,403,payload)
     post(executor,"delivery-custody-resolve",dict(cmd,evidenceDigest="D"*64),409)
@@ -104,6 +122,16 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     result=post(executor,"delivery-custody-resolve",cmd,payload=payload)["result"]
     assert result["state"]=="Failed" and result["deliveryVersion"]==4
     assert post(executor,"delivery-custody-resolve",cmd,payload=payload)["replayed"] and snapshot(financial)==fin
+    assert db(f"SELECT platform_recovery_receipt('{branch}','{executor_id}','{src}','{sale}','{action}')")=="f"
+    # Reusing actual committed audit/outbox identity in a new transaction cannot
+    # create a fresh recovery token or advance the outbox sequence.
+    refused(f"""INSERT INTO audit_entries("Id","ActorId","BranchId","Feature","Action","Entity","EntityId","Reason","Correlation","OccurredAt")
+      SELECT '{uid()}',"ActorId","BranchId","Feature","Action","Entity","EntityId","Reason","Correlation",now() FROM audit_entries
+      WHERE "BranchId"='{branch}' AND "Entity"='sales.delivery-custody-resolved' AND "Correlation"='{src}'""","RF01 orphan or prior-transaction recovery lineage")
+    refused(f"""BEGIN; WITH seq AS (UPDATE branch_sequences SET last_sequence=last_sequence+1 WHERE branch_id='{branch}' RETURNING last_sequence)
+      INSERT INTO outbox("Id","BranchId","Sequence","Type","Payload","OccurredAt") SELECT '{uid()}',o."BranchId",seq.last_sequence,o."Type",o."Payload",now()
+      FROM outbox o CROSS JOIN seq WHERE o."BranchId"='{branch}' AND o."Type"='sales.delivery-failed' AND o."Payload"::jsonb->>'resolutionId'='{src}'; SET CONSTRAINTS ALL IMMEDIATE; COMMIT;""","RF01 orphan or prior-transaction recovery lineage")
+    print("RF01 wrong observer and fully forged resolution result/audit/outbox rejected; prior-transaction committed audit/outbox reuse and sequence rollback PASS")
     refused(f"UPDATE sales_delivery_recovery_review SET reason='Changed' WHERE branch_id='{branch}' AND review_id='{rid}'","Recovery evidence immutable")
     refused(f"UPDATE sales_delivery_recovery_resolution SET sale_version=sale_version+1 WHERE branch_id='{branch}' AND resolution_id='{cmd['resolutionId']}'","Recovery resolution immutable")
     manager_id=manager.call("/api/v1/auth/session")["actorId"]

@@ -77,3 +77,6 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
     f.write("All restored credentials revoked; recovery hold active.\n")
 print("Populated PostgreSQL backup/restore exact row hashes, tamper/source refusal and recovery fence PASS")
 PY
+
+# Only synthetic counts and deterministic hashes, no row values.
+cat "$evidence/restore-row-hashes.txt"

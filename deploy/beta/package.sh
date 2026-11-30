@@ -22,7 +22,7 @@ docker build --build-arg NODE_BASE="$node" --build-arg SDK_BASE="$sdk" --build-a
 id=$(docker image inspect --format '{{.Id}}' "$image")
 arch=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
 docker save "$image" | gzip -n > "$dest/server-image.tar.gz"
-cp deploy/beta/{compose.yaml,README.md} "$dest/"
+cp deploy/beta/{compose.yaml,README.md,OPERATIONAL-HOST-DESIGN.md,operational-allowlist.json} "$dest/"
 cp deploy/{database-roles-prepare.sql,database-roles-grant.sql,database-recovery.sh,verify-database-privileges.sh} "$dest/"
 cp "$pins" "$dest/donor-trees.txt"
 printf 'VERSION=%s\nCAFE_SERVER_IMAGE=%s\nCAFE_POSTGRES_IMAGE=%s\nSERVER_IMAGE_ID=%s\nARCHITECTURE=%s\nNODE_BASE=%s\nSDK_BASE=%s\nRUNTIME_BASE=%s\nAUTHORITY=%s\nSCOPE=restricted-platform-only\n' "$version" "$image" "$pg" "$id" "$arch" "$node" "$sdk" "$runtime" "8932865cf1e0093e46c19653fe116c4c920a6e49" > "$dest/manifest.txt"
