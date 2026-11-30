@@ -31,7 +31,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 2541161be6503fde44024955e0cc87376e6eff52
+          ref: 20749e0b5fa90f46bc04e75880e5ac6aefede1e2
           path: web-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -132,7 +132,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 2541161be6503fde44024955e0cc87376e6eff52
+          ref: 20749e0b5fa90f46bc04e75880e5ac6aefede1e2
           path: web-donor
       - name: Assemble disposable browser diagnostic
         shell: bash

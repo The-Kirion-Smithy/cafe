@@ -32,6 +32,20 @@ public static class QualificationRoutes
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);
+#if CAFE_SALES_FULFILLMENT
+  FulfillmentProjections.Map(s);
+  Sale<PublishDeliveryRate>(s,"delivery-rate-publish",(x,a,r,c,t)=>x.PublishDeliveryRateAsync(a,r,c,t));
+  Sale<DisableDeliveryRate>(s,"delivery-rate-disable",(x,a,r,c,t)=>x.DisableDeliveryRateAsync(a,r,c,t));
+  Sale<ConfirmDelivery>(s,"confirm-delivery",(x,a,r,c,t)=>x.ConfirmDeliveryAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<AssignDelivery>(s,"delivery-assign",(x,a,r,c,t)=>x.AssignDeliveryAsync(a,r,c,t));
+  Sale<DeliveryStep>(s,"delivery-dispatch",(x,a,r,c,t)=>x.DispatchDeliveryAsync(a,r,c,t));
+  Sale<DeliveryStep>(s,"delivery-deliver",(x,a,r,c,t)=>x.DeliverAsync(a,r,c,t));
+  Sale<DeliveryStep>(s,"delivery-fail",(x,a,r,c,t)=>x.FailDeliveryAsync(a,r,c,t));
+  Sale<SaveBookingResource>(s,"booking-resource-save",(x,a,r,c,t)=>x.SaveBookingResourceAsync(a,r,c,t));
+  Sale<ReserveBooking>(s,"booking-reserve",(x,a,r,c,t)=>x.ReserveBookingAsync(a,r,c,t));
+  Sale<ReviseBooking>(s,"booking-revise",(x,a,r,c,t)=>x.ReviseBookingAsync(a,r,c,t));
+  Sale<CancelBooking>(s,"booking-cancel",(x,a,r,c,t)=>x.CancelBookingAsync(a,r,c,t));
+#endif
 #if CAFE_SALES_FINANCE
   FinanceCustodyProjections.Map(s);
   Sale<MixedRefund>(s,"mixed-reversal-intent",(x,a,r,c,t)=>x.BeginMixedRefundAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
@@ -106,6 +120,7 @@ public static class QualificationRoutes
    var scope=await Scope(http,access,branchId,"sales",action,ct);
    if(scope is null)return Results.Forbid();
    if(body.Request is null||body.Command is null)return Results.BadRequest();
+   if((action is "delivery-rate-publish" or "delivery-rate-disable" or "booking-resource-save") && !await db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,ct))return Results.Forbid();
    if(terminal is not null&&!await Terminal(http,db,cfg,scope,terminal(body.Command),ct))return Results.Forbid();
    if(action=="fulfill"&&body.Command is KitchenStep step)
    {

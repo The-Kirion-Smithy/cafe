@@ -12,6 +12,8 @@ BEGIN
 END $$;
 SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC, cafe_runtime, cafe_backup, cafe_migrator',current_database()) \gexec
 SELECT format('GRANT CONNECT ON DATABASE %I TO cafe_runtime, cafe_backup, cafe_migrator',current_database()) \gexec
+-- Offline migration owner may create trusted extensions/schemas in this dedicated database only.
+SELECT format('GRANT CREATE ON DATABASE %I TO cafe_migrator',current_database()) \gexec
 REVOKE ALL ON SCHEMA public FROM PUBLIC, cafe_runtime, cafe_backup;
 ALTER SCHEMA public OWNER TO cafe_migrator;
 GRANT USAGE ON SCHEMA public TO cafe_runtime,cafe_backup;

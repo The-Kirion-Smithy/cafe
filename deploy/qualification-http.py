@@ -120,6 +120,9 @@ def run(expect_modules,seed_browser=False):
     assert menu==[{"variantId":variant,"revisionId":revision,"description":"Synthetic coffee","unitCentavos":10000,"availableQuantity":10}]
     if not seed_browser: kitchen.call(q+"/sales/menu",expect=403)
     if seed_browser:
+        if finance:
+            policy_owner=owner.call("/api/v1/auth/session")["actorId"]
+            db(f"INSERT INTO erp_credit_policy(branch_id,enabled,max_customer_outstanding_centavos,version,policy_reference,approved_by,approved_at) VALUES('{branch}',true,100000,1,'Synthetic browser policy','{policy_owner}',now())")
         # The browser must independently sign in; do not spend its IP rate budget on redundant fixture sessions.
         print("Synthetic named browser fixture ready; business journey NOT RUN")
         return
@@ -294,6 +297,11 @@ def run(expect_modules,seed_browser=False):
         sale(cashier,"close",{"custody":cur(),"approvalId":None,"reason":""})
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['clearing']}'")=="7000"
         print("Named multi-line recipe cart, partial clearing + cash, drawer drop/cancel and reconciliation PASS")
+    if finance_custody:
+        import runpy
+        from pathlib import Path
+        oracle=runpy.run_path(str(Path(__file__).resolve().parent.parent/"tests/Cafe.Sales.Tests/qualification-finance.py"))["finance_oracle"]
+        oracle(cashier,manager,db,branch,actor,drawer,terminal,variant,revision,day)
     if finance:
         customer=uid()
         setup("party",{"partyId":customer,"name":"Synthetic named customer","supplier":False,"customer":True,"active":True,"expected":None})
