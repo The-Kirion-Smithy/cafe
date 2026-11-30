@@ -65,7 +65,7 @@ def run(expect_modules,seed_browser=False):
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else []) + (["mixed-reversal-intent","mixed-reversal-complete"] if finance_custody else []) + (["delivery-rates.read","confirm-delivery"] if fulfillment else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else [])+([("sales",x) for x in ["delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel"]] if fulfillment else [])+([("sales","delivery-recover"),("sales","physical-recovery-review")] if recovery else []),authenticate=not seed_browser)
-    buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else []) + (["ar_originate"] if finance else [])])
+    buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","stock_manage","procurement_read","finance_read","party_read","journal_read"] if workspace else []) + (["ar_originate"] if finance else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable","vault","expense"]}
     supplier=uid()
@@ -77,7 +77,7 @@ def run(expect_modules,seed_browser=False):
         COMMIT;""")
     db(f"""BEGIN;
     INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
-    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable"),("drawer_cash_in","cash","vault"),("drawer_cash_out","vault","cash"),("drawer_drop","vault","cash"),("cash_expense","expense","cash")])};
+    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable"),("drawer_cash_in","cash","vault"),("drawer_cash_out","vault","cash"),("drawer_drop","vault","cash"),("cash_expense","expense","cash"),("stock_count_loss","expense","inventory"),("stock_waste","expense","inventory")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
     COMMIT;""")
     if fulfillment:
@@ -363,6 +363,8 @@ def run(expect_modules,seed_browser=False):
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['receivable']}'")=="350"
         erp(buyer,"request-receivable",{"command":dict(cmd,sourceId=uid(),documentId=uid(),approvalId=uid(),reference="OVER-CAP",amountCentavos=651)},409)
         print("Named AR request, independent approval, exact origin/replay, cap and partial collection PASS")
+    if any(x["feature"]=="people" for x in permissions):
+        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-people.py"))["verify"](owner,cashier,manager,db,branch,actor,rr,provision)
     if fulfillment:
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-concurrency.py"))["verify"](owner,manager,booking_staff,cashier,db,branch)
     owner.call(devices+"/"+device+"/revoke","POST",{},204)

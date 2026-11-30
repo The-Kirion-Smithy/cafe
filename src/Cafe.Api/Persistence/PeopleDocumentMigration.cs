@@ -67,6 +67,6 @@ CREATE TRIGGER platform_document_no_truncate BEFORE TRUNCATE ON platform_documen
 CREATE TRIGGER platform_document_void_no_truncate BEFORE TRUNCATE ON platform_document_void FOR EACH STATEMENT EXECUTE FUNCTION prevent_audit_mutation();
 CREATE TRIGGER platform_document_print_no_truncate BEFORE TRUNCATE ON platform_document_print FOR EACH STATEMENT EXECUTE FUNCTION prevent_audit_mutation();
 
- """);
+""");
  protected override void Down(MigrationBuilder m)=>throw new NotSupportedException("Restore verified backup.");
 }

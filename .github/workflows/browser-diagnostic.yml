@@ -31,12 +31,16 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c9bfdad800cf65b6bb907411c016e1e417e638ad
+          ref: a4cf32a23f996bde24196dc948a5c146ef10a309
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
           path: sales-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 040e64ada2607f6a87f5190cf5fb1e1f4c8b2b31
+          path: erp-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
         run: |
@@ -53,6 +57,8 @@ jobs:
           done < combined/evidence-pins/overlay.txt
           git -C sales-donor rev-parse HEAD > combined/evidence-pins/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          git -C erp-donor rev-parse HEAD > combined/evidence-pins/w02-sha.txt
           find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
           rm -rf combined/web combined/tests/browser
           cp -R web-donor/web combined/web
@@ -139,12 +145,16 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c9bfdad800cf65b6bb907411c016e1e417e638ad
+          ref: a4cf32a23f996bde24196dc948a5c146ef10a309
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
           path: sales-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 040e64ada2607f6a87f5190cf5fb1e1f4c8b2b31
+          path: erp-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
         run: |
@@ -161,6 +171,8 @@ jobs:
           done < combined/evidence-pins/overlay.txt
           git -C sales-donor rev-parse HEAD > combined/evidence-pins/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          git -C erp-donor rev-parse HEAD > combined/evidence-pins/w02-sha.txt
           find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
           rm -rf combined/web combined/tests/browser
           cp -R web-donor/web combined/web
@@ -241,7 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c9bfdad800cf65b6bb907411c016e1e417e638ad
+          ref: a4cf32a23f996bde24196dc948a5c146ef10a309
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'

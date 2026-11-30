@@ -57,7 +57,7 @@ public static class PeopleDocuments
    return await tx.ExecuteAsync(scope,async(w,t)=>Results.Json(JsonSerializer.Deserialize<JsonElement>(await w.Db.Database.SqlQuery<string>(sql(w)).SingleAsync(t))),ct);
   }));
  }
- static async Task<Guid> Self(PlatformWork w,CancellationToken t)=>await w.Db.Database.SqlQuery<Guid>($"SELECT employee_id AS \"Value\" FROM platform_employee WHERE branch_id={w.Scope.BranchId} AND actor_id={w.Scope.ActorId} AND active").SingleAsync(t);
+ static async Task<Guid> Self(PlatformWork w,CancellationToken t){var id=await w.Db.Database.SqlQuery<Guid>($"SELECT employee_id AS \"Value\" FROM platform_employee WHERE branch_id={w.Scope.BranchId} AND actor_id={w.Scope.ActorId} AND active").SingleOrDefaultAsync(t);return id!=Guid.Empty?id:throw new UnauthorizedAccessException();}
  public static void Map(RouteGroupBuilder q)
  {
   var p=q.MapGroup("/people");
@@ -87,7 +87,7 @@ public static class PeopleDocuments
    var e=await Self(w,t);await Change(w,$"UPDATE platform_attendance SET clock_out=now(),version=1 WHERE branch_id={w.Scope.BranchId} AND attendance_id={c.AttendanceId} AND employee_id={e} AND clock_out IS NULL",t);return new{c.AttendanceId,state="Closed"};
   });
   FormattableString Attendance(PlatformWork w,bool self)=>$"""
-   SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM (SELECT a.attendance_id AS "attendanceId",a.employee_id AS "employeeId",a.clock_in AS "clockIn",a.clock_out AS "clockOut",coalesce(c.proposed_in,a.clock_in) AS "effectiveIn",coalesce(c.proposed_out,a.clock_out) AS "effectiveOut",a.version FROM platform_attendance a JOIN platform_employee e USING(branch_id,employee_id) LEFT JOIN platform_attendance_decision d ON d.branch_id=a.branch_id AND d.attendance_id=a.attendance_id AND d.approved LEFT JOIN platform_attendance_correction c USING(branch_id,correction_id) WHERE a.branch_id={w.Scope.BranchId} AND (NOT {self} OR e.actor_id={w.Scope.ActorId}) ORDER BY a.clock_in DESC LIMIT 200) q
+   SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM (SELECT a.attendance_id AS "attendanceId",a.employee_id AS "employeeId",a.clock_in AS "clockIn",a.clock_out AS "clockOut",coalesce(c.proposed_in,a.clock_in) AS "effectiveIn",coalesce(c.proposed_out,a.clock_out) AS "effectiveOut",a.version FROM platform_attendance a JOIN platform_employee e USING(branch_id,employee_id) LEFT JOIN platform_attendance_decision d ON d.branch_id=a.branch_id AND d.attendance_id=a.attendance_id AND d.approved LEFT JOIN platform_attendance_correction c ON c.branch_id=d.branch_id AND c.correction_id=d.correction_id WHERE a.branch_id={w.Scope.BranchId} AND (NOT {self} OR e.actor_id={w.Scope.ActorId}) ORDER BY a.clock_in DESC LIMIT 200) q
    """;
   Read(p,"people","my-attendance","attendance.self",w=>Attendance(w,true));
   Read(p,"people","attendance","attendance.manage",w=>Attendance(w,false));

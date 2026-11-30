@@ -93,6 +93,6 @@ CREATE TRIGGER erp_procurement_batch_line_no_truncate BEFORE TRUNCATE ON erp_pro
 CREATE TRIGGER erp_supplier_return_immutable BEFORE UPDATE OR DELETE ON erp_supplier_return FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation();
 CREATE TRIGGER erp_supplier_return_no_truncate BEFORE TRUNCATE ON erp_supplier_return FOR EACH STATEMENT EXECUTE FUNCTION prevent_audit_mutation();
 
- """);
+""");
  protected override void Down(MigrationBuilder m)=>throw new NotSupportedException("Restore verified backup.");
 }
