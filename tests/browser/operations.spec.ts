@@ -4,7 +4,7 @@ async function login(browser:Browser,user:string|undefined,password:string|undef
  if(!base||!user||!password)throw new Error('Real isolated HTTPS fixture and named synthetic credentials are required');
  const url=new URL(base);if(url.protocol!=='https:'||!['localhost','127.0.0.1'].includes(url.hostname))throw new Error('Qualification requires HTTPS loopback');
  const context=await browser.newContext({baseURL:base,ignoreHTTPSErrors:true});const page=await context.newPage();page.setDefaultTimeout(10000);page.on('dialog',d=>void d.accept());
- await page.goto('/#/login');await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Password',{exact:true}).fill(password);await page.getByRole('button',{name:'Sign in',exact:true}).click();await expect(page.getByRole('button',{name:'Sign out'})).toBeEnabled();return {context,page};
+ await page.goto('/#/login');await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Password',{exact:true}).fill(password);const response=page.waitForResponse(r=>r.url().endsWith('/api/v1/auth/login')&&r.request().method()==='POST');await page.getByRole('button',{name:'Sign in',exact:true}).click();const loginResponse=await response;expect(loginResponse.status(),`Named synthetic login ${user} must return HTTP 200 (429 means the real login budget was exhausted)`).toBe(200);await expect(page.getByRole('button',{name:'Sign out'})).toBeEnabled();const session=await page.request.get('/api/v1/auth/session');expect(session.status()).toBe(200);expect((await session.json()).username).toBe(user);return {context,page};
 }
 async function refresh(page:Page){await page.getByRole('button',{name:'Refresh server data'}).click();}
 test('actual named cashier, kitchen, manager and owner journey',async({browser},info)=>{
@@ -206,7 +206,12 @@ test('actual named people, attendance, roster, incidents and internal documents'
 
 test('actual integrated full-day operator and ledger reconciliation',async({browser},info)=>{
  if(process.env.CAFE_REQUIRE_BUSINESS!=='1')throw Error('Full-day requires real isolated HTTPS business host');
- test.setTimeout(480000);
+ // The preceding three cases share the isolated loopback IP's real 10/minute login budget.
+ // D17 trace: five full-day logins returned 200, sixth (employee) returned 429.
+ // Allow a complete 60-second server fixed window to expire before the six new named logins.
+ // No server configuration changes, bypass, credential reuse, automatic retry or weaker assertions.
+ test.setTimeout(541000); // Original 480s journey budget + 61s fixture-only cooldown.
+ await test.step('Honor existing server login rate-limit window before six fresh named sessions',async()=>{await new Promise<void>(resolve=>setTimeout(resolve,61000));});
  const sessions:Awaited<ReturnType<typeof login>>[]=[];
  const open=async(user:string|undefined,password:string|undefined)=>{const s=await login(browser,user,password);sessions.push(s);return s.page;};
  try{
