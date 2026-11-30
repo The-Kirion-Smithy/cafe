@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 from datetime import datetime,timedelta,timezone
-import json,urllib.request,urllib.error
+import json,urllib.request,urllib.error,subprocess,os
 def uid():return str(uuid4())
 def verify(owner,manager,staff,cashier,db,branch):
     q=f"/api/v1/qualification/branches/{branch}/sales"
@@ -31,7 +31,15 @@ def verify(owner,manager,staff,cashier,db,branch):
     assert db(f"""SELECT count(*) FROM mutation_receipts WHERE "BranchId"='{branch}' AND "SourceId"='{loser['request']['sourceId']}'""")=="0"
     assert db(f"""SELECT count(*) FROM mutation_receipts WHERE "BranchId"='{branch}' AND "SourceId"='{winner['request']['sourceId']}'""")=="1"
     # Cashier sees only own sale status, never contact or address.
-    rows=cashier.call(q+"/delivery-status")
-    assert rows and all(set(x)=={"saleId","saleVersion","version","state","saleState","feeCentavos"} for x in rows)
+    assert cashier.call(q+"/delivery-status")==[]
     staff.call(q+"/delivery-status",expect=403)
+    # Separately prove the actual PostgreSQL exclusion constraint, even if branch
+    # serialization already controlled the HTTP conflict before it reached that constraint.
+    sql=f"""INSERT INTO sales_booking(branch_id,booking_id,resource_id,kind,customer_name,contact,starts_at,ends_at,headcount,location,notes,state,version)
+    SELECT branch_id,'{uid()}',resource_id,kind,customer_name,contact,starts_at,ends_at,headcount,location,notes,state,version
+    FROM sales_booking WHERE branch_id='{branch}' AND booking_id='{win}'"""
+    rejected=subprocess.run(["psql","-XqAt","-h","127.0.0.1","-U","cafe","-d","cafe_qualification","-v","ON_ERROR_STOP=1","-v","VERBOSITY=verbose","-c",sql],env=dict(os.environ,PGPASSWORD="synthetic_ci_only"),capture_output=True,text=True)
+    assert rejected.returncode!=0 and "23P01" in rejected.stderr,rejected.stderr
+    assert db(f"SELECT count(*) FROM sales_booking WHERE branch_id='{branch}' AND resource_id='{resource}'")=="1"
+    print("PostgreSQL overlap exclusion SQLSTATE 23P01 verified separately")
     print("Concurrent named booking: one HTTP 200, one HTTP 409, one persisted booking and receipt; scoped cashier delivery status PASS")

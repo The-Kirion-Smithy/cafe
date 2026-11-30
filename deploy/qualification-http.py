@@ -370,5 +370,11 @@ def run(expect_modules,seed_browser=False):
     cashier.call(q+"/sales/registers",expect=403)
     cashier.call(q+"/sales/current-shift",expect=403)
     print("Device revocation and cashier approval discovery PASS")
+    # Leave a genuinely active second paired credential for the offline restore drill.
+    replacement=uid()
+    issued=owner.call(devices+"/issue","POST",dict(issue,deviceId=replacement,label="Synthetic recovery drill terminal"))
+    cashier.call(devices+"/pair","POST",{"deviceId":replacement,"code":issued["pairingCode"]},204)
+    assert cashier.call(devices+"/current")["terminalId"]==terminal
+    assert db(f"SELECT count(*) FROM platform_device WHERE branch_id='{branch}' AND revoked_at IS NULL AND paired_at IS NOT NULL")=="1"
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--expect-modules",action="store_true");p.add_argument("--seed-browser",action="store_true");args=p.parse_args();run(args.expect_modules,args.seed_browser)

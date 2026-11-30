@@ -21,7 +21,7 @@ public static class FulfillmentProjections
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT d.sale_id AS "saleId",o.version AS "saleVersion",d.version,d.state,o.state AS "saleState",d.fee_centavos AS "feeCentavos"
      FROM sales_delivery d JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
-     WHERE d.branch_id={branchId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} ORDER BY d.sale_id LIMIT 200) q
+     WHERE d.branch_id={branchId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} AND s.state<>'Closed' ORDER BY d.sale_id LIMIT 200) q
     """,t);
   },ct));
   s.MapGet("/deliveries",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"delivery.read",async(w,t)=>{

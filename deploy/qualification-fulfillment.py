@@ -26,7 +26,11 @@ def verify(owner,cashier,manager,kitchen,db,branch,manager_id,drawer,terminal,va
     post(cashier,"cash-complete",{"custody":custody(),"saleId":sale,"saleVersion":order(sale)["version"],"exchangeId":exchange})
     d=next(x for x in get(manager,"deliveries") if x["saleId"]==sale)
     get(kitchen,"deliveries",403)
+    post(manager,"delivery-assign",{"saleId":sale,"version":d["version"],"assigneeId":cashier.call("/api/v1/auth/session")["actorId"]},403)
     post(manager,"delivery-assign",{"saleId":sale,"version":d["version"],"assigneeId":manager_id})
+    status=next(x for x in get(cashier,"delivery-status") if x["saleId"]==sale)
+    assert status["state"]=="Assigned" and set(status)=={"saleId","saleVersion","version","state","saleState","feeCentavos"}
+    get(kitchen,"delivery-status",403)
     ticket=next(x for x in get(kitchen,"kitchen-queue") if x["saleId"]==sale)
     assert "recipient" not in ticket and "contact" not in ticket and "address" not in ticket
     post(kitchen,"kitchen-ack",{"saleId":sale,"version":ticket["version"],"outboxId":ticket["outboxId"]})
@@ -40,6 +44,7 @@ def verify(owner,cashier,manager,kitchen,db,branch,manager_id,drawer,terminal,va
     assert db(f"SELECT state FROM sales_order WHERE branch_id='{branch}' AND sale_id='{sale}'")=="Fulfilled"
     post(cashier,"count",{"custody":custody(),"actualCentavos":10000+amount})
     post(cashier,"close",{"custody":custody(),"approvalId":None,"reason":""})
+    assert get(cashier,"delivery-status")==[]
     for kind in ("Booking","Event","CoffeeCart"):
         resource=uid(); booking=uid()
         res={"resourceId":resource,"expectedVersion":None,"name":"Synthetic "+kind,"kind":kind,"capacity":10,"enabled":True}

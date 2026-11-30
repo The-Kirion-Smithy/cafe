@@ -46,10 +46,12 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
         a,b=query(src,sql),query(dst,sql)
         assert a==b,table
         f.write(f"{table}: {hashlib.sha256(a).hexdigest()}\n")
-    for table in ("erp_journal","erp_journal_line","sales_cash_movement","erp_open_document","sales_order"):
+    for table in ("erp_journal","erp_journal_line","sales_cash_movement","erp_open_document","sales_order","sales_booking","sales_delivery","sales_tender_reversal_evidence","mutation_receipts"):
         count=int(query(dst,f"SELECT count(*) FROM {table}"))
         assert count>0,table
         f.write(f"{table}: {count} restored rows\n")
+    assert int(query(src,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))>0
+    assert int(query(src,"SELECT count(*) FROM platform_device WHERE revoked_at IS NULL AND paired_at IS NOT NULL"))>0
     assert int(query(dst,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))==0
     assert int(query(dst,"SELECT count(*) FROM platform_device WHERE revoked_at IS NULL"))==0
     assert int(query(dst,"SELECT count(*) FROM platform_recovery_hold"))==1

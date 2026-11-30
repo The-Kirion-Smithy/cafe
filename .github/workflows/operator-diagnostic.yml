@@ -76,6 +76,13 @@ jobs:
           kill "$CAFE_QUALIFICATION_PID"
           wait "$CAFE_QUALIFICATION_PID" || true
           PGDATABASE=cafe_qualification bash deploy/verify-recovery-ci.sh "$PWD/../evidence-operator" | tee ../evidence-operator/recovery.txt
+          dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=false -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/recovery-ordinary"
+          mkdir -m 700 "$RUNNER_TEMP/recovery-keys"
+          export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/recovery-keys"
+          unset CAFE_WEB_ROOT
+          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-operator/restored-startup.log 2>&1; then exit 1; fi
+          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-operator/restored-startup.log
+          echo "Ordinary runtime refused restored database under recovery hold PASS" | tee -a ../evidence-operator/recovery.txt
       - name: Capture synthetic host log
         if: always()
         run: |
