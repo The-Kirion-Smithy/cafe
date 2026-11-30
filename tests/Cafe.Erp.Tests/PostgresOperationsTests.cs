@@ -137,6 +137,8 @@ public sealed partial class PostgresErpTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Invoice(new(Id(),Id(),rr.ReceiptId,f.Supplier,"RETURNED-1",100,Day)));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>StockRequest(f,returned with{SourceId=Id(),RequestId=Id(),ApprovalId=Id(),ExpectedVersion=3}));
         Assert.Equal(300m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@a",("a",f.Inventory)));
+        var returnRow=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.SupplierReturnsAsync(w,50,0,t),"procurement_read"));
+        Assert.Equal(rr.ReceiptId,returnRow.ReceiptId);Assert.Equal(100L,returnRow.CostCentavos);
     }
 
     [Fact]
@@ -161,7 +163,24 @@ public sealed partial class PostgresErpTests
         Assert.Equal(250m,tb.MovementDebit);Assert.Equal(tb.MovementDebit,tb.MovementCredit);
         Assert.Equal(600m,tb.ClosingDebit);Assert.Equal(tb.ClosingDebit,tb.ClosingCredit);
         Assert.Equal(350m,Assert.Single(tb.Accounts.Where(x=>x.AccountId==f.Payable)).ClosingCredit);
+        var reconciliation=await f.Tx("erp",(w,t)=>f.Service.LedgerReconciliationAsync(w,t),"journal_read");
+        Assert.Equal(600m,reconciliation.StockValueCentavos);Assert.Equal(600m,reconciliation.StockMovementValueCentavos);
+        Assert.Equal(0,reconciliation.StockKeyMismatches);Assert.Equal(600m,reconciliation.CurrentInventoryLedgerCentavos);
+        var payable=Assert.Single(reconciliation.Controls.Where(x=>x.Kind=="AP"));Assert.Equal(350m,payable.OutstandingCentavos);Assert.Equal(350m,payable.LedgerCentavos);
+        Assert.Equal(0,reconciliation.UnlinkedDocumentCount);Assert.Equal(0,reconciliation.UnpostedDrawerMovementCount);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("erp",(w,t)=>f.Service.TrialBalanceAsync(w,Day,Day,t),"stock_read"));
+        // Actual AR workflow is tested here against the same historical statement oracle.
+        await MapFinance(f,"ar_invoice",f.Receivable,f.TenderControl);
+        await f.Run("INSERT INTO erp_credit_policy(branch_id,enabled,max_customer_outstanding_centavos,version,policy_reference,approved_by,approved_at) VALUES(@b,true,1000,1,'Synthetic approved rule',@manager,now())",("manager",f.Manager));
+        var credit=new OriginateReceivable(Id(),Id(),f.Customer,"AR-STMT",500,1,Id(),"Documented obligation",Day.AddDays(-1));
+        await f.Tx("erp",(w,t)=>f.Service.RequestReceivableAsync(w,new(Id(),credit),t),"ar_originate");
+        await f.Tx("erp",(w,t)=>f.Service.ApproveReceivableAsync(w,new(Id(),f.Actor,credit),t),"approve_finance",f.ManagerSession);
+        await f.Tx("erp",(w,t)=>f.Service.OriginateReceivableAsync(w,credit,t),"ar_originate");
+        await f.Allocate(new(Id(),Id(),credit.DocumentId,f.Customer,SettlementKind.ReceivableCollection,200,0,Day));
+        var arDay=await f.Tx("erp",(w,t)=>f.Service.PartyStatementAsync(w,f.Customer,"AR",Day,Day,50,0,t),"finance_read");
+        Assert.Equal(500m,arDay.OpeningCentavos);Assert.Equal(200m,arDay.SettledCentavos);Assert.Equal(300m,arDay.ClosingCentavos);
+        var arControl=Assert.Single((await f.Tx("erp",(w,t)=>f.Service.LedgerReconciliationAsync(w,t),"journal_read")).Controls.Where(x=>x.Kind=="AR"));
+        Assert.Equal(300m,arControl.OutstandingCentavos);Assert.Equal(300m,arControl.LedgerCentavos);
     }
 }
 #endif
