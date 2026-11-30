@@ -47,13 +47,13 @@ public sealed record SaleView(Guid SaleId,long Version,string State,long TotalCe
 public sealed record ExchangeView(Guid ExchangeId,long ShiftVersion,long ReceivedCentavos,long ChangeCentavos,long AppliedCentavos);
 public sealed record ApprovalView(Guid ApprovalId,string Action);
 
-public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access,IErpFinance finance)
+public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access,IErpFinance finance)
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
     private sealed record Component(Guid LocationId,Guid ItemId,decimal Quantity);
     private sealed record BillLine(Guid VariantId,Guid Revision,string Description,int Quantity,long UnitCentavos,long TotalCentavos,Guid? RecipeVersionId,IReadOnlyList<Component> Components);
-    private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand,IReadOnlyList<BillLine>? Lines=null);
+    private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand,IReadOnlyList<BillLine>? Lines=null,DeliveryFee? Delivery=null);
     private sealed record Order(Guid Id,Guid Shift,string State,long Version,Bill Bill);
     private sealed record Catalog(Guid Revision,string Description,long Unit,Guid Location,Guid Item,decimal PerItem,Guid? RecipeVersion);
     private sealed record Ingredient(Guid ItemId,decimal Quantity);
@@ -157,7 +157,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         Must(value>0&&value<1_000_000_000_000_000_000m&&decimal.Round(value,6)==value,"Stock precision or range");
         return value;
     }
-    private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t)
+    private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t,DeliveryFee? delivery=null)
     {
         var sh=await Own(s,custody);await NoPending(s,sh.Id);
         if(requested is null||requested.Count is <1 or >100||requested.Any(x=>x is null||x.Quantity is <1 or >10000))throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
@@ -190,7 +190,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
             demands.Add(new StockDemand(group.Key,quantity,v));
         }
         var line=lines[0];var component0=line.Components[0];
-        var bill=new Bill(line.VariantId,line.Revision,lines.Count==1?line.Description:"Cart ("+lines.Count+" variants)",lines.Sum(x=>x.Quantity),lines.Count==1?line.UnitCentavos:0,lines.Sum(x=>x.TotalCentavos),component0.LocationId,component0.ItemId,component0.Quantity,lines);
+        var bill=new Bill(line.VariantId,line.Revision,lines.Count==1?line.Description:"Cart ("+lines.Count+" variants)",lines.Sum(x=>x.Quantity),lines.Count==1?line.UnitCentavos:0,checked(lines.Sum(x=>x.TotalCentavos)+(delivery?.FeeCentavos??0)),component0.LocationId,component0.ItemId,component0.Quantity,lines,delivery);
         await s.Change("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot,confirmed_at) VALUES(@b,@id,@shift,'Confirmed',1,CAST(@bill AS jsonb),now())",("id",sale),("shift",sh.Id),("bill",JsonSerializer.Serialize(bill,Json)));
         await erp.ReserveAsync(w,new ReserveStock(r.SourceId,sale,sale,demands),t);
         return new SaleView(sale,1,"Confirmed",bill.Total);
@@ -280,6 +280,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     },ct);
     private Task<MutationOutcome> Advance(BranchScope scope,SalesRequest r,KitchenStep c,string action,string from,string to,CancellationToken ct)=>Run(scope,r,action,c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);Must(o.State==from&&o.Version==c.Version,"State/version conflict");await Paid(s,o);await NoPending(s,o.Shift);
+        if(action=="fulfill"&&o.Bill.Delivery is not null)throw new InvalidOperationException("Delivery requires actual dispatch and delivery confirmation");
         await Bump(s,o,to);await w.AppendEventAsync("sales."+action,JsonSerializer.Serialize(new{saleId=o.Id},Json),t);if(action=="ready")return new KitchenView(o.Id,checked(o.Version+1),to);return View(o,to);
     },ct);
     public Task<MutationOutcome> ReadyAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Advance(scope,r,c,"ready","Preparing","Ready",ct);
@@ -357,7 +358,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         Must(r.SourceId!=e.Id,"Separate reversal and release sources required");
         await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
         await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",e.Id),("tender",tender.Id),("amount",e.Applied),("actor",s.Actor),("manager",manager),("approval",c.ApprovalId),("reason",reason));
-        await Move(s,sh,e.Id,"Refund",e.Applied,-1,reason);await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Voided");
+        await Move(s,sh,e.Id,"Refund",e.Applied,-1,reason);await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
         await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);return View(o,"Voided",rev.JournalId);
     },ct);
     private static string UnpaidDigest(Shift sh,Order o,string reason)=>Digest(new{action="void-unpaid",sh.Id,sh.Epoch,sh.Cashier,sale=o.Id,o.Version,reason});
@@ -408,7 +409,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
         await CheckTransfer(s,sh,kind,c.AmountCentavos);
         await CheckApproval(s,sh,null,c.ApprovalId,"cash-operation",DrawerDigest(sh,Id(c.OperationId),kind,c.AmountCentavos,reason),true);
-        await s.Change("INSERT INTO sales_drawer_operation(branch_id,operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,state,approval_id,created_at) VALUES(@b,@id,@shift,@epoch,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now())",("id",c.OperationId),("shift",sh.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("kind",kind),("amount",c.AmountCentavos),("reason",reason),("approval",c.ApprovalId));
+        await s.Change("INSERT INTO sales_drawer_operation(branch_id,operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,state,approval_id,created_at,finance_required) VALUES(@b,@id,@shift,@epoch,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now(),true)",("id",c.OperationId),("shift",sh.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("kind",kind),("amount",c.AmountCentavos),("reason",reason),("approval",c.ApprovalId));
         await Bump(s,sh,"Open");
         return new DrawerOperationView(c.OperationId,checked(sh.Version+1),kind,c.AmountCentavos,"Pending");
     },ct);
