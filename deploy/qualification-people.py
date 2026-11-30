@@ -8,7 +8,8 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     iam=f"/api/v1/platform/branches/{branch}/iam"
     for feature in ("people","documents"):owner.call(iam+"/features/"+feature,"PUT",{"enabled":True},204)
     worker,worker_id=provision(owner,branch,"ci-employee",[("people","attendance.self")])
-    supervisor,supervisor_id=provision(owner,branch,"ci-people-supervisor",[("people",x) for x in ["employee.read","employee.manage","attendance.manage","attendance.approve","incident.read","incident.write"]]+[("documents",x) for x in ["read","issue","reprint","void"]])
+    supervisor,supervisor_id=provision(owner,branch,"ci-people-supervisor",[("people",x) for x in ["employee.read","employee.manage","attendance.manage","attendance.approve","incident.read","incident.write"]]+[("documents",x) for x in ["read","issue","reprint","void"]]+[("erp","procurement_read")])
+    doc_only,_=provision(owner,branch,"ci-document-only",[("documents",x) for x in ["read","issue","reprint","void"]])
     def env(c):return {"sourceId":uid(),"key":uid(),"command":c}
     def post(client,path,c,expect=200,payload=None):return client.call(q+"/"+path,"POST",payload or env(c),expect)
     def get(client,path,expect=200):return client.call(q+"/"+path,expect=expect)
@@ -41,6 +42,13 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     assert get(supervisor,"people/corrections")[0]["correctionId"]==correction
     post(supervisor,"people/correction-decide",{"correctionId":correction,"approved":True,"reason":"Synthetic independent review"})
     corrected=get(worker,"people/my-attendance")[0];assert corrected["clockIn"]==row["clockIn"] and corrected["effectiveIn"]!=row["clockIn"]
+    second=uid()
+    post(worker,"people/clock-in",{"attendanceId":second})
+    post(worker,"people/clock-out",{"attendanceId":second})
+    overlap=dict(cmd,correctionId=uid(),attendanceId=second)
+    post(worker,"people/correction-request",overlap)
+    post(supervisor,"people/correction-decide",{"correctionId":overlap["correctionId"],"approved":True,"reason":"Overlap must fail"},409)
+    assert db(f"SELECT count(*) FROM platform_attendance_decision WHERE branch_id='{branch}' AND correction_id='{overlap['correctionId']}'")=="0"
     post(supervisor,"people/incident-record",{"incidentId":incident,"employeeId":emp,"category":"Synthetic","description":"Restricted observation"})
     get(worker,"people/incidents",403);assert get(supervisor,"people/incidents")[0]["incidentId"]==incident
     post(supervisor,"people/employee-save",dict(updated,active=False,expectedVersion=1))
@@ -48,11 +56,15 @@ def verify(owner,cashier,manager,db,branch,actor,receipt,provision):
     # Internal document uses actual prior RR, not caller-entered values.
     issue={"documentId":doc,"kind":"RR","sourceId":receipt,"series":"INT-RR"}
     post(worker,"documents/issue",issue,403)
+    post(doc_only,"documents/issue",issue,403)
+    get(doc_only,"documents/registry",403)
+    post(supervisor,"documents/issue",dict(issue,kind="AP"),400)
     post(supervisor,"documents/issue",dict(issue,sourceId=uid()),409)
     issued=post(supervisor,"documents/issue",issue)["result"];assert issued["number"]==1
     post(supervisor,"documents/issue",dict(issue,documentId=uid()),409)
     get(worker,"documents/registry",403)
     printcmd={"printId":uid(),"documentId":doc,"reason":"Synthetic reprint"};payload=env(printcmd)
+    post(doc_only,"documents/reprint",printcmd,403)
     first=post(supervisor,"documents/reprint",printcmd,payload=payload)["result"];data=base64.b64decode(first["base64"])
     assert hashlib.sha256(data).hexdigest().upper()==first["sha256"] and b"NON-FISCAL" in data and receipt.encode() in data
     assert post(supervisor,"documents/reprint",printcmd,payload=payload)["replayed"]

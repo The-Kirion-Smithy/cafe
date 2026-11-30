@@ -53,6 +53,8 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
    if (locked.Count != 1) throw new UnauthorizedAccessException();
    var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
    if (actual != scope) throw new UnauthorizedAccessException();
+   // Recheck source-read authority before receipt lookup, including idempotent replay.
+   if(scope.Feature=="documents" && await access.RequireAsync(scope.SessionId,scope.BranchId,"erp","procurement_read",ct) is null) throw new UnauthorizedAccessException();
    if(device is not null)await device.RecheckAsync(db,scope,ct);
    if(delivery is not null)await delivery.RecheckAsync(db,scope,ct);
    var result = await operation(new PlatformWork(db,scope),ct);

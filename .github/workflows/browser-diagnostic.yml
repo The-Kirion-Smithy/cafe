@@ -1,4 +1,4 @@
-name: W04 pinned R08 browser corrective diagnostic
+name: W04 pinned R09 browser corrective diagnostic
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
@@ -27,11 +27,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3a43111635d47258c4d9bba6ad458a00c619d4fb
+          ref: f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: aa44e0c871f2ec2ae1f1a0f110d44d24c9c03efc
+          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,7 +39,7 @@ jobs:
           path: sales-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 751fcd3c201869a57b6dcf11e622288fa58b48d7
+          ref: bd8361058d1cf719e11ea695911914f8cdeaa7e8
           path: erp-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -47,9 +47,10 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r08-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r09-sha.txt
+          for pin in f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only 03b5d8c2fe3ec1402224288aec05560c73c36f2f HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only e731b9766a927f425d1a1dae76f335011ff8ed35 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
@@ -60,10 +61,11 @@ jobs:
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
           git -C erp-donor rev-parse HEAD > combined/evidence-pins/w02-sha.txt
           find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
-          rm -rf combined/web combined/tests/browser
+          rm -rf combined/web combined/tests/browser combined/clients
           cp -R web-donor/web combined/web
+          cp -R web-donor/clients combined/clients
           cp -R web-donor/tests/browser combined/tests/browser
-          find combined/web combined/tests/browser -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
+          find combined/web combined/tests/browser combined/clients -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -141,11 +143,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 3a43111635d47258c4d9bba6ad458a00c619d4fb
+          ref: f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: aa44e0c871f2ec2ae1f1a0f110d44d24c9c03efc
+          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -153,7 +155,7 @@ jobs:
           path: sales-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 751fcd3c201869a57b6dcf11e622288fa58b48d7
+          ref: bd8361058d1cf719e11ea695911914f8cdeaa7e8
           path: erp-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
@@ -161,9 +163,10 @@ jobs:
           set -euo pipefail
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
-          git -C combined rev-parse HEAD > combined/evidence-pins/r08-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r09-sha.txt
+          for pin in f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
-          git -C donor diff --name-only 03b5d8c2fe3ec1402224288aec05560c73c36f2f HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          git -C donor diff --name-only e731b9766a927f425d1a1dae76f335011ff8ed35 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
@@ -174,10 +177,11 @@ jobs:
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
           git -C erp-donor rev-parse HEAD > combined/evidence-pins/w02-sha.txt
           find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
-          rm -rf combined/web combined/tests/browser
+          rm -rf combined/web combined/tests/browser combined/clients
           cp -R web-donor/web combined/web
+          cp -R web-donor/clients combined/clients
           cp -R web-donor/tests/browser combined/tests/browser
-          find combined/web combined/tests/browser -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
+          find combined/web combined/tests/browser combined/clients -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -218,7 +222,7 @@ jobs:
           test -f tests/browser/operations.spec.ts
           cd web
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
-          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=2 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=3 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
           python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
@@ -253,7 +257,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: aa44e0c871f2ec2ae1f1a0f110d44d24c9c03efc
+          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'

@@ -116,13 +116,9 @@ public static class PeopleDocuments
    var b=w.Scope.BranchId;var series=Bounded(c.Series,20).ToUpperInvariant();if(!series.All(x=>char.IsAsciiLetterOrDigit(x)||x=='-'))throw new ArgumentException();
    // Exact branch source, never caller-provided amounts or snapshots.
    FormattableString source=c.Kind switch{
-    "PR"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_purchase_request r WHERE branch_id={b} AND request_id={c.SourceId}",
-    "PO"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_purchase_order r WHERE branch_id={b} AND order_id={c.SourceId}",
-    "RR"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_receiving_report r WHERE branch_id={b} AND receipt_id={c.SourceId}",
-    "AP" or "AR"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_open_document r WHERE branch_id={b} AND document_id={c.SourceId} AND kind={c.Kind}",
-    "Allocation"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_settlement_allocation r WHERE branch_id={b} AND allocation_id={c.SourceId}",
-    "Expense"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM sales_drawer_operation r WHERE branch_id={b} AND operation_id={c.SourceId} AND kind='Expense' AND state='Applied' AND finance_required",
-    "StockCount"=>$"SELECT to_jsonb(r)::text AS \"Value\" FROM erp_stock_command r JOIN erp_stock_command_result x USING(branch_id,request_id) WHERE r.branch_id={b} AND r.request_id={c.SourceId} AND r.kind='count'",
+    "PR"=>$"SELECT jsonb_build_object('projection','procurement-v1','requestId',request_id,'supplierId',supplier_id,'locationId',location_id,'itemId',item_id,'quantity',quantity,'ceilingCentavos',ceiling_centavos,'state',state)::text AS \"Value\" FROM erp_purchase_request WHERE branch_id={b} AND request_id={c.SourceId}",
+    "PO"=>$"SELECT jsonb_build_object('projection','procurement-v1','orderId',order_id,'requestId',request_id,'supplierId',supplier_id,'locationId',location_id,'itemId',item_id,'quantity',ordered_qty,'totalCentavos',total_centavos)::text AS \"Value\" FROM erp_purchase_order WHERE branch_id={b} AND order_id={c.SourceId}",
+    "RR"=>$"SELECT jsonb_build_object('projection','procurement-v1','receiptId',receipt_id,'orderId',order_id,'supplierId',supplier_id,'quantity',quantity,'costCentavos',cost_centavos,'businessDate',business_date)::text AS \"Value\" FROM erp_receiving_report WHERE branch_id={b} AND receipt_id={c.SourceId}",
     _=>throw new ArgumentException()};
    var snapshot=await w.Db.Database.SqlQuery<string>(source).SingleAsync(t);
    var number=await w.Db.Database.SqlQuery<long>($"SELECT coalesce(max(number),0)+1 AS \"Value\" FROM platform_document WHERE branch_id={b} AND series={series}").SingleAsync(t);
@@ -138,7 +134,7 @@ public static class PeopleDocuments
   });
   Write<Print>(d,"documents","reprint","reprint",c=>c.PrintId,async(w,c,t)=>{
    var b=w.Scope.BranchId;var reason=Bounded(c.Reason,500);
-   var content=await w.Db.Database.SqlQuery<string>($"SELECT jsonb_build_object('kind',kind,'series',series,'number',number,'snapshot',snapshot_json::jsonb)::text AS \"Value\" FROM platform_document WHERE branch_id={b} AND document_id={c.DocumentId} AND NOT EXISTS(SELECT 1 FROM platform_document_void v WHERE v.branch_id={b} AND v.document_id={c.DocumentId})").SingleAsync(t);
+   var content=await w.Db.Database.SqlQuery<string>($"SELECT jsonb_build_object('kind',kind,'series',series,'number',number,'snapshot',snapshot_json::jsonb)::text AS \"Value\" FROM platform_document WHERE branch_id={b} AND document_id={c.DocumentId} AND kind IN ('PR','PO','RR') AND snapshot_json::jsonb->>'projection'='procurement-v1' AND NOT EXISTS(SELECT 1 FROM platform_document_void v WHERE v.branch_id={b} AND v.document_id={c.DocumentId})").SingleAsync(t);
    var html="<!doctype html><html><head><meta charset=\"utf-8\"><title>Internal record</title><style>@page{size:A4;margin:15mm}body{font:12pt sans-serif}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><h1>INTERNAL RECORD — NON-FISCAL</h1><p>Not a tax invoice or receipt. No physical print attestation.</p><pre>"+WebUtility.HtmlEncode(content)+"</pre></body></html>";
    var bytes=Encoding.UTF8.GetBytes(html);var digest=Convert.ToHexString(SHA256.HashData(bytes));
    await Change(w,$"INSERT INTO platform_document_print VALUES({b},{c.PrintId},{c.DocumentId},{w.Scope.ActorId},{reason},{digest},now())",t);

@@ -46,10 +46,12 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
         a,b=query(src,sql),query(dst,sql)
         assert a==b,table
         f.write(f"{table}: {hashlib.sha256(a).hexdigest()}\n")
-    for table in ("erp_journal","erp_journal_line","sales_cash_movement","erp_open_document","sales_order","sales_booking","sales_delivery","sales_tender_reversal_evidence","mutation_receipts"):
+    for table in ("erp_journal","erp_journal_line","sales_cash_movement","erp_open_document","sales_order","sales_booking","sales_delivery","sales_tender_reversal_evidence","mutation_receipts","erp_stock_command","erp_stock_command_result","erp_supplier_return","erp_procurement_batch","erp_procurement_batch_line","platform_employee","platform_roster","platform_attendance","platform_attendance_correction","platform_attendance_decision","platform_incident","platform_document","platform_document_print","platform_document_void"):
         count=int(query(dst,f"SELECT count(*) FROM {table}"))
         assert count>0,table
         f.write(f"{table}: {count} restored rows\n")
+    assert int(query(dst,"SELECT count(*) FROM erp_stock_command_result r JOIN erp_stock_command c USING(branch_id,request_id) JOIN erp_journal j ON j.branch_id=r.branch_id AND j.journal_id=r.journal_id WHERE j.actor=c.requester_id AND j.source_event_id=r.source_id"))>0
+    assert int(query(dst,"SELECT count(*) FROM platform_document d JOIN platform_document_print p USING(branch_id,document_id) JOIN platform_document_void v USING(branch_id,document_id) WHERE d.kind IN ('PR','PO','RR')"))>0
     assert int(query(src,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))>0
     assert int(query(src,"SELECT count(*) FROM platform_device WHERE revoked_at IS NULL AND paired_at IS NOT NULL"))>0
     assert int(query(dst,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))==0
