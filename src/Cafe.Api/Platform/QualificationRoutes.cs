@@ -29,6 +29,7 @@ public static class QualificationRoutes
  public static void Map(RouteGroupBuilder api)
  {
   var q=api.MapGroup("/qualification/branches/{branchId:guid}").RequireAuthorization();
+  PeopleDocuments.Map(q);
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);

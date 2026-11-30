@@ -7,6 +7,10 @@ public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
  new("platform","outbox.read"),new("platform","device.pair"),new("iam","admin"),
+#if CAFE_QUALIFICATION_BUSINESS
+ new("people","employee.read"),new("people","employee.manage"),new("people","attendance.self"),new("people","attendance.manage"),new("people","attendance.approve"),new("people","incident.read"),new("people","incident.write"),
+ new("documents","read"),new("documents","issue"),new("documents","void"),new("documents","reprint"),
+#endif
 #if CAFE_SALES_RECOVERY
  new("sales","delivery-recover"),new("sales","physical-recovery-review"),
 #endif
@@ -37,7 +41,7 @@ public static class IamPolicy
  new("erp","execute"),new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
 #endif
  ];
- public static readonly string[] Features = ["platform","iam","sales","erp","offline","native","fiscal"];
+ public static readonly string[] Features = ["platform","iam","sales","erp","people","documents","offline","native","fiscal"];
  public static bool Available(string feature)=>feature is "platform" or "iam" || Catalog.Any(p=>p.Feature==feature);
  public static async Task<bool> HasGrantAsync(CafeDbContext db,Guid actor,Guid branch,string feature,string action,CancellationToken ct)
  {
