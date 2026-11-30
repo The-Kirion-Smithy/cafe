@@ -62,7 +62,7 @@ public sealed class PostgresSalesTests
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
                     (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete","confirm-delivery","booking-reserve","booking-revise","booking-cancel"}),
-                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel","delivery-rate-publish","delivery-rate-disable","delivery-assign","booking-resource-save"}),
+                    (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel","physical-recovery-review","delivery-recover","delivery-rate-publish","delivery-rate-disable","delivery-assign","booking-resource-save"}),
                     (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready","delivery-dispatch","delivery-deliver","delivery-fail"})})
                 {
                     db.Members.Add(new(f.Branch,actor,true));
@@ -518,6 +518,58 @@ public sealed class PostgresSalesTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_reversal WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT version FROM sales_order WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT version FROM sales_shift WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task FailedDelivery_IndependentRecovery_EligibleDriverAndNoFinancialChange()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var rate=Id();await f.Call("delivery-rate-publish",(s,a)=>s.PublishDeliveryRateAsync(a,Request(),new(rate,"Local",1500)),f.Manager);
+        await f.Call("confirm-delivery",(s,a)=>s.ConfirmDeliveryAsync(a,Request(),new(f.At(1),f.SaleId,new[]{new CartLine(f.Variant,f.Revision,2)},rate,"Recipient","555","Address")));
+        await f.Intent(21500);await f.Complete(Request());await f.Ack();await f.Prepare();
+        await f.Call("ready",(s,a)=>s.ReadyAsync(a,Request(),new(f.SaleId,4)),f.Kitchen);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-assign",(s,a)=>s.AssignDeliveryAsync(a,Request(),new(f.SaleId,1,f.Cashier)),f.Manager));
+        await f.Call("delivery-assign",(s,a)=>s.AssignDeliveryAsync(a,Request(),new(f.SaleId,1,f.Kitchen)),f.Manager);
+        await f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,Request(),new(f.SaleId,2,5,"Dispatched")),f.Kitchen);
+        await f.Call("delivery-fail",(s,a)=>s.FailDeliveryAsync(a,Request(),new(f.SaleId,3,5,"Recipient absent")),f.Kitchen);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(3,31500));
+        var journals=await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b");
+        var cmd=new RecoverDelivery(f.SaleId,4,5,f.Kitchen,"Returned original goods","RETURN-001");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),cmd),f.Kitchen));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,Request(),cmd with{AssigneeId=f.Cashier}),f.Manager));
+        var request=Request();
+        Assert.Equal("Assigned",Read<DeliveryView>(await f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,request,cmd),f.Manager)).State);
+        Assert.True((await f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,request,cmd),f.Manager)).Replayed);
+        Assert.Equal(journals,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(8m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal("Ready",await f.Scalar<string>("SELECT state FROM sales_order WHERE branch_id=@b"));
+        await f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,Request(),new(f.SaleId,5,5,"Retry")),f.Kitchen);
+        await f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,Request(),new(f.SaleId,6,5,"Handoff")),f.Kitchen);
+        await f.Count(3,31500);
+        Assert.Equal(journals,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task PhysicalIntent_PreflightAndIndependentUnknownReview_NoPayoutOrLedgerEffect()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var operation=Id();var approval=Id();
+        await f.ApproveDrawer(new(f.ShiftId,1,operation,"Expense",250,approval,"Approved supplies"));
+        var cmd=new BeginDrawerOperation(f.At(1),operation,"Expense",250,approval,"Approved supplies");
+        await f.Sql("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),cmd)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_operation WHERE branch_id=@b"));
+        await f.Sql("UPDATE erp_period SET locked=false WHERE branch_id=@b");
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),cmd));
+        var review=new ReviewPhysicalRecovery(f.ShiftId,2,operation,"Drawer","Unknown",null,"CASE-001","Physical outcome not verified");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("physical-recovery-review",(s,a)=>s.ReviewPhysicalRecoveryAsync(a,Request(),review)));
+        var request=Request();
+        Assert.Equal("Pending",Read<PhysicalRecoveryView>(await f.Call("physical-recovery-review",(s,a)=>s.ReviewPhysicalRecoveryAsync(a,request,review),f.Manager)).State);
+        Assert.True((await f.Call("physical-recovery-review",(s,a)=>s.ReviewPhysicalRecoveryAsync(a,request,review),f.Manager)).Replayed);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,9750));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id",("id",operation)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
     }
 
 }
