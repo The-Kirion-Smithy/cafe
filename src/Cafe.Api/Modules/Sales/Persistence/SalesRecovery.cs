@@ -71,10 +71,10 @@ public sealed partial class SalesTransactions
             &&review.Observation=="ReturnedOriginalSuitable","Exact independently verified original suitable goods required");
         // Disputed custody requires an explicit policy disposition; do not select a convenient earlier positive review.
         Must(await s.One("""
-            SELECT NOT EXISTS(SELECT 1 FROM sales_delivery_recovery_review WHERE branch_id=@b AND sale_id=@sale AND delivery_version=@dv AND observation=\'Disputed\')
+            SELECT NOT EXISTS(SELECT 1 FROM sales_delivery_recovery_review WHERE branch_id=@b AND sale_id=@sale AND delivery_version=@dv AND observation=@disputed)
             AND NOT EXISTS(SELECT 1 FROM sales_delivery_recovery_review e JOIN sales_delivery_recovery_review chosen ON chosen.branch_id=e.branch_id AND chosen.review_id=@chosen
-                WHERE e.branch_id=@b AND e.sale_id=@sale AND e.delivery_version=@dv AND e.observation=\'Unknown\' AND e.created_at>=chosen.created_at)
-            """,x=>x.GetBoolean(0),("sale",c.SaleId),("dv",c.DeliveryVersion),("chosen",c.ReviewId)),"Conflicting or newer unknown custody evidence requires disposition");
+                WHERE e.branch_id=@b AND e.sale_id=@sale AND e.delivery_version=@dv AND e.observation=@unknown AND e.created_at>=chosen.created_at)
+            """,x=>x.GetBoolean(0),("sale",c.SaleId),("dv",c.DeliveryVersion),("chosen",c.ReviewId),("disputed","Disputed"),("unknown","Unknown")),"Conflicting or newer unknown custody evidence requires disposition");
         return review;
     }
     public Task<MutationOutcome> ReviewDispatchedCustodyAsync(BranchScope scope,SalesRequest r,ReviewDispatchedCustody c,CancellationToken ct=default)
