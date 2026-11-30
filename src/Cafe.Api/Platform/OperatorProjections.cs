@@ -1,0 +1,119 @@
+#if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE
+using Cafe.Api.Persistence;
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using System.Security.Cryptography;
+namespace Cafe.Api.Platform;
+public static class OperatorProjections
+{
+ private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
+ public sealed record RegisterCommand(Guid SourceId,string Key,Guid TerminalId,bool Enabled,string? Label=null);
+ internal static async Task<IResult> Read(Guid branch,HttpContext http,IBranchAccess access,IPlatformTransactions tx,string action,Func<PlatformWork,CancellationToken,Task<IResult>> read,CancellationToken ct,bool ownerOnly=false)
+ {
+  if(!Guid.TryParse(http.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
+  var scope=await access.RequireAsync(session,branch,"sales",action,ct);
+  if(scope is null)return Results.Forbid();
+  try{return await tx.ExecuteAsync(scope,async(w,t)=>{
+   if(ownerOnly&&!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))return Results.Forbid();
+   return await read(w,t);
+  },ct);}
+  catch(UnauthorizedAccessException){return Results.Forbid();}
+  catch(Npgsql.PostgresException e) when(e.SqlState is "40001" or "40P01"){return Results.Conflict(new{code="refresh_required"});}
+ }
+ internal static async Task<IResult> Query(PlatformWork w,FormattableString sql,CancellationToken ct)
+ {
+  var json=await w.Db.Database.SqlQuery<string>(sql).SingleAsync(ct);
+  return Results.Json(JsonSerializer.Deserialize<JsonElement>(json));
+ }
+ internal static Task<Guid?> Terminal(HttpContext h,PlatformWork w,IConfiguration config,CancellationToken ct)
+  => DeviceCustody.ResolveAsync(h,w.Db,config,w.Scope,ct);
+ public static void Map(RouteGroupBuilder s)
+ {
+  s.MapGet("/menu",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",(w,t)=>Query(w,$"""
+   SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.description),'[]'::jsonb)::text AS "Value" FROM
+   (SELECT variant_id AS "variantId",revision_id AS "revisionId",description,unit_centavos AS "unitCentavos",
+   CASE WHEN c.recipe_version_id IS NULL THEN floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=c.location_id AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=c.location_id WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
+   FROM sales_catalog c JOIN erp_stock_balance b USING(branch_id,location_id,item_id)
+   WHERE c.branch_id={branchId} AND c.enabled ORDER BY description,variant_id LIMIT 200) q
+   """,t),ct));
+  s.MapGet("/registers",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   return await Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
+    """,t);
+  },ct));
+  s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
+    SELECT jsonb_build_object('qualificationTerminalId',{cfg["CAFE_QUALIFICATION_TERMINAL"]},'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
+    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
+    """,t),ct,true));
+  s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   return await Query(w,$"""
+    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate"
+    FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
+    """,t);
+  },ct));
+  s.MapGet("/orders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   return await Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,(o.bill_snapshot->>'total')::bigint AS "totalCentavos",
+    coalesce((SELECT sum(t.applied_centavos) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed'),0) AS "paidCentavos",
+    (SELECT jsonb_build_object('exchangeId',e.exchange_id,'kind',e.kind,'receivedCentavos',e.received_centavos,'changeCentavos',e.change_centavos,'appliedCentavos',e.applied_centavos) FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending') AS "pendingExchange"
+    FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id)
+    WHERE o.branch_id={branchId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} AND s.state<>'Closed'
+    ORDER BY o.sale_id LIMIT 200) q
+    """,t);
+  },ct));
+  s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
+    FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
+    WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
+    AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
+    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
+    ORDER BY o.sale_id LIMIT 200) q
+    """,t),ct));
+  s.MapGet("/close-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"close-review",(w,t)=>Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT s.shift_id AS "shiftId",c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
+    c.actual_centavos-c.expected_centavos AS "varianceCentavos" FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id AND c.count_version=s.version
+    WHERE s.branch_id={branchId} AND s.state='Counted' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
+    """,t),ct));
+  s.MapGet("/report",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"report.read",(w,t)=>Query(w,$"""
+    SELECT jsonb_build_object(
+    'closedShifts',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (SELECT s.shift_id AS "shiftId",s.business_date AS "businessDate",s.opening_centavos AS "openingCentavos",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",cl.approved_by AS "approvedBy" FROM sales_close cl JOIN sales_shift s USING(branch_id,shift_id) JOIN sales_count c USING(branch_id,shift_id,count_version) WHERE s.branch_id={branchId} ORDER BY cl.closed_at DESC LIMIT 100) q),
+    'stock',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (SELECT location_id AS "locationId",item_id AS "itemId",quantity,reserved,allocated,value_centavos AS "valueCentavos",version FROM erp_stock_balance WHERE branch_id={branchId} ORDER BY location_id,item_id LIMIT 200) q),
+    'journals',(SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb) FROM (SELECT j.journal_id AS "journalId",j.source_event_id AS "sourceId",j.subject_id AS "subjectId",j.posting_type AS "postingType",j.business_date AS "businessDate",sum(l.debit_centavos) AS "debitCentavos",sum(l.credit_centavos) AS "creditCentavos" FROM erp_journal j JOIN erp_journal_line l USING(branch_id,journal_id) WHERE j.branch_id={branchId} GROUP BY j.branch_id,j.journal_id ORDER BY j.created_at DESC LIMIT 100) q)
+    )::text AS "Value"
+    """,t),ct,true));
+  s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
+   if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
+   var scope=await a.RequireAsync(session,branchId,"sales","register.manage",ct);if(scope is null)return Results.Forbid();
+   if(drawerId==Guid.Empty||!Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var terminal)||terminal!=command.TerminalId)return Results.BadRequest();
+   if(command.Label is not null&&(string.IsNullOrWhiteSpace(command.Label)||command.Label.Trim().Length>100))return Results.BadRequest();
+   try{
+    var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(command,Json)));
+    var outcome=await tx.ExecuteMutationAsync(scope,new("register-config",command.Key,command.SourceId,drawerId.ToString("D"),digest),async(w,t)=>{
+     if(!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))throw new UnauthorizedAccessException();
+     var active=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id={branchId} AND drawer_id={drawerId} AND state<>'Closed') AS \"Value\"").SingleAsync(t);
+     if(active)throw new InvalidOperationException();
+     var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{(command.Label==null?null:command.Label.Trim())}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
+     if(count!=1)throw new InvalidOperationException();
+     await w.AppendEventAsync("sales.register-config",JsonSerializer.Serialize(new{drawerId},Json),t);
+     var label=await w.Db.Database.SqlQuery<string?>($"SELECT label AS \"Value\" FROM sales_register WHERE branch_id={branchId} AND drawer_id={drawerId}").SingleAsync(t);
+     return JsonSerializer.Serialize(new{drawerId,terminalId=terminal,command.Enabled,label},Json);
+    },ct);
+    return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(outcome.Json),outcome.Replayed});
+   }catch(UnauthorizedAccessException){return Results.Forbid();}
+   catch(ArgumentException){return Results.BadRequest();}
+   catch(MutationConflictException){return Results.Conflict(new{code="mutation_conflict"});}
+   catch(InvalidOperationException){return Results.Conflict(new{code="register_conflict"});}
+   catch(Npgsql.PostgresException e) when(e.SqlState is "23505" or "40001" or "40P01"){return Results.Conflict(new{code="register_conflict"});}
+  });
+ }
+}
+#endif
