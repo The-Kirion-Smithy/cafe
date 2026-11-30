@@ -55,7 +55,7 @@ jobs:
             minimum=1
             case "$name" in
               Cafe.Platform.Tests) minimum=5 ;;
-              Cafe.Sales.Tests) minimum=28 ;;
+              Cafe.Sales.Tests) minimum=29 ;;
               Cafe.Erp.Tests) minimum=38 ;;
             esac
             if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then

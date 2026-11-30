@@ -7,6 +7,13 @@ public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
  new("platform","outbox.read"),new("platform","device.pair"),new("iam","admin"),
+#if CAFE_SALES_FINANCE
+ new("sales","mixed-reversal-intent"),new("sales","mixed-reversal-complete"),
+#endif
+#if CAFE_SALES_FULFILLMENT
+ new("sales","delivery-rates.read"),new("sales","delivery-rate-publish"),new("sales","delivery-rate-disable"),new("sales","confirm-delivery"),new("sales","delivery-assign"),new("sales","delivery-dispatch"),new("sales","delivery-deliver"),new("sales","delivery-fail"),new("sales","delivery.read"),
+ new("sales","booking-resources.read"),new("sales","booking.read"),new("sales","booking-resource-save"),new("sales","booking-reserve"),new("sales","booking-revise"),new("sales","booking-cancel"),
+#endif
 #if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE && CAFE_SALES_CART
  new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","approve-cash-operation"),new("sales","drawer-operation-intent"),new("sales","drawer-operation-complete"),new("sales","drawer-operation-cancel"),new("sales","recipe.manage"),
 #endif

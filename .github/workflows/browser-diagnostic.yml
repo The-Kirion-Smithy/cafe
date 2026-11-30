@@ -31,8 +31,12 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 20749e0b5fa90f46bc04e75880e5ac6aefede1e2
+          ref: 99f5040d6e86201174bb9d59cbc82e6e971427c5
           path: web-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 75eb459d22d6e72eb1cf9e31b7e54a2871148b01
+          path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
         run: |
@@ -47,6 +51,9 @@ jobs:
             cp "donor/$p" "combined/$p"
             sha256sum "combined/$p" >> combined/evidence-pins/overlay-hashes.txt
           done < combined/evidence-pins/overlay.txt
+          git -C sales-donor rev-parse HEAD > combined/evidence-pins/w01-sha.txt
+          cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
           rm -rf combined/web combined/tests/browser
           cp -R web-donor/web combined/web
           cp -R web-donor/tests/browser combined/tests/browser
@@ -132,8 +139,12 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 20749e0b5fa90f46bc04e75880e5ac6aefede1e2
+          ref: 99f5040d6e86201174bb9d59cbc82e6e971427c5
           path: web-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 75eb459d22d6e72eb1cf9e31b7e54a2871148b01
+          path: sales-donor
       - name: Assemble disposable browser diagnostic
         shell: bash
         run: |
@@ -148,6 +159,9 @@ jobs:
             cp "donor/$p" "combined/$p"
             sha256sum "combined/$p" >> combined/evidence-pins/overlay-hashes.txt
           done < combined/evidence-pins/overlay.txt
+          git -C sales-donor rev-parse HEAD > combined/evidence-pins/w01-sha.txt
+          cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          find combined/src/Cafe.Api/Modules/Sales -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/sales-hashes.txt
           rm -rf combined/web combined/tests/browser
           cp -R web-donor/web combined/web
           cp -R web-donor/tests/browser combined/tests/browser
@@ -209,4 +223,43 @@ jobs:
             combined/evidence-operations/
             combined/web/test-results/
             combined/tests/browser/test-results/
+          if-no-files-found: error
+  native:
+    if: github.event_name != 'pull_request' || github.head_ref != 'forge/cafe-r1-w04-platform'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            workload: maui-android
+            tfm: net10.0-android
+          - os: windows-2025
+            workload: maui-windows
+            tfm: net10.0-windows10.0.19041.0
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 99f5040d6e86201174bb9d59cbc82e6e971427c5
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Actual native framework build (not device runtime)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force evidence-native | Out-Null
+          git rev-parse HEAD | Out-File evidence-native/w03-sha.txt
+          dotnet --info | Out-File evidence-native/dotnet.txt
+          dotnet workload install ${{ matrix.workload }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet workload list | Out-File evidence-native/workloads.txt
+          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:TargetFrameworks=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-${{ matrix.workload }}-${{ github.sha }}
+          path: evidence-native/
           if-no-files-found: error

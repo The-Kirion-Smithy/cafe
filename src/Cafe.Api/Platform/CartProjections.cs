@@ -50,7 +50,7 @@ public static class CartProjections
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT d.operation_id AS "operationId",d.shift_id AS "shiftId",s.version AS "shiftVersion",d.kind,d.amount_centavos AS "amountCentavos",d.reason,d.state
+    (SELECT d.operation_id AS "operationId",d.shift_id AS "shiftId",s.version AS "shiftVersion",d.kind,d.amount_centavos AS "amountCentavos",d.reason,d.state,d.finance_required AS "financeRequired", (SELECT j.journal_id FROM erp_journal j WHERE j.branch_id=d.branch_id AND j.source_event_id=d.operation_id AND j.subject_id=d.operation_id AND j.posting_type IN ('drawer_cash_in','drawer_cash_out','drawer_drop','cash_expense')) AS "journalId"
     FROM sales_drawer_operation d JOIN sales_shift s USING(branch_id,shift_id)
     WHERE d.branch_id={branchId} AND s.state='Open' AND d.actor_id={w.Scope.ActorId} AND d.terminal_id={terminal.Value} ORDER BY d.created_at DESC LIMIT 100) q
     """,t);
