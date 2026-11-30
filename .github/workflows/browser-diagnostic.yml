@@ -1,0 +1,212 @@
+name: W04 pinned R05 browser corrective diagnostic
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  web:
+    if: github.event_name != 'pull_request' || github.head_ref != 'forge/cafe-r1-w04-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 192b6d0d181849efb2c48fd605c9e137a1967038
+          path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ba2e02ee9dbc287b19e187d505b2b1e819671b9
+          path: web-donor
+      - name: Assemble disposable browser diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p combined/evidence-pins
+          git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r05-sha.txt
+          git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
+          git -C donor diff --name-only 936f19039a1892638f3060b8fa1771ade0fbee03 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          while IFS= read -r p; do
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> combined/evidence-pins/overlay-hashes.txt
+          done < combined/evidence-pins/overlay.txt
+          rm -rf combined/web combined/tests/browser
+          cp -R web-donor/web combined/web
+          cp -R web-donor/tests/browser combined/tests/browser
+          find combined/web combined/tests/browser -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Dependency and actual frontend build qualification
+        working-directory: combined/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence-web
+          git rev-parse HEAD > ../evidence-web/sha.txt
+          locked=1
+          if test -f package-lock.json; then npm ci --ignore-scripts; else
+            locked=0
+            echo 'DIAGNOSTIC ONLY: no committed lockfile' | tee ../evidence-web/lock-status.txt
+            npm install --ignore-scripts
+            cp package-lock.json ../evidence-web/diagnostic-package-lock.json
+          fi
+          npm audit --json > ../evidence-web/npm-audit.json
+          npm run build
+          npm test | tee ../evidence-web/unit.txt
+          npx playwright install --with-deps chromium
+          test "$locked" = 1
+      - name: Real HTTPS browser IAM and responsive qualification
+        working-directory: combined
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CAFE_QUALIFICATION_WEB_ROOT="$PWD/web/dist"
+          export CAFE_QUALIFICATION_BUSINESS=false
+          source deploy/start-qualification.sh
+          # The web host intentionally preserves ordinary runtime capability denial.
+          test -f tests/browser/iam.spec.ts
+          cd web
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-web/browser.json" npm run test:browser -- iam.spec.ts restricted.spec.ts --reporter=line,json | tee ../evidence-web/browser.txt
+          python3 -c 'import json; s=json.load(open("../evidence-web/browser.json"))["stats"]; assert s["expected"]>=5 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          python3 ../deploy/verify-browser-evidence.py ordinary ../evidence-web/browser.json ../tests/browser/test-results ./test-results
+      - name: Capture synthetic browser host logs
+        if: always()
+        working-directory: combined
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-web/host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: web-${{ github.sha }}
+          path: |
+            combined/evidence-pins/
+            combined/evidence-web/
+            combined/web/test-results/
+            combined/tests/browser/test-results/
+          if-no-files-found: error
+  web-operations:
+    if: github.event_name != 'pull_request' || github.head_ref != 'forge/cafe-r1-w04-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 192b6d0d181849efb2c48fd605c9e137a1967038
+          path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7ba2e02ee9dbc287b19e187d505b2b1e819671b9
+          path: web-donor
+      - name: Assemble disposable browser diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p combined/evidence-pins
+          git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
+          git -C combined rev-parse HEAD > combined/evidence-pins/r05-sha.txt
+          git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
+          git -C donor diff --name-only 936f19039a1892638f3060b8fa1771ade0fbee03 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
+          while IFS= read -r p; do
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> combined/evidence-pins/overlay-hashes.txt
+          done < combined/evidence-pins/overlay.txt
+          rm -rf combined/web combined/tests/browser
+          cp -R web-donor/web combined/web
+          cp -R web-donor/tests/browser combined/tests/browser
+          find combined/web combined/tests/browser -type f -print0 | sort -z | xargs -0 sha256sum > combined/evidence-pins/web-hashes.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Dependency and actual frontend build qualification
+        working-directory: combined/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence-operations
+          git rev-parse HEAD > ../evidence-operations/sha.txt
+          locked=1
+          if test -f package-lock.json; then npm ci --ignore-scripts; else
+            locked=0
+            echo 'DIAGNOSTIC ONLY: no committed lockfile' | tee ../evidence-operations/lock-status.txt
+            npm install --ignore-scripts
+            cp package-lock.json ../evidence-operations/diagnostic-package-lock.json
+          fi
+          npm audit --json > ../evidence-operations/npm-audit.json
+          VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build
+          npm test | tee ../evidence-operations/unit.txt
+          npx playwright install --with-deps chromium
+          test "$locked" = 1
+      - name: Real HTTPS operational browser qualification
+        working-directory: combined
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CAFE_QUALIFICATION_WEB_ROOT="$PWD/web/dist"
+          export CAFE_QUALIFICATION_BUSINESS=true
+          export CAFE_REQUIRE_BUSINESS=1
+          export CAFE_TEST_CASHIER_USERNAME=ci-cashier CAFE_TEST_KITCHEN_USERNAME=ci-kitchen CAFE_TEST_MANAGER_USERNAME=ci-manager CAFE_TEST_BUYER_USERNAME=ci-buyer
+          export CAFE_TEST_OPERATOR_PASSWORD='Synthetic-CI-user-2026!'
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-operations/fixture.txt
+          test -f tests/browser/operations.spec.ts
+          cd web
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
+          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=2 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
+      - name: Capture synthetic browser host logs
+        if: always()
+        working-directory: combined
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-operations/host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: web-operations-${{ github.sha }}
+          path: |
+            combined/evidence-pins/
+            combined/evidence-operations/
+            combined/web/test-results/
+            combined/tests/browser/test-results/
+          if-no-files-found: error
