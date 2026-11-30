@@ -70,19 +70,21 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     reject_sql(invalid_result(wrong_version,advance),"Count result does not match approved target and version")
     assert_unconsumed(wrong_version)
     assert stock(key)==[qty,version]
-    before_count=balance(key)
-    reduced=command("count",before_count[0]-1)
-    result=execute(reduced)["result"]
-    assert balance(key)==(before_count[0]-1,before_count[1]-result["costCentavos"])
-    assert int(stock(key)[1])==int(version)+1 and len(result["effects"])==1
-    assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{reduced['sourceId']}' AND quantity_delta=-1 AND resulting_version={int(version)+1} AND effect_kind='count'")=="1"
-    print("Direct SQL approved-context false count, wrong count version and wrong waste refused; rollback and legitimate count reduction PASS")
+    print("Direct SQL approved-context false count, wrong count version and wrong waste refused; rollback PASS")
     before=balance(key); dest=balance(target)
     c=command("transfer",1,destinationLocationId=destination,expectedDestinationVersion=int(stock(target)[1]))
     result=execute(c)["result"]
     after=balance(key); moved=balance(target)
     assert after[0]==before[0]-1 and moved[0]==dest[0]+1 and after[1]+moved[1]==before[1]+dest[1] and len(result["effects"])==2
     assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND subject_id='{c['requestId']}'")=="2"
+    # Use the independently transferred unit for the valid count reduction; preserve the source fixture for procurement.
+    before_count=balance(target); target_version=int(stock(target)[1])
+    reduced=dict(command("count",before_count[0]-1),key=target,expectedVersion=target_version)
+    result=execute(reduced)["result"]
+    assert balance(target)==(before_count[0]-1,before_count[1]-result["costCentavos"])
+    assert int(stock(target)[1])==target_version+1 and len(result["effects"])==1
+    assert db(f"SELECT count(*) FROM erp_stock_movement WHERE branch_id='{branch}' AND event_source='{reduced['sourceId']}' AND quantity_delta=-1 AND resulting_version={target_version+1} AND effect_kind='count'")=="1"
+    print("Legitimate independently approved count reduction PASS")
     # Parent command and line IDs are independent, with exact replay and no partial writes.
     def batch(client,path,cmd,expect=200):
         payload={"key":uid(),"command":cmd}
