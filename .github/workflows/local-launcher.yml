@@ -30,10 +30,10 @@ jobs:
           mkdir evidence-launcher
           git -C donor rev-parse HEAD > evidence-launcher/w04-sha.txt
           git -C combined rev-parse HEAD > evidence-launcher/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 5f7634ee524d7dbc96a13f39d5d196faaf54fd5e bd8361058d1cf719e11ea695911914f8cdeaa7e8 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-launcher/donor-trees.txt
-          git -C donor rev-parse 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 > evidence-launcher/w03-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b c97e8d86a4e5b364c9b4a99f5fa0054868839532 bd8361058d1cf719e11ea695911914f8cdeaa7e8 b3beba28dac99ad9b3ca85744e7207a4f548df99 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-launcher/donor-trees.txt
+          git -C donor rev-parse b3beba28dac99ad9b3ca85744e7207a4f548df99 > evidence-launcher/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
-          git -C donor archive 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 web tests/browser clients | tar -x -C combined
+          git -C donor archive b3beba28dac99ad9b3ca85744e7207a4f548df99 web tests/browser clients | tar -x -C combined
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-launcher/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
