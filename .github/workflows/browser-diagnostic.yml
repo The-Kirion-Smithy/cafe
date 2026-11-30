@@ -31,7 +31,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
+          ref: 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -48,7 +48,7 @@ jobs:
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
           git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
@@ -147,7 +147,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
+          ref: 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -164,7 +164,7 @@ jobs:
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
           git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
@@ -222,7 +222,7 @@ jobs:
           test -f tests/browser/operations.spec.ts
           cd web
           PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
-          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=3 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
+          python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=4 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
           python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
@@ -257,7 +257,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
+          ref: 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
