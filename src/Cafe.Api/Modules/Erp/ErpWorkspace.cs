@@ -36,6 +36,11 @@ public static class ErpWorkspace
         e.RequireAuthorization();
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
+        Read<SupplierReturnRow>(e,"supplier-returns","procurement_read",(s,w,n,o,t)=>s.SupplierReturnsAsync(w,n,o,t));
+        e.MapGet("/ledger-reconciliation",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.LedgerReconciliationAsync(w,t),ct));
+        }));
         Read<PurchaseBatchRow>(e,"purchase-batches","procurement_read",(s,w,n,o,t)=>s.PurchaseBatchesAsync(w,n,o,t));
         e.MapGet("/trial-balance",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"journal_read",ct);
