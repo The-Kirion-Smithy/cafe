@@ -84,7 +84,9 @@ public sealed partial class SalesTransactions
             if(c.Observation is not ("Unknown" or "Disputed" or "ReturnedOriginalSuitable"))
                 throw new ArgumentException("Unsupported custody observation");
             var normalized=c with{EvidenceReference=Bounded(c.EvidenceReference,160),Reason=Reason(c.Reason)};
-            var digest=Digest(new{branch=s.Branch,observer=s.Actor,command=normalized});
+            var evidenceProof=new{branch=s.Branch,observer=s.Actor,command=normalized};
+            var digest=Digest(evidenceProof);
+            w.BindRecoveryEvidence(JsonSerializer.Serialize(evidenceProof,Json));
             await s.Change("""
                 INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
                 VALUES(@b,@id,@sale,@dv,@sv,@old,@observer,@observation,@evidence,@reason,@digest,now())
@@ -103,7 +105,9 @@ public sealed partial class SalesTransactions
             if(s.Actor==review.Observer||c.ExecutorId==s.Actor||c.ExecutorId==review.Observer||c.ExecutorId==cmd.OriginalAssigneeId
                 ||!await RecoveryGrant(w,s,c.ExecutorId,"delivery-custody-resolve",t))
                 throw new UnauthorizedAccessException("Distinct observer, approver and authorized executor required");
-            var digest=Digest(new{branch=s.Branch,executor=c.ExecutorId,command=cmd});
+            var evidenceProof=new{branch=s.Branch,executor=c.ExecutorId,command=cmd};
+            var digest=Digest(evidenceProof);
+            w.BindRecoveryEvidence(JsonSerializer.Serialize(evidenceProof,Json));
             await s.Change("""
                 INSERT INTO sales_delivery_recovery_approval(branch_id,approval_id,review_id,resolution_id,executor_id,approver_id,approver_session_id,command_digest,expires_at,created_at)
                 VALUES(@b,@id,@review,@resolution,@executor,@approver,@session,@digest,now()+interval '10 minutes',now())
@@ -121,12 +125,14 @@ public sealed partial class SalesTransactions
                 SELECT review_id,resolution_id,executor_id,approver_id,approver_session_id,command_digest
                 FROM sales_delivery_recovery_approval WHERE branch_id=@b AND approval_id=@id AND consumed_at IS NULL AND expires_at>now() FOR UPDATE
                 """,x=>new DispatchApproval(x.GetGuid(0),x.GetGuid(1),x.GetGuid(2),x.GetGuid(3),x.GetGuid(4),x.GetString(5)),("id",c.RecoveryApprovalId));
+            var evidenceProof=new{branch=s.Branch,executor=s.Actor,command=c};
             if(approval.Review!=c.ReviewId||approval.Resolution!=c.ResolutionId||approval.Executor!=s.Actor
                 ||approval.Approver==s.Actor||review.Observer==s.Actor||review.Observer==approval.Approver||approval.Approver==c.OriginalAssigneeId
-                ||approval.CommandDigest!=Digest(new{branch=s.Branch,executor=s.Actor,command=c}))
+                ||approval.CommandDigest!=Digest(evidenceProof))
                 throw new UnauthorizedAccessException("Recovery approval mismatch");
             var current=await access.RequireAsync(approval.Session,s.Branch,"sales","delivery-custody-approve",t);
             if(current?.ActorId!=approval.Approver)throw new UnauthorizedAccessException("Recovery approver access revoked");
+            w.BindRecoveryEvidence(JsonSerializer.Serialize(evidenceProof,Json));
             await s.Change("UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id=@b AND approval_id=@id AND consumed_at IS NULL AND expires_at>now()",("id",c.RecoveryApprovalId));
             await s.Change("""
                 INSERT INTO sales_delivery_recovery_resolution(branch_id,resolution_id,approval_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,executor_id,created_at)
@@ -141,25 +147,25 @@ public sealed partial class SalesTransactions
             return new ResolveDispatchResult(c.ResolutionId,o.Id,checked(d.Version+1),o.Version,"Failed");
         },ct);
 
-    private static async Task<DrawerRecoveryIntentView> DrawerRecoveryIntent(Sql s,Guid shiftId,Guid operationId,long expectedVersion)
+    private static async Task<(DrawerRecoveryIntentView View,DrawerOperation Original)> DrawerRecoveryIntent(Sql s,Guid shiftId,Guid operationId,long expectedVersion)
     {
         var sh=await ShiftBy(s,Id(shiftId));var d=await DrawerOperationBy(s,Id(operationId));PendingDrawer(sh,d);
         Must(sh.State=="Open"&&sh.Version==expectedVersion,"Current original pending drawer custody required");
         if(sh.Cashier==s.Actor)throw new UnauthorizedAccessException("Independent recovery observer required");
         Must(await s.One("SELECT finance_required FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id",x=>x.GetBoolean(0),("id",d.Id)),
             "Legacy drawer operation not eligible for exact-effect recovery");
-        return new DrawerRecoveryIntentView(d.Id,sh.Id,sh.Version,sh.Drawer,sh.Terminal,sh.Epoch,sh.Cashier,sh.Day,
-            d.Kind,d.Amount,d.Kind=="CashIn"?"In":"Out",Digest(d));
+        return (new DrawerRecoveryIntentView(d.Id,sh.Id,sh.Version,sh.Drawer,sh.Terminal,sh.Epoch,sh.Cashier,sh.Day,
+            d.Kind,d.Amount,d.Kind=="CashIn"?"In":"Out",Digest(d)),d);
     }
     public Task<DrawerRecoveryIntentView> ReadDrawerRecoveryIntentAsync(BranchScope scope,Guid shiftId,Guid operationId,long expectedVersion,CancellationToken ct=default)
     {
         if(scope.Feature!="sales"||scope.Action!="drawer-recovery-review")throw new UnauthorizedAccessException();
-        return tx.ExecuteAsync(scope,(w,t)=>DrawerRecoveryIntent(new Sql(w,t),shiftId,operationId,expectedVersion),ct);
+        return tx.ExecuteAsync(scope,async(w,t)=>(await DrawerRecoveryIntent(new Sql(w,t),shiftId,operationId,expectedVersion)).View,ct);
     }
     public Task<MutationOutcome> ReviewDrawerEffectAsync(BranchScope scope,SalesRequest r,ReviewDrawerEffect c,CancellationToken ct=default)
         =>Run(scope,r,"drawer-recovery-review",c.OperationId,c,async(w,s,t)=>{
             RecoveryIdentity(r,c.ReviewId);
-            var intent=await DrawerRecoveryIntent(s,c.ShiftId,c.OperationId,c.ExpectedShiftVersion);
+            var (intent,original)=await DrawerRecoveryIntent(s,c.ShiftId,c.OperationId,c.ExpectedShiftVersion);
             Must(intent.IntentDigest==RecoveryDigest(c.IntentDigest),"Original intent digest mismatch");
             if(c.Observation is not ("Unknown" or "NoEffect" or "Applied" or "Discrepancy"))throw new ArgumentException("Unsupported observation");
             if(c.ObservedDirection is not (null or "In" or "Out")||c.ObservedCentavos is <0)throw new ArgumentException("Invalid observed effect");
@@ -168,7 +174,9 @@ public sealed partial class SalesTransactions
             if(c.Observation=="Applied")Must(c.ObservedCentavos==intent.AmountCentavos&&c.ObservedDirection==intent.Direction,"Exact original direction and amount required");
             if(c.ObservedEffectAt is DateTimeOffset observed)Must(observed<=DateTimeOffset.UtcNow,"Observation cannot assert a future effect");
             var normalized=c with{IntentDigest=intent.IntentDigest,EvidenceReference=Bounded(c.EvidenceReference,160),Reason=Reason(c.Reason),ObservedEffectAt=c.ObservedEffectAt?.ToUniversalTime()};
-            var digest=Digest(new{branch=s.Branch,observer=s.Actor,intent,command=normalized});
+            var evidenceProof=new{branch=s.Branch,observer=s.Actor,intent,command=normalized};
+            var digest=Digest(evidenceProof);
+            w.BindRecoveryEvidence(JsonSerializer.Serialize(evidenceProof,Json),JsonSerializer.Serialize(original,Json));
             // Optional evidence fields use typed SQL NULLs; no substituted observed time.
             await s.Change("""
                 INSERT INTO sales_drawer_recovery_review(branch_id,review_id,operation_id,shift_id,shift_version,drawer_id,terminal_id,custody_epoch,original_actor_id,original_business_date,intent_digest,observer_id,observation,observed_direction,observed_centavos,observed_effect_at,evidence_reference,reason,evidence_digest,created_at)

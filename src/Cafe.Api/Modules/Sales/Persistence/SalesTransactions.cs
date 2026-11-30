@@ -106,7 +106,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     {
         if(scope.Feature!="sales"||scope.Action!=action)throw new UnauthorizedAccessException();
         Id(scope.ActorId);Id(scope.BranchId);Id(scope.SessionId);Id(resource);Id(r.SourceId);
-        return tx.ExecuteMutationAsync(scope,new MutationIdentity(action,r.Key,r.SourceId,resource.ToString("D"),Digest(command)),async(w,t)=>{
+        var identity=new MutationIdentity(action,r.Key,r.SourceId,resource.ToString("D"),Digest(command));
+        if(action is "delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review")
+            identity=identity with{RecoveryCommandJson=JsonSerializer.Serialize(command,Json)};
+        return tx.ExecuteMutationAsync(scope,identity,async(w,t)=>{
             object result;
             try { result=await effect(w,new Sql(w,t),t); }
             catch(OverflowException) { throw new ArgumentException("Quantity or monetary limit exceeded"); }
