@@ -55,7 +55,7 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
     assert int(query(dst,"SELECT count(*) FROM platform_attendance_decision d JOIN platform_attendance_correction c USING(branch_id,correction_id) WHERE d.approved AND d.approved_by<>c.requested_by"))>0
     assert int(query(dst,"SELECT count(*) FROM erp_supplier_return r JOIN erp_stock_movement m ON m.branch_id=r.branch_id AND m.movement_id=r.movement_id WHERE r.actor=m.actor AND r.source_id=m.event_source AND r.journal_id IS NOT DISTINCT FROM m.journal_id"))>0
     assert int(query(dst,"SELECT count(DISTINCT kind) FROM erp_procurement_batch"))==3
-    for table in ("sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review"):
+    for table in ("sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review","platform_recovery_proof"):
         count=int(query(dst,f"SELECT count(*) FROM {table}"))
         assert count>0,table
         f.write(f"{table}: {count} restored rows\n")
@@ -68,6 +68,12 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
     assert int(query(dst,"SELECT count(*) FROM platform_recovery_hold"))==1
     assert query(src,'SELECT count(*) FROM sessions')==query(dst,'SELECT count(*) FROM sessions')
     assert query(src,'SELECT count(*) FROM platform_device')==query(dst,'SELECT count(*) FROM platform_device')
+    proofs=int(query(dst,"SELECT count(*) FROM platform_recovery_proof"))
+    linked=int(query(dst,"""SELECT count(*) FROM platform_recovery_proof p JOIN mutation_receipts m ON m."BranchId"=p.branch_id AND m."SourceId"=p.source_id AND m."ActorId"=p.actor_id AND m."Operation"='sales.'||p.action||'.'||p.action AND m."Digest"=p.command_digest AND m."Result"=p.result_json AND m.recovery_xid=p.created_xid WHERE rf01_hash(p.command_json)=p.command_digest"""))
+    assert proofs==linked and proofs>=4
+    f.write(f"Canonical proofs/linked receipts: {proofs}/{linked}\n")
+    for name,sql in [("source active sessions",'SELECT count(*) FROM sessions WHERE NOT "Revoked"'),("restored active sessions",'SELECT count(*) FROM sessions WHERE NOT "Revoked"'),("source active devices","SELECT count(*) FROM platform_device WHERE revoked_at IS NULL AND paired_at IS NOT NULL"),("restored active devices","SELECT count(*) FROM platform_device WHERE revoked_at IS NULL"),("restored recovery hold","SELECT count(*) FROM platform_recovery_hold")]:
+        f.write(f"{name}: {int(query(src if name.startswith('source') else dst,sql))}\n")
     f.write("All restored credentials revoked; recovery hold active.\n")
 print("Populated PostgreSQL backup/restore exact row hashes, tamper/source refusal and recovery fence PASS")
 PY
