@@ -55,6 +55,12 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
     assert int(query(dst,"SELECT count(*) FROM platform_attendance_decision d JOIN platform_attendance_correction c USING(branch_id,correction_id) WHERE d.approved AND d.approved_by<>c.requested_by"))>0
     assert int(query(dst,"SELECT count(*) FROM erp_supplier_return r JOIN erp_stock_movement m ON m.branch_id=r.branch_id AND m.movement_id=r.movement_id WHERE r.actor=m.actor AND r.source_id=m.event_source AND r.journal_id IS NOT DISTINCT FROM m.journal_id"))>0
     assert int(query(dst,"SELECT count(DISTINCT kind) FROM erp_procurement_batch"))==3
+    for table in ("sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review"):
+        count=int(query(dst,f"SELECT count(*) FROM {table}"))
+        assert count>0,table
+        f.write(f"{table}: {count} restored rows\n")
+    assert int(query(dst,"SELECT count(*) FROM sales_delivery_recovery_resolution r JOIN sales_delivery_recovery_approval a USING(branch_id,approval_id) JOIN sales_delivery_recovery_review e ON e.branch_id=r.branch_id AND e.review_id=r.review_id WHERE a.consumed_at IS NOT NULL AND a.executor_id=r.executor_id AND e.observer_id<>a.approver_id AND e.observer_id<>r.executor_id"))>0
+    assert int(query(dst,"SELECT count(*) FROM sales_drawer_recovery_review r JOIN sales_drawer_operation d USING(branch_id,operation_id) WHERE d.state='Pending' AND NOT EXISTS(SELECT 1 FROM sales_cash_movement m WHERE m.branch_id=r.branch_id AND m.source_id=r.operation_id) AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=r.branch_id AND j.source_event_id=r.operation_id)"))>0
     assert int(query(src,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))>0
     assert int(query(src,"SELECT count(*) FROM platform_device WHERE revoked_at IS NULL AND paired_at IS NOT NULL"))>0
     assert int(query(dst,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))==0

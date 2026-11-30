@@ -62,9 +62,10 @@ def run(expect_modules,seed_browser=False):
     finance_custody=any(x["feature"]=="sales" and x["action"]=="mixed-reversal-intent" for x in permissions)
     fulfillment=any(x["feature"]=="sales" and x["action"]=="booking-reserve" for x in permissions)
     recovery=any(x["feature"]=="sales" and x["action"]=="physical-recovery-review" for x in permissions)
+    supervised=any(x["feature"]=="sales" and x["action"]=="delivery-custody-resolve" for x in permissions)
     cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else []) + (["mixed-reversal-intent","mixed-reversal-complete"] if finance_custody else []) + (["delivery-rates.read","confirm-delivery"] if fulfillment else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
-    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else [])+([("sales",x) for x in ["delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel"]] if fulfillment else [])+([("sales","delivery-recover"),("sales","physical-recovery-review")] if recovery else []),authenticate=not seed_browser)
+    manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else [])+([("sales",x) for x in ["delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel"]] if fulfillment else [])+([("sales","delivery-recover"),("sales","physical-recovery-review")] if recovery else [])+([("sales","delivery-custody-approve")] if supervised else []),authenticate=not seed_browser)
     buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","stock_manage","procurement_read","finance_read","party_read","journal_read"] if workspace else []) + (["ar_originate"] if finance else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
     accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable","vault","expense"]}
@@ -82,7 +83,7 @@ def run(expect_modules,seed_browser=False):
     COMMIT;""")
     if fulfillment:
         driver,driver_id=provision(owner,branch,"ci-driver",[("sales",x) for x in ["delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"]],authenticate=not seed_browser)
-        booking_staff,_=provision(owner,branch,"ci-booking",[("sales",x) for x in ["booking-resources.read","booking.read","booking-reserve","booking-revise","booking-cancel"]],authenticate=not seed_browser)
+        booking_staff,_=provision(owner,branch,"ci-booking",[("sales",x) for x in ["booking-resources.read","booking.read","booking-reserve","booking-revise","booking-cancel"]]+([("sales","delivery-custody-resolve")] if supervised else []),authenticate=not seed_browser)
     day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
     q=f"/api/v1/qualification/branches/{branch}"
     def sale(c,action,body,expect=200):
@@ -369,6 +370,8 @@ def run(expect_modules,seed_browser=False):
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-erp-operations.py"))["verify"](owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup,customer)
     if fulfillment:
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-concurrency.py"))["verify"](owner,manager,booking_staff,cashier,db,branch)
+    if supervised:
+        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-supervised-recovery.py"))["verify"](owner,cashier,manager,kitchen,driver,booking_staff,buyer,db,branch,driver_id,drawer,terminal,variant,revision,key,day)
     owner.call(devices+"/"+device+"/revoke","POST",{},204)
     cashier.call(devices+"/current",expect=403)
     cashier.call(q+"/sales/registers",expect=403)
