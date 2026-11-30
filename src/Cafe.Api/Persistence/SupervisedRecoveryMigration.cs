@@ -42,9 +42,30 @@ public sealed class SupervisedRecoveryMigration:Migration
  CREATE FUNCTION platform_driver_eligible(b uuid,a uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT platform_recovery_grant(b,a,'delivery.read') AND platform_recovery_grant(b,a,'delivery-dispatch') AND platform_recovery_grant(b,a,'delivery-deliver') AND platform_recovery_grant(b,a,'delivery-fail');
  $$;
+ -- Tag only new recovery receipts/audit/outbox with the outer transaction ID.
+ -- EF SaveChanges uses subtransactions; xmin alone is not the outer transaction proof.
+ -- Existing historical rows remain NULL and unchanged.
+ ALTER TABLE mutation_receipts ADD COLUMN recovery_xid xid8;
+ ALTER TABLE audit_entries ADD COLUMN recovery_xid xid8;
+ ALTER TABLE outbox ADD COLUMN recovery_xid xid8;
+ CREATE FUNCTION platform_tag_recovery_write() RETURNS trigger LANGUAGE plpgsql AS $
+ BEGIN
+ NEW.recovery_xid=NULL;
+ IF TG_TABLE_NAME='mutation_receipts' THEN
+ IF NEW."Operation" IN ('sales.delivery-custody-review.delivery-custody-review','sales.delivery-custody-approve.delivery-custody-approve','sales.delivery-custody-resolve.delivery-custody-resolve','sales.drawer-recovery-review.drawer-recovery-review') THEN NEW.recovery_xid=pg_current_xact_id(); END IF;
+ ELSIF TG_TABLE_NAME='audit_entries' THEN
+ IF NEW."Feature"='sales' AND NEW."Action" IN ('delivery-custody-review','delivery-custody-approve','delivery-custody-resolve','drawer-recovery-review') THEN NEW.recovery_xid=pg_current_xact_id(); END IF;
+ ELSE
+ IF NEW."Type"='sales.delivery-failed' AND NEW."Payload"::jsonb ? 'resolutionId' THEN NEW.recovery_xid=pg_current_xact_id(); END IF;
+ END IF;
+ RETURN NEW;
+ END $;
+ CREATE TRIGGER platform_recovery_receipt_tag BEFORE INSERT ON mutation_receipts FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
+ CREATE TRIGGER platform_recovery_audit_tag BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
+ CREATE TRIGGER platform_recovery_outbox_tag BEFORE INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION platform_tag_recovery_write();
  CREATE FUNCTION platform_recovery_receipt(b uuid,actor uuid,source uuid,resource uuid,act text) RETURNS boolean LANGUAGE sql AS $$
- SELECT EXISTS(SELECT 1 FROM mutation_receipts r WHERE r."BranchId"=b AND r."ActorId"=actor AND r."SourceId"=source AND r."Resource"=resource::text AND r."Operation"='sales.'||act||'.'||act AND r.xmin=pg_current_xact_id()::xid)
- AND EXISTS(SELECT 1 FROM audit_entries a WHERE a."BranchId"=b AND a."ActorId"=actor AND a."Feature"='sales' AND a."Action"=act AND a."Entity"='sales.'||act AND a."EntityId"=resource::text AND a."Correlation"=source::text AND a.xmin=pg_current_xact_id()::xid);
+ SELECT EXISTS(SELECT 1 FROM mutation_receipts r WHERE r."BranchId"=b AND r."ActorId"=actor AND r."SourceId"=source AND r."Resource"=resource::text AND r."Operation"='sales.'||act||'.'||act AND r.recovery_xid=pg_current_xact_id())
+ AND EXISTS(SELECT 1 FROM audit_entries a WHERE a."BranchId"=b AND a."ActorId"=actor AND a."Feature"='sales' AND a."Action"=act AND a."Entity"='sales.'||act AND a."EntityId"=resource::text AND a."Correlation"=source::text AND a.recovery_xid=pg_current_xact_id());
  $$;
  CREATE FUNCTION platform_revoked_dispatch(b uuid,s uuid,dv bigint,sv bigint,driver uuid) RETURNS boolean LANGUAGE sql AS $$
  SELECT NOT platform_driver_eligible(b,driver) AND EXISTS(
@@ -127,8 +148,8 @@ public sealed class SupervisedRecoveryMigration:Migration
  BEGIN
  IF NOT EXISTS(SELECT 1 FROM sales_delivery d JOIN sales_order o USING(branch_id,sale_id) WHERE d.branch_id=NEW.branch_id AND d.sale_id=NEW.sale_id AND d.state='Failed' AND d.version=NEW.delivery_version+1 AND d.assignee_id=NEW.original_assignee_id AND d.xmin=pg_current_xact_id()::xid AND o.state='Ready' AND o.version=NEW.sale_version)
  OR NOT platform_recovery_receipt(NEW.branch_id,NEW.executor_id,NEW.resolution_id,NEW.sale_id,'delivery-custody-resolve')
- OR NOT EXISTS(SELECT 1 FROM audit_entries a WHERE a."BranchId"=NEW.branch_id AND a."ActorId"=NEW.executor_id AND a."Entity"='sales.delivery-custody-resolved' AND a."Correlation"=NEW.resolution_id::text AND a.xmin=pg_current_xact_id()::xid)
- OR NOT EXISTS(SELECT 1 FROM outbox o WHERE o."BranchId"=NEW.branch_id AND o."Type"='sales.delivery-failed' AND o."Payload"::jsonb->>'resolutionId'=NEW.resolution_id::text AND o."Payload"::jsonb->>'saleId'=NEW.sale_id::text AND o.xmin=pg_current_xact_id()::xid)
+ OR NOT EXISTS(SELECT 1 FROM audit_entries a WHERE a."BranchId"=NEW.branch_id AND a."ActorId"=NEW.executor_id AND a."Entity"='sales.delivery-custody-resolved' AND a."Correlation"=NEW.resolution_id::text AND a.recovery_xid=pg_current_xact_id())
+ OR NOT EXISTS(SELECT 1 FROM outbox o WHERE o."BranchId"=NEW.branch_id AND o."Type"='sales.delivery-failed' AND o."Payload"::jsonb->>'resolutionId'=NEW.resolution_id::text AND o."Payload"::jsonb->>'saleId'=NEW.sale_id::text AND o.recovery_xid=pg_current_xact_id())
  THEN RAISE EXCEPTION 'Recovery resolution requires exact same-transaction transition, receipt, audit and outbox'; END IF;
  RETURN NULL;
  END $$;

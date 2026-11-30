@@ -67,6 +67,10 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
    if(delivery is not null)await delivery.RecheckAsync(db,scope,ct);
    var result = await operation(new PlatformWork(db,scope),ct);
    await db.SaveChangesAsync(ct);
+   // Evaluate deferred recovery lineage before COMMIT, so a refusal rolls back
+   // on a still-active transaction and retains the original PostgreSQL error.
+   if(scope.Feature=="sales" && scope.Action is ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review"))
+    await db.Database.ExecuteSqlRawAsync("SET CONSTRAINTS ALL IMMEDIATE",ct);
    await tx.CommitAsync(ct);
    return result;
   }
