@@ -31,7 +31,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 27a701f97d9b4f02df53ca63d2ef337637d9206a
+          ref: 50aacfc04c6a29dcee23ebf5b32e5a78b2232299
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -145,7 +145,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 27a701f97d9b4f02df53ca63d2ef337637d9206a
+          ref: 50aacfc04c6a29dcee23ebf5b32e5a78b2232299
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -253,7 +253,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 27a701f97d9b4f02df53ca63d2ef337637d9206a
+          ref: 50aacfc04c6a29dcee23ebf5b32e5a78b2232299
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'

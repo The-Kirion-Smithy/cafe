@@ -11,7 +11,7 @@ public sealed class ErpResultFenceMigration:Migration
  BEGIN
  SELECT * INTO STRICT c FROM erp_stock_command WHERE branch_id=NEW.branch_id AND request_id=NEW.request_id;
  SELECT * INTO STRICT a FROM erp_finance_approval WHERE branch_id=c.branch_id AND approval_id=c.approval_id;
- IF a.requester_id<>c.requester_id OR a.action<>CASE WHEN c.kind='supplier_return' THEN 'supplier_return' ELSE 'stock_operation' END OR a.consumed_at IS NULL
+ IF a.requester_id<>c.requester_id OR a.action<>(CASE WHEN c.kind='supplier_return' THEN 'supplier_return' ELSE 'stock_operation' END) OR a.consumed_at IS NULL
  OR NEW.source_id<>(c.command_json::jsonb->>'sourceId')::uuid
  THEN RAISE EXCEPTION 'Stock result requires exact consumed approval and command'; END IF;
  SELECT count(*),coalesce(sum(quantity_delta),0),coalesce(sum(value_delta_centavos),0),coalesce(sum(abs(value_delta_centavos)),0)
@@ -31,7 +31,7 @@ public sealed class ErpResultFenceMigration:Migration
  END IF;
  IF (gross=0)<>(NEW.journal_id IS NULL) THEN RAISE EXCEPTION 'Monetary stock effect requires journal; zero cost no journal'; END IF;
  IF NEW.journal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=NEW.branch_id AND j.journal_id=NEW.journal_id AND j.source_event_id=NEW.source_id AND j.subject_id=NEW.request_id AND j.actor=c.requester_id AND j.approval_id=c.approval_id AND j.approved_by=a.approved_by AND j.created_xid=pg_current_xact_id() AND
- (SELECT sum(debit_centavos) FROM erp_journal_line WHERE branch_id=j.branch_id AND journal_id=j.journal_id)=CASE WHEN c.kind='transfer' THEN gross/2 ELSE gross END)
+ (SELECT sum(debit_centavos) FROM erp_journal_line WHERE branch_id=j.branch_id AND journal_id=j.journal_id)=(CASE WHEN c.kind='transfer' THEN gross/2 ELSE gross END))
  THEN RAISE EXCEPTION 'Stock journal must match exact effect'; END IF;
  RETURN NULL;
  END $$;
