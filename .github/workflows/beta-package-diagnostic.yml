@@ -20,9 +20,9 @@ jobs:
           set -euo pipefail
           mkdir combined evidence-package
           base=06c28a610bdc7a7527e5c912e62a72cf3301815b
-          sales=c97e8d86a4e5b364c9b4a99f5fa0054868839532
+          sales=f44cbd759992088bd81e44b516c71c462f4b2741
           erp=bd8361058d1cf719e11ea695911914f8cdeaa7e8
-          experience=b3beba28dac99ad9b3ca85744e7207a4f548df99
+          experience=41a0983ab84a7064f27c88658613e5bb1cabef00
           authority=8932865cf1e0093e46c19653fe116c4c920a6e49
           for pin in "$base" "$sales" "$erp" "$experience" "$GITHUB_SHA" "$authority"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-package/donor-trees.txt
           git -C donor archive "$base" | tar -x -C combined

@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           mkdir evidence-upgrade
           for p in legacy successor donor; do printf '%s %s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" "$(git -C "$p" rev-parse HEAD^{tree})"; done | tee evidence-upgrade/pins.txt
-          for pin in c97e8d86a4e5b364c9b4a99f5fa0054868839532 bd8361058d1cf719e11ea695911914f8cdeaa7e8 b3beba28dac99ad9b3ca85744e7207a4f548df99; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done >> evidence-upgrade/pins.txt
+          for pin in f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 41a0983ab84a7064f27c88658613e5bb1cabef00; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done >> evidence-upgrade/pins.txt
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Persistence deploy > evidence-upgrade/overlay.txt
           while IFS= read -r p; do
             mkdir -p "successor/$(dirname "$p")"
