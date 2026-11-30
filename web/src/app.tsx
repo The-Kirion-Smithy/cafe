@@ -4,8 +4,9 @@ import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from '.
 import {Administration} from './admin';
 import {qualification} from './qualification-mode';
 const Qualification = import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1' ? lazy(()=>import('./qualification')) : null;
-type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices'|'fulfillment'|'reports';
-const routes:{id:Route;name:string;group:string}[]=[{id:'owner',name:'Overview',group:'Workspace'},{id:'pos',name:'Point of sale',group:'Workspace'},{id:'kitchen',name:'Kitchen display',group:'Workspace'},{id:'erp',name:'Inventory & finance',group:'Management'},{id:'reports',name:'Records & reports',group:'Management'},{id:'admin',name:'Administration',group:'Management'},{id:'fulfillment',name:'Delivery & reservations',group:'Workspace'},{id:'devices',name:'Device custody',group:'Management'},{id:'setup',name:'First-run setup',group:'Management'},{id:'status',name:'System status',group:'Access'},{id:'login',name:'Sign in',group:'Access'}];
+const PeopleWorkspace = import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1' ? lazy(()=>import('./people-documents')) : null;
+type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
+const routes:{id:Route;name:string;group:string}[]=[{id:'owner',name:'Overview',group:'Workspace'},{id:'pos',name:'Point of sale',group:'Workspace'},{id:'kitchen',name:'Kitchen display',group:'Workspace'},{id:'erp',name:'Inventory & finance',group:'Management'},{id:'reports',name:'Records & reports',group:'Management'},{id:'people',name:'People & attendance',group:'Management'},{id:'documents',name:'Internal documents',group:'Management'},{id:'admin',name:'Administration',group:'Management'},{id:'fulfillment',name:'Delivery & reservations',group:'Workspace'},{id:'devices',name:'Device custody',group:'Management'},{id:'setup',name:'First-run setup',group:'Management'},{id:'status',name:'System status',group:'Access'},{id:'login',name:'Sign in',group:'Access'}];
 function readRoute():Route|'unknown'{const v=location.hash.replace(/^#\/?/,'');return v===''?'login':routes.some(x=>x.id===v)?v as Route:'unknown';}
 const checking:ProbeResult={state:'checking'};
 function useHealth(){const [value,setValue]=useState<[ProbeResult,ProbeResult]>([checking,checking]);const [revision,setRevision]=useState(0);useEffect(()=>{let live=true;const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),8000);health(fetch,c.signal).then(x=>{if(live)setValue(x);}).finally(()=>clearTimeout(timer));return()=>{live=false;clearTimeout(timer);c.abort();};},[revision]);return{value,refresh:()=>{setValue([checking,checking]);setRevision(x=>x+1);}};}
@@ -46,7 +47,9 @@ export function App(){
  const deviceAccess=qualification&&(admin||has(effective,'platform','device.pair'));
  const erpAccess=erp&&!!effective?.permissions.some(p=>p.feature==='erp');
  const reportsAccess=erp&&['stock_read','procurement_read','finance_read','journal_read'].some(a=>has(effective,'erp',a));
- const visible=routes.filter(x=>x.id==='status'||(!session&&x.id==='login')||(session&&x.id==='owner')||(session&&admin&&x.id==='admin')||(session&&x.id==='pos'&&pos)||(session&&x.id==='kitchen'&&kitchen)||(session&&x.id==='erp'&&erpAccess)||(session&&x.id==='reports'&&reportsAccess)||(session&&x.id==='devices'&&deviceAccess)||(session&&x.id==='fulfillment'&&fulfillmentAccess));
+ const peopleAccess=qualification&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
+ const documentAccess=qualification&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
+ const visible=routes.filter(x=>x.id==='status'||(!session&&x.id==='login')||(session&&x.id==='owner')||(session&&admin&&x.id==='admin')||(session&&x.id==='pos'&&pos)||(session&&x.id==='kitchen'&&kitchen)||(session&&x.id==='erp'&&erpAccess)||(session&&x.id==='reports'&&reportsAccess)||(session&&x.id==='people'&&peopleAccess)||(session&&x.id==='documents'&&documentAccess)||(session&&x.id==='devices'&&deviceAccess)||(session&&x.id==='fulfillment'&&fulfillmentAccess));
  const active=routes.find(x=>x.id===route);const restricted=route==='admin'&&!admin;
  let view:ReactNode;
  if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
@@ -56,6 +59,8 @@ export function App(){
  else if(!branch||!effective)view=<section className="panel"><h2>Branch access</h2><p>{error||'Select an authorized branch to load effective permissions.'}</p><button className="secondary" onClick={()=>void refresh()}>Refresh access</button></section>;
  else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
  else if(route==='admin')view=<Administration key={branchId} branch={branchId} refresh={refresh} onError={onError}/>;
+ else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
+ else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
  else if(Qualification&&qualification&&((route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
  else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
