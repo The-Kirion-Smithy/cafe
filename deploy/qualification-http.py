@@ -90,12 +90,16 @@ def run(expect_modules,seed_browser=False):
     def erp(c,action,body,expect=200):
         res=c.call(q+"/erp/"+action,"POST",erp_env(body),expect)
         return res["result"] if res else None
-    register= {"sourceId":uid(),"key":uid(),"terminalId":terminal,"enabled":True}
+    register= {"sourceId":uid(),"key":uid(),"terminalId":terminal,"enabled":True,"label":"Main register"}
     assert owner.call(q+"/sales/register-admin")["qualificationTerminalId"]==terminal
     cashier.call(q+"/sales/register-admin",expect=403)
     cashier.call(q+"/sales/registers/"+drawer,"PUT",register,403)
     assert owner.call(q+"/sales/registers/"+drawer,"PUT",register)["result"]["enabled"]
     assert owner.call(q+"/sales/registers/"+drawer,"PUT",register)["replayed"]
+    assert owner.call(q+"/sales/register-admin")["registers"][0]["label"]=="Main register"
+    renamed=dict(register,sourceId=uid(),key=uid(),label="Front counter")
+    assert owner.call(q+"/sales/registers/"+drawer,"PUT",renamed)["result"]["label"]=="Front counter"
+    assert cashier.call(q+"/sales/registers")[0]["label"]=="Front counter"
     assert cashier.call(q+"/sales/registers")[0]["drawerId"]==drawer
     assert cashier.call(q+"/sales/current-shift") is None
     key={"locationId":location,"itemId":item}
@@ -311,6 +315,9 @@ def run(expect_modules,seed_browser=False):
         oracle=runpy.run_path(str(Path(__file__).resolve().parent.parent/"tests/Cafe.Sales.Tests/qualification-finance.py"))["finance_oracle"]
         oracle(cashier,manager,db,branch,actor,drawer,terminal,variant,revision,day)
     if fulfillment and finance_custody:
+        assert driver_id in [x["actorId"] for x in manager.call(q+"/sales/delivery-assignees")]
+        assert actor not in [x["actorId"] for x in manager.call(q+"/sales/delivery-assignees")]
+        cashier.call(q+"/sales/delivery-assignees",expect=403)
         runpy.run_path(str(Path(__file__).resolve().parent.parent/"tests/Cafe.Sales.Tests/qualification-fulfillment.py"))["fulfillment_oracle"](owner,cashier,manager,kitchen,driver,booking_staff,db,branch,driver_id,drawer,terminal,variant,revision)
     if finance:
         customer=uid()
@@ -345,6 +352,8 @@ def run(expect_modules,seed_browser=False):
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['receivable']}'")=="350"
         erp(buyer,"request-receivable",{"command":dict(cmd,sourceId=uid(),documentId=uid(),approvalId=uid(),reference="OVER-CAP",amountCentavos=651)},409)
         print("Named AR request, independent approval, exact origin/replay, cap and partial collection PASS")
+    if fulfillment:
+        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-concurrency.py"))["verify"](owner,manager,booking_staff,cashier,db,branch)
     owner.call(devices+"/"+device+"/revoke","POST",{},204)
     cashier.call(devices+"/current",expect=403)
     cashier.call(q+"/sales/registers",expect=403)

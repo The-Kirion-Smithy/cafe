@@ -26,7 +26,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 8cfbdfa77f772af3a528620647e9ee5d389ec135
+          ref: b9d7b13c0a9f5a74708af2e0aa70c7ce55a81340
           path: combined
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -40,8 +40,8 @@ jobs:
           set -euo pipefail
           mkdir evidence-host
           git -C donor rev-parse HEAD > evidence-host/w04-sha.txt
-          git -C combined rev-parse HEAD > evidence-host/r06-sha.txt
-          git -C donor diff --name-only cb6296213b7f520f078a5c4021df3f2645709755 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-host/overlay.txt
+          git -C combined rev-parse HEAD > evidence-host/r07-sha.txt
+          git -C donor diff --name-only 9b2230f9d1013a74f15d79425d50b2a86f6c9a45 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-host/overlay.txt
           while IFS= read -r p; do
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"

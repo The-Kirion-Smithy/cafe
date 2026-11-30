@@ -7,7 +7,7 @@ namespace Cafe.Api.Platform;
 public static class OperatorProjections
 {
  private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
- public sealed record RegisterCommand(Guid SourceId,string Key,Guid TerminalId,bool Enabled);
+ public sealed record RegisterCommand(Guid SourceId,string Key,Guid TerminalId,bool Enabled,string? Label=null);
  internal static async Task<IResult> Read(Guid branch,HttpContext http,IBranchAccess access,IPlatformTransactions tx,string action,Func<PlatformWork,CancellationToken,Task<IResult>> read,CancellationToken ct,bool ownerOnly=false)
  {
   if(!Guid.TryParse(http.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
@@ -40,12 +40,12 @@ public static class OperatorProjections
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
+    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
     """,t);
   },ct));
   s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
     SELECT jsonb_build_object('qualificationTerminalId',{cfg["CAFE_QUALIFICATION_TERMINAL"]},'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
-    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
+    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
     """,t),ct,true));
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
@@ -94,16 +94,18 @@ public static class OperatorProjections
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
    var scope=await a.RequireAsync(session,branchId,"sales","register.manage",ct);if(scope is null)return Results.Forbid();
    if(drawerId==Guid.Empty||!Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var terminal)||terminal!=command.TerminalId)return Results.BadRequest();
+   if(command.Label is not null&&(string.IsNullOrWhiteSpace(command.Label)||command.Label.Trim().Length>100))return Results.BadRequest();
    try{
     var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(command,Json)));
     var outcome=await tx.ExecuteMutationAsync(scope,new("register-config",command.Key,command.SourceId,drawerId.ToString("D"),digest),async(w,t)=>{
      if(!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))throw new UnauthorizedAccessException();
      var active=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id={branchId} AND drawer_id={drawerId} AND state<>'Closed') AS \"Value\"").SingleAsync(t);
      if(active)throw new InvalidOperationException();
-     var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES({branchId},{drawerId},{terminal},{command.Enabled}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
+     var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{command.Label==null?null:command.Label.Trim()}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
      if(count!=1)throw new InvalidOperationException();
      await w.AppendEventAsync("sales.register-config",JsonSerializer.Serialize(new{drawerId},Json),t);
-     return JsonSerializer.Serialize(new{drawerId,terminalId=terminal,command.Enabled},Json);
+     var label=await w.Db.Database.SqlQuery<string?>($"SELECT label AS \"Value\" FROM sales_register WHERE branch_id={branchId} AND drawer_id={drawerId}").SingleAsync(t);
+     return JsonSerializer.Serialize(new{drawerId,terminalId=terminal,command.Enabled,label},Json);
     },ct);
     return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(outcome.Json),outcome.Replayed});
    }catch(UnauthorizedAccessException){return Results.Forbid();}

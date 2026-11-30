@@ -23,7 +23,7 @@ public static class QualificationRoutes
   catch(ArgumentException){return Results.BadRequest(new{code="invalid_command"});}
   catch(MutationConflictException){return Results.Conflict(new{code="mutation_conflict"});}
   catch(InvalidOperationException){return Results.Conflict(new{code="state_conflict"});}
-  catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
+  catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "23P01" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
  }
  private static IResult Outcome(MutationOutcome m)=>Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(m.Json),m.Replayed});
  public static void Map(RouteGroupBuilder api)
@@ -127,6 +127,9 @@ public static class QualificationRoutes
     var bound=await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct);
     if(bound is null||!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id) WHERE o.branch_id={branchId} AND o.sale_id={step.SaleId} AND s.cashier_id={scope.ActorId} AND s.terminal_id={bound.Value}) AS \"Value\"").SingleAsync(ct))return Results.Forbid();
    }
+#if CAFE_SALES_FULFILLMENT
+   if(body.Command is AssignDelivery assign)http.RequestServices.GetRequiredService<DeliveryEligibility>().AssigneeId=assign.AssigneeId;
+#endif
    var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
    if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);
 #if CAFE_SALES_CART

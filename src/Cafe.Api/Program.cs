@@ -12,6 +12,7 @@ builder.Services.AddScoped<IBranchAccess,BranchAccess>();
 builder.Services.AddScoped<IPlatformTransactions,PlatformTransactions>();
 builder.Services.AddScoped<ApprovalContext>();
 builder.Services.AddScoped<DeviceFence>();
+builder.Services.AddScoped<DeliveryEligibility>();
 builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions,SessionAuthentication>("Session",_=>{});
 builder.Services.AddAuthorization();
 builder.Services.AddProblemDetails();

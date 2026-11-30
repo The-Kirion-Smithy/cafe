@@ -7,7 +7,7 @@ public static class SchemaReadiness
  ("sessions","TokenDigest"),("named_users","PasswordHash"),("branch_members","Enabled"),
  ("mutation_receipts","SourceId"),("mutation_receipts","Digest"),("outbox","Sequence"),
  ("erp_stock_balance","allocated"),("erp_reservation_order","snapshot_id"),("erp_journal","subject_id"),
- ("erp_journal","created_xid"),("erp_journal_line","debit_centavos"),("sales_shift","custody_epoch"),("sales_ticket","outbox_id"),("sales_approval","approved_session_id"),("sales_exchange","cancellation_approval_id"),("sales_ticket","delivery_source"),("erp_purchase_order","received_qty"),("erp_open_document","outstanding_centavos"),("erp_item","base_unit"),("erp_recipe_version","lines_json"),("sales_catalog","recipe_version_id"),("sales_drawer_operation","approval_id"),("sales_drawer_operation","finance_required")];
+ ("erp_journal","created_xid"),("erp_journal_line","debit_centavos"),("sales_shift","custody_epoch"),("sales_ticket","outbox_id"),("sales_approval","approved_session_id"),("sales_exchange","cancellation_approval_id"),("sales_ticket","delivery_source"),("erp_purchase_order","received_qty"),("erp_open_document","outstanding_centavos"),("erp_item","base_unit"),("erp_recipe_version","lines_json"),("sales_catalog","recipe_version_id"),("sales_drawer_operation","approval_id"),("sales_drawer_operation","finance_required"),("sales_register","label")];
  private static readonly (string Table,string Trigger)[] RequiredTriggers=[
  ("audit_entries","audit_immutable"),("mutation_receipts","platform_receipt_immutable"),
  ("named_users","owner_protected"),("erp_journal","erp_require_balanced"),("erp_journal","erp_full_reversal"),
