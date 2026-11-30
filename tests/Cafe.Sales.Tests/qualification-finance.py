@@ -28,12 +28,24 @@ def finance_oracle(cashier, manager, db, branch, actor, drawer, terminal, varian
         return db(sql)
     shift_id=uid()
     post(cashier,"open",{"shiftId":shift_id,"drawerId":drawer,"terminalId":terminal,"openingCentavos":10000})
+    for action in ("mixed-reversal-intent","mixed-reversal-complete"):
+        post(cashier,action,{"custody":custody(),"reversal":None},expect=400)
     expense, approval = uid(), uid()
     reason="Synthetic approved supplies"
     post(manager,"approve-cash-operation",{"shiftId":shift_id,"shiftVersion":custody()["version"],"operationId":expense,"kind":"Expense","amountCentavos":250,"approvalId":approval,"reason":reason})
     post(cashier,"drawer-operation-intent",{"custody":custody(),"operationId":expense,"kind":"Expense","amountCentavos":250,"approvalId":approval,"reason":reason})
     finish={"custody":custody(),"operationId":expense}
     envelope=env(finish)
+    # Lock only the synthetic fixture period; prove failure does not seal custody.
+    scalar(f"UPDATE erp_period SET locked=true WHERE branch_id='{branch}'")
+    try:
+        post(cashier,"drawer-operation-complete",finish,expect=409,envelope=envelope)
+        assert scalar(f"SELECT state FROM sales_drawer_operation WHERE branch_id='{branch}' AND operation_id='{expense}'")=="Pending"
+        assert scalar(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{expense}'")=="0"
+        assert scalar(f"SELECT count(*) FROM erp_journal WHERE branch_id='{branch}' AND source_event_id='{expense}'")=="0"
+        post(cashier,"count",{"custody":custody(),"actualCentavos":9750},expect=409)
+    finally:
+        scalar(f"UPDATE erp_period SET locked=false WHERE branch_id='{branch}'")
     out=post(cashier,"drawer-operation-complete",finish,envelope=envelope)
     assert out["result"]["state"]=="Applied" and out["result"]["journalId"]
     assert post(cashier,"drawer-operation-complete",finish,envelope=envelope)["replayed"]
@@ -47,12 +59,24 @@ def finance_oracle(cashier, manager, db, branch, actor, drawer, terminal, varian
             lines.append({"tenderId":tender,"originalJournalId":journal,"amountCentavos":amount,"evidenceId":uid(),"cashExchangeId":uid() if is_cash else None,"externalReference":None if is_cash else "SYNTHETIC-REFUND-"+uid()})
         cmd={"sourceId":uid(),"saleId":sale,"expectedSaleVersion":order(sale)["version"],"approvalId":uid(),"lines":lines,"reason":"Synthetic pre-prep abandonment","businessDate":business_date}
         manager.call(q+"/erp/approve-mixed-reversal","POST",{"key":uid(),"command":{"sourceId":uid(),"requesterId":actor,"command":cmd}})
+        post(cashier,"mixed-reversal-intent",{"custody":custody(),"reversal":dict(cmd,reason="Changed approved reason")},expect=403)
         post(cashier,"mixed-reversal-intent",{"custody":custody(),"reversal":cmd})
         finish={"custody":custody(),"reversal":cmd}
         envelope=env(finish)
+        scalar(f"UPDATE erp_period SET locked=true WHERE branch_id='{branch}'")
+        try:
+            post(cashier,"mixed-reversal-complete",finish,expect=409,envelope=envelope)
+            assert scalar(f"SELECT state FROM sales_mixed_intent WHERE branch_id='{branch}' AND approval_id='{cmd['approvalId']}'")=="Pending"
+            assert scalar(f"SELECT count(*) FROM sales_tender_reversal_evidence WHERE branch_id='{branch}' AND sale_id='{sale}'")=="0"
+            assert scalar(f"SELECT state FROM erp_reservation_order WHERE branch_id='{branch}' AND order_id='{sale}'")=="reserved"
+        finally:
+            scalar(f"UPDATE erp_period SET locked=false WHERE branch_id='{branch}'")
         out=post(cashier,"mixed-reversal-complete",finish,envelope=envelope)["result"]
         assert out["state"]=="Applied" and out["cashCentavos"]==cash_amount and out["clearingCentavos"]==clearing_amount
         assert len(out["journalIds"])==len(lines)
+        for line in lines:
+            original=line["originalJournalId"]
+            assert scalar(f"SELECT count(*) FROM erp_journal WHERE branch_id='{branch}' AND reversal_of='{original}'")=="1"
         assert post(cashier,"mixed-reversal-complete",finish,envelope=envelope)["replayed"]
         assert scalar(f"SELECT state FROM sales_order WHERE branch_id='{branch}' AND sale_id='{sale}'")=="Voided"
         assert scalar(f"SELECT state FROM erp_reservation_order WHERE branch_id='{branch}' AND order_id='{sale}'")=="released"
