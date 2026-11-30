@@ -45,11 +45,13 @@ public sealed partial class PostgresErpTransactions
         },ct);
     }
 
-    public Task<ErpResult> ApproveRequestAsync(PlatformWork w,ApprovePurchaseRequest c,CancellationToken ct)
+    public Task<ErpResult> ApproveRequestAsync(PlatformWork w,ApprovePurchaseRequest c,CancellationToken ct)=>ApproveRequestCore(w,c,false,ct);
+    private Task<ErpResult> ApproveRequestCore(PlatformWork w,ApprovePurchaseRequest c,bool inBatch,CancellationToken ct)
     {
         Required(c.RequestId);Version(c.ExpectedVersion);
         if(w.Scope.Action!="approve_purchase") throw new UnauthorizedAccessException("Purchase approval grant required");
         return Execute(w,"proc_approve",c.SourceId,c,async s=>{
+            await RequireUngrouped(s,c.RequestId,inBatch);
             var pr=await LoadPr(s,c.RequestId);
             if(pr.RequestedBy==s.Actor) throw new UnauthorizedAccessException("Independent purchase approval required");
             if(pr.State!="requested" || pr.Version!=c.ExpectedVersion) throw new InvalidOperationException("PR state or version conflict");
@@ -59,12 +61,14 @@ public sealed partial class PostgresErpTransactions
         },ct);
     }
 
-    public Task<ErpResult> CreateOrderAsync(PlatformWork w,CreatePurchaseOrder c,CancellationToken ct)
+    public Task<ErpResult> CreateOrderAsync(PlatformWork w,CreatePurchaseOrder c,CancellationToken ct)=>CreateOrderCore(w,c,false,ct);
+    private Task<ErpResult> CreateOrderCore(PlatformWork w,CreatePurchaseOrder c,bool inBatch,CancellationToken ct)
     {
         if(w.Scope.Action!="purchase_order") throw new UnauthorizedAccessException("Scoped procurement action required");
         Required(c.OrderId);Required(c.RequestId);Version(c.ExpectedRequestVersion);
         if(c.AgreedTotalCentavos<=0) throw new ArgumentOutOfRangeException(nameof(c));
         return Execute(w,"proc_order",c.SourceId,c,async s=>{
+            await RequireUngrouped(s,c.RequestId,inBatch);
             var pr=await LoadPr(s,c.RequestId);
             if(pr.State!="approved" || pr.Version!=c.ExpectedRequestVersion || c.AgreedTotalCentavos>pr.Ceiling)
                 throw new InvalidOperationException("Approved PR/ceiling required");
@@ -75,12 +79,14 @@ public sealed partial class PostgresErpTransactions
         },ct);
     }
 
-    public Task<ErpResult> ReceiveOrderAsync(PlatformWork w,ReceivePurchaseOrder c,CancellationToken ct)
+    public Task<ErpResult> ReceiveOrderAsync(PlatformWork w,ReceivePurchaseOrder c,CancellationToken ct)=>ReceiveOrderCore(w,c,false,ct);
+    private Task<ErpResult> ReceiveOrderCore(PlatformWork w,ReceivePurchaseOrder c,bool inBatch,CancellationToken ct)
     {
         if(w.Scope.Action!="purchase_receive") throw new UnauthorizedAccessException("Scoped procurement action required");
         Required(c.OrderId);Required(c.ReceiptId);Version(c.ExpectedOrderVersion);Version(c.ExpectedStockVersion);
         c=c with {Quantity=Quantity(c.Quantity)};
         return Execute(w,"proc_receipt",c.SourceId,c,async s=>{
+            await RequireUngrouped(s,c.OrderId,inBatch);
             var po=await LoadPo(s,c.OrderId);
             if(po.Version!=c.ExpectedOrderVersion) throw new InvalidOperationException("PO version conflict");
             var remaining=ProcurementRules.RemainingAfterReceipt(po.Quantity,po.Received,c.Quantity);
@@ -111,6 +117,7 @@ public sealed partial class PostgresErpTransactions
         return Execute(w,"proc_invoice",c.SourceId,c,async s=>{
             var rr=await s.One("SELECT supplier_id,cost_centavos,movement_id,source_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@id FOR UPDATE",
                 r=>new Rr(r.GetGuid(0),r.GetInt64(1),r.GetGuid(2),r.GetGuid(3)),("id",c.ReceiptId));
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Returned receipt cannot be invoiced");
             if(rr.Supplier!=c.SupplierId || rr.Cost!=c.AmountCentavos) throw new InvalidOperationException("Invoice must exactly match accepted receipt");
             // Receipt already posted inventory. Invoice reclassifies receipt accrual to AP only.
             var receiptJournal=await s.One("SELECT journal_id FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@movement AND subject_id=@receipt AND event_source=@source AND effect_kind='receive' AND value_delta_centavos=@amount AND journal_id IS NOT NULL",
