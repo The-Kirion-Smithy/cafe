@@ -4,8 +4,8 @@ import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from '.
 import {Administration} from './admin';
 import {qualification} from './qualification-mode';
 const Qualification = import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1' ? lazy(()=>import('./qualification')) : null;
-type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices';
-const routes:{id:Route;name:string;group:string}[]=[{id:'owner',name:'Overview',group:'Workspace'},{id:'pos',name:'Point of sale',group:'Workspace'},{id:'kitchen',name:'Kitchen display',group:'Workspace'},{id:'erp',name:'Inventory & finance',group:'Management'},{id:'admin',name:'Administration',group:'Management'},{id:'devices',name:'Device custody',group:'Management'},{id:'setup',name:'First-run setup',group:'Management'},{id:'status',name:'System status',group:'Access'},{id:'login',name:'Sign in',group:'Access'}];
+type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices'|'fulfillment';
+const routes:{id:Route;name:string;group:string}[]=[{id:'owner',name:'Overview',group:'Workspace'},{id:'pos',name:'Point of sale',group:'Workspace'},{id:'kitchen',name:'Kitchen display',group:'Workspace'},{id:'erp',name:'Inventory & finance',group:'Management'},{id:'admin',name:'Administration',group:'Management'},{id:'fulfillment',name:'Delivery & reservations',group:'Workspace'},{id:'devices',name:'Device custody',group:'Management'},{id:'setup',name:'First-run setup',group:'Management'},{id:'status',name:'System status',group:'Access'},{id:'login',name:'Sign in',group:'Access'}];
 function readRoute():Route|'unknown'{const v=location.hash.replace(/^#\/?/,'');return v===''?'login':routes.some(x=>x.id===v)?v as Route:'unknown';}
 const checking:ProbeResult={state:'checking'};
 function useHealth(){const [value,setValue]=useState<[ProbeResult,ProbeResult]>([checking,checking]);const [revision,setRevision]=useState(0);useEffect(()=>{let live=true;const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),8000);health(fetch,c.signal).then(x=>{if(live)setValue(x);}).finally(()=>clearTimeout(timer));return()=>{live=false;clearTimeout(timer);c.abort();};},[revision]);return{value,refresh:()=>{setValue([checking,checking]);setRevision(x=>x+1);}};}
@@ -42,9 +42,10 @@ export function App(){
  const sales=qualification&&!!effective?.features.some(f=>f.feature==='sales'&&f.enabled&&f.available);
  const erp=qualification&&!!effective?.features.some(f=>f.feature==='erp'&&f.enabled&&f.available);
  const pos=sales&&has(effective,'sales','shift.read'), kitchen=sales&&has(effective,'sales','kitchen.read');
+ const fulfillmentAccess=sales&&['delivery-rates.read','delivery.read','booking-resources.read','booking.read'].some(a=>has(effective,'sales',a));
  const deviceAccess=qualification&&(admin||has(effective,'platform','device.pair'));
  const erpAccess=erp&&!!effective?.permissions.some(p=>p.feature==='erp');
- const visible=routes.filter(x=>x.id==='status'||(!session&&x.id==='login')||(session&&x.id==='owner')||(session&&admin&&x.id==='admin')||(session&&x.id==='pos'&&pos)||(session&&x.id==='kitchen'&&kitchen)||(session&&x.id==='erp'&&erpAccess)||(session&&x.id==='devices'&&deviceAccess));
+ const visible=routes.filter(x=>x.id==='status'||(!session&&x.id==='login')||(session&&x.id==='owner')||(session&&admin&&x.id==='admin')||(session&&x.id==='pos'&&pos)||(session&&x.id==='kitchen'&&kitchen)||(session&&x.id==='erp'&&erpAccess)||(session&&x.id==='devices'&&deviceAccess)||(session&&x.id==='fulfillment'&&fulfillmentAccess));
  const active=routes.find(x=>x.id===route);const restricted=route==='admin'&&!admin;
  let view:ReactNode;
  if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
@@ -54,8 +55,9 @@ export function App(){
  else if(!branch||!effective)view=<section className="panel"><h2>Branch access</h2><p>{error||'Select an authorized branch to load effective permissions.'}</p><button className="secondary" onClick={()=>void refresh()}>Refresh access</button></section>;
  else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
  else if(route==='admin')view=<Administration key={branchId} branch={branchId} refresh={refresh} onError={onError}/>;
- else if(Qualification&&qualification&&((route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
+ else if(Qualification&&qualification&&((route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
+ else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
  else if(route==='devices')view=<Note title="Access denied">Device custody requires an available qualified workspace and current device or administration grant.</Note>;
  else if(route==='unknown')view=<Note title="Page not found">No operation was attempted.</Note>;
  else view=<Business route={route}/>;
