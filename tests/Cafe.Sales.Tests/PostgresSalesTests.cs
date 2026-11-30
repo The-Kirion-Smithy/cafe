@@ -16,6 +16,9 @@ public sealed class PostgresSalesTests
     private static Guid Id()=>Guid.NewGuid();
     private static SalesRequest Request()=>new(Id(),Id().ToString("N"));
     private static SalesRequest RecoveryRequest(Guid id)=>new(id,Id().ToString("N"));
+    // Independent oracle for the existing Web JSON SHA256 protocol; no production helper call.
+    private static string CanonicalHash<T>(T value)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(value,new JsonSerializerOptions(JsonSerializerDefaults.Web))));
     private static T Read<T>(MutationOutcome o)=>JsonSerializer.Deserialize<T>(o.Json,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     private sealed class Fixture : IAsyncDisposable
     {
@@ -660,8 +663,19 @@ public sealed class PostgresSalesTests
         var stock=await f.Scalar<string>("SELECT to_jsonb(b)::text FROM erp_stock_balance b WHERE branch_id=@b");
         var tenders=await f.Scalar<string>("SELECT string_agg(to_jsonb(t)::text,';' ORDER BY tender_id) FROM sales_tender t WHERE branch_id=@b");
         var movements=await f.Scalar<string>("SELECT string_agg(to_jsonb(m)::text,';' ORDER BY movement_id) FROM sales_cash_movement m WHERE branch_id=@b");
-        var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        var reviewCommand=DispatchReviewCommand(f,"ReturnedOriginalSuitable");
+        var review=await ObserveDispatch(f,reviewCommand);
+        var reviewDigest=CanonicalHash(new{branch=f.Branch,observer=f.RecoveryObserver,command=reviewCommand});
+        Assert.Equal(reviewDigest,review.EvidenceDigest);
+        Assert.Equal(reviewDigest,await f.Scalar<string>("SELECT evidence_digest FROM sales_delivery_recovery_review WHERE branch_id=@b AND review_id=@id",("id",review.ReviewId)));
+        Assert.Equal(CanonicalHash(reviewCommand),await f.Scalar<string>("""
+            SELECT "Digest" FROM mutation_receipts WHERE "BranchId"=@b AND "SourceId"=@id AND "Operation"='sales.delivery-custody-review.delivery-custody-review'
+            """,("id",review.ReviewId)));
+        Assert.False(await f.Scalar<bool>("SELECT platform_recovery_receipt(@b,@actor,@id,@sale,'delivery-custody-review')",("actor",f.RecoveryObserver),("id",review.ReviewId),("sale",f.SaleId)));
         var c=Resolution(f,review);await ApproveDispatch(f,c);
+        Assert.Equal(CanonicalHash(new{branch=f.Branch,executor=f.Cashier,command=c}),
+            await f.Scalar<string>("SELECT command_digest FROM sales_delivery_recovery_approval WHERE branch_id=@b AND approval_id=@id",("id",c.RecoveryApprovalId)));
+        Assert.False(await f.Scalar<bool>("SELECT platform_recovery_receipt(@b,@actor,@id,@sale,'delivery-custody-approve')",("actor",f.Manager),("id",c.RecoveryApprovalId),("sale",f.SaleId)));
         await f.RefuseSql("Recovery approval consumed without exact resolution",
             "UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id=@b AND approval_id=@approval",("approval",c.RecoveryApprovalId));
         await f.RefuseSql("Recovery resolution requires exact current consumed approval","""
@@ -673,7 +687,36 @@ public sealed class PostgresSalesTests
         Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
         var request=RecoveryRequest(c.ResolutionId);var result=Read<ResolveDispatchResult>(await ResolveDispatch(f,c,request));
         Assert.Equal("Failed",result.State);Assert.Equal(4L,result.DeliveryVersion);
+        var receiptDigest=CanonicalHash(c);
+        Assert.Equal(receiptDigest,await f.Scalar<string>("""
+            SELECT "Digest" FROM mutation_receipts WHERE "BranchId"=@b AND "SourceId"=@id AND "Operation"='sales.delivery-custody-resolve.delivery-custody-resolve'
+            """,("id",c.ResolutionId)));
+        var storedResult=await f.Scalar<string>("""
+            SELECT "Result" FROM mutation_receipts WHERE "BranchId"=@b AND "SourceId"=@id AND "Operation"='sales.delivery-custody-resolve.delivery-custody-resolve'
+            """,("id",c.ResolutionId));
+        Assert.Equal(new ResolveDispatchResult(c.ResolutionId,f.SaleId,4,5,"Failed"),
+            JsonSerializer.Deserialize<ResolveDispatchResult>(storedResult,new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        using(var payload=JsonDocument.Parse(storedResult))
+            Assert.Equal(5,payload.RootElement.EnumerateObject().Count());
+        Assert.True(await f.Scalar<bool>("""
+            SELECT EXISTS(SELECT 1 FROM sales_delivery_recovery_resolution x
+              JOIN sales_delivery_recovery_approval a ON a.branch_id=x.branch_id AND a.approval_id=x.approval_id
+              JOIN mutation_receipts r ON r."BranchId"=x.branch_id AND r."SourceId"=x.resolution_id
+              JOIN audit_entries e ON e."BranchId"=x.branch_id AND e."ActorId"=x.executor_id
+              JOIN outbox o ON o."BranchId"=x.branch_id AND o."Type"='sales.delivery-failed'
+              WHERE x.branch_id=@b AND x.resolution_id=@id AND a.consumed_xid=x.created_xid AND r.recovery_xid=x.created_xid
+                AND r."ActorId"=x.executor_id AND r."Digest"=@digest AND e.recovery_xid=x.created_xid
+                AND e."Feature"='sales' AND e."Action"='delivery-custody-resolve' AND e."Entity"='mutation' AND e."Reason"=@digest
+                AND e."Correlation"=@key AND e."EntityId"=@sale::text AND o.recovery_xid=x.created_xid
+                AND o."Payload"::jsonb->>'resolutionId'=@id::text AND o."Payload"::jsonb->>'saleId'=@sale::text
+                AND o."Payload"::jsonb->>'state'='Failed')
+            """,("id",c.ResolutionId),("digest",receiptDigest),("key",request.Key),("sale",f.SaleId)));
+        Assert.False(await f.Scalar<bool>("SELECT platform_recovery_receipt(@b,@actor,@id,@sale,'delivery-custody-resolve')",("actor",f.Cashier),("id",c.ResolutionId),("sale",f.SaleId)));
         Assert.True((await ResolveDispatch(f,c,request)).Replayed);
+        await f.Sql("""
+            INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'sales','delivery-custody-resolve')
+            """,("id",Id()),("actor",f.ReplacementDriver));
+        await Assert.ThrowsAsync<MutationConflictException>(()=>f.Call("delivery-custody-resolve",(s,a)=>s.ResolveRevokedDispatchAsync(a,request,c),f.ReplacementDriver));
         await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c,RecoveryRequest(c.ResolutionId)));
         await Assert.ThrowsAsync<MutationConflictException>(()=>ResolveDispatch(f,c with{EvidenceDigest=new string('0',64)},request));
         Assert.Equal(f.Kitchen,await f.Scalar<Guid>("SELECT assignee_id FROM sales_delivery WHERE branch_id=@b"));
@@ -708,6 +751,14 @@ public sealed class PostgresSalesTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>ApproveDispatch(f,c with{EvidenceDigest=new string('0',64)}));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ApproveDispatch(f,c,f.RecoveryObserver));
         await ApproveDispatch(f,c);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ResolveDispatch(f,c with{SaleVersion=4},RecoveryRequest(c.ResolutionId)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ResolveDispatch(f,c with{EvidenceDigest=new string('0',64)},RecoveryRequest(c.ResolutionId)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ResolveDispatch(f,c with{RecoveryApprovalId=Id()},RecoveryRequest(c.ResolutionId)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-custody-resolve",(s,a)=>s.ResolveRevokedDispatchAsync(a,RecoveryRequest(c.ResolutionId),c),f.Cashier,Id()));
+        await f.Sql("""
+            INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'sales','delivery-custody-resolve')
+            """,("id",Id()),("actor",f.ReplacementDriver));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-custody-resolve",(s,a)=>s.ResolveRevokedDispatchAsync(a,RecoveryRequest(c.ResolutionId),c),f.ReplacementDriver));
         await f.Sql("UPDATE branch_members SET \"Enabled\"=false WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Manager));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ResolveDispatch(f,c,RecoveryRequest(c.ResolutionId)));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
@@ -725,10 +776,18 @@ public sealed class PostgresSalesTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,Request(),new(f.At(2),operation))));
         var intent=await f.ReadRecoveryIntent(operation,2);
         Assert.Equal("Out",intent.Direction);Assert.Equal(250L,intent.AmountCentavos);Assert.Equal(f.Cashier,intent.OriginalActorId);
+        var pendingHash=CanonicalHash(new{Id=operation,Shift=f.ShiftId,Epoch=1L,Actor=f.Cashier,Terminal=f.Terminal,Kind="Expense",Amount=250L,Reason="Supplies",Approval=approval,State="Pending"});
+        Assert.Equal(pendingHash,intent.IntentDigest);
+        var approvalHash=CanonicalHash(new{action="cash-operation",Id=f.ShiftId,Epoch=1L,Version=1L,Cashier=f.Cashier,Terminal=f.Terminal,operation,kind="Expense",amount=250L,reason="Supplies"});
+        Assert.Equal(approvalHash,await f.Scalar<string>("SELECT request_digest FROM sales_approval WHERE branch_id=@b AND approval_id=@id",("id",approval)));
+        Assert.NotEqual(approvalHash,pendingHash);
+        Assert.NotEqual(pendingHash,CanonicalHash(new{Id=operation,Shift=f.ShiftId,Epoch=1L,Actor=f.Cashier,Terminal=f.Terminal,Kind="Expense",Amount=250L,Reason="Supplies",Approval=approval,State="Applied"}));
         var c=new ReviewDrawerEffect(Id(),operation,f.ShiftId,2,intent.IntentDigest,"Applied","Out",250,null,"DRAWER-16","Independent evidence");
         var request=RecoveryRequest(c.ReviewId);
         var result=Read<DrawerEffectReviewView>(await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,request,c),f.RecoveryObserver));
         Assert.Equal("Pending",result.State);
+        Assert.Equal(CanonicalHash(new{branch=f.Branch,observer=f.RecoveryObserver,intent,command=c}),result.EvidenceDigest);
+        Assert.Equal(result.EvidenceDigest,await f.Scalar<string>("SELECT evidence_digest FROM sales_drawer_recovery_review WHERE branch_id=@b AND review_id=@id",("id",c.ReviewId)));
         Assert.True((await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,request,c),f.RecoveryObserver)).Replayed);
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND observed_centavos=250 AND observed_direction='Out' AND observed_effect_at IS NULL"));
         Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b"));
