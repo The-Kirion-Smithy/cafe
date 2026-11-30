@@ -498,5 +498,27 @@ public sealed class PostgresSalesTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_tender WHERE branch_id=@b"));
     }
 
+    [Fact]
+    public async Task MixedRefund_NullReversal_RejectsWithoutMutation()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();
+        // JSON is the untrusted boundary: a missing/null nested command can arrive
+        // despite the non-nullable DTO declaration. Do not use null suppression.
+        var json=new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        foreach(var payload in new[]{
+            JsonSerializer.Serialize(new{custody=f.At(1),reversal=(object?)null},json),
+            JsonSerializer.Serialize(new{custody=f.At(1)},json)})
+        {
+            var command=JsonSerializer.Deserialize<MixedRefund>(payload,json)??throw new InvalidOperationException("Malformed test payload");
+            await Assert.ThrowsAsync<ArgumentException>(()=>f.Call("mixed-reversal-intent",(svc,a)=>svc.BeginMixedRefundAsync(a,Request(),command)));
+            await Assert.ThrowsAsync<ArgumentException>(()=>f.Call("mixed-reversal-complete",(svc,a)=>svc.CompleteMixedRefundAsync(a,Request(),command)));
+        }
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_mixed_intent WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_reversal WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT version FROM sales_order WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT version FROM sales_shift WHERE branch_id=@b"));
+    }
+
 }
 #endif

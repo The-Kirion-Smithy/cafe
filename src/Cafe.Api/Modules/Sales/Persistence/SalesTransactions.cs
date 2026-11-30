@@ -439,7 +439,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     },ct);
 
     private static async Task NoMixedPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_mixed_intent WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Mixed refund requires dedicated recovery");
-    private static ReverseMixedTenders NormalizeRefund(ReverseMixedTenders c)
+    private static ReverseMixedTenders NormalizeRefund(ReverseMixedTenders? c)
     {
         ArgumentNullException.ThrowIfNull(c);
         Id(c.SourceId);Id(c.SaleId);Id(c.ApprovalId);
