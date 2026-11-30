@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text;
 using Cafe.Api.Modules.Erp;
 using Cafe.Api.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +25,9 @@ public sealed record ApproveDrawerOperation(Guid ShiftId,long ShiftVersion,Guid 
 public sealed record BeginDrawerOperation(Custody Custody,Guid OperationId,string Kind,long AmountCentavos,Guid ApprovalId,string Reason);
 public sealed record FinishDrawerOperation(Custody Custody,Guid OperationId);
 public sealed record CancelDrawerOperation(Guid ShiftId,long ShiftVersion,Guid OperationId,string Reason);
-public sealed record DrawerOperationView(Guid OperationId,long ShiftVersion,string Kind,long AmountCentavos,string State);
+public sealed record DrawerOperationView(Guid OperationId,long ShiftVersion,string Kind,long AmountCentavos,string State,Guid? JournalId=null);
+public sealed record MixedRefund(Custody Custody,ReverseMixedTenders Reversal);
+public sealed record MixedRefundView(Guid SaleId,long SaleVersion,long ShiftVersion,Guid ApprovalId,string State,long CashCentavos,long ClearingCentavos,IReadOnlyList<Guid>? JournalIds=null);
 public sealed record CashIntent(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,long ReceivedCentavos);
 public sealed record CompleteCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId);
 public sealed record KitchenStep(Guid SaleId,long Version);
@@ -44,7 +47,7 @@ public sealed record SaleView(Guid SaleId,long Version,string State,long TotalCe
 public sealed record ExchangeView(Guid ExchangeId,long ShiftVersion,long ReceivedCentavos,long ChangeCentavos,long AppliedCentavos);
 public sealed record ApprovalView(Guid ApprovalId,string Action);
 
-public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access)
+public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access,IErpFinance finance)
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
@@ -57,6 +60,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private sealed record Recipe(decimal Increment,decimal Yield,IReadOnlyList<Ingredient> Ingredients);
     private sealed record Electronic(Guid Id,long Amount,string State);
     private sealed record DrawerOperation(Guid Id,Guid Shift,long Epoch,Guid Actor,Guid Terminal,string Kind,long Amount,string Reason,Guid Approval,string State);
+    private sealed record MixedIntent(Guid Shift,Guid Sale,long Epoch,Guid Actor,Guid Terminal,string Command,string State);
     private sealed record Exchange(Guid Id,Guid Shift,Guid Sale,long Epoch,Guid Actor,Guid Terminal,string Kind,long Received,long Change,long Applied,string State);
     private sealed record Tender(Guid Id,long Amount,Guid Journal);
     private sealed record Count(long Version,long Actual,long Expected);
@@ -119,7 +123,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     private static Task<Order> OrderBy(Sql s,Guid id)=>s.One("SELECT sale_id,shift_id,state,version,bill_snapshot::text FROM sales_order WHERE branch_id=@b AND sale_id=@id FOR UPDATE",
         x=>new Order(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetInt64(3),JsonSerializer.Deserialize<Bill>(x.GetString(4),Json)??throw new InvalidOperationException("Invalid bill")),("id",id));
     private static void At(Order o,Shift sh,long version)=>Must(o.Shift==sh.Id&&o.Version==version&&o.State=="Confirmed","Original order custody/state/version required");
-    private static async Task NoPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_exchange WHERE branch_id=@b AND shift_id=@id AND state='Pending' UNION ALL SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Unresolved cash exchange");
+    private static async Task NoPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_exchange WHERE branch_id=@b AND shift_id=@id AND state='Pending' UNION ALL SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND shift_id=@id AND state='Pending' UNION ALL SELECT 1 FROM sales_mixed_intent WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Unresolved cash exchange");
     private static async Task Clear(Sql s,Guid shift)
     {
         await NoPending(s,shift);
@@ -346,7 +350,7 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         return new ExchangeView(c.ExchangeId,checked(sh.Version+1),0,tender.Amount,tender.Amount);
     },ct);
     public Task<MutationOutcome> CompleteVoidAsync(BranchScope scope,SalesRequest r,VoidCash c,CancellationToken ct=default)=>Run(scope,r,"void-complete",c.SaleId,c,async(w,s,t)=>{
-        var sh=await Own(s,c.Custody);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);var e=await ExchangeBy(s,sh,o,c.ExchangeId,"Refund");var tender=await SingleCash(s,o);await Paid(s,o);
+        var sh=await Own(s,c.Custody);await NoMixedPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);var e=await ExchangeBy(s,sh,o,c.ExchangeId,"Refund");var tender=await SingleCash(s,o);await Paid(s,o);
         Must(e.Applied==tender.Amount&&e.Change==tender.Amount&&e.Received==0&&await Expected(s,sh)>=e.Applied,"Full original cash reversal only");
         var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",VoidDigest(sh,o,tender,e.Id,reason),true);
         var rev=await erp.ReverseAsync(w,new ReverseTender(e.Id,tender.Journal,o.Id,e.Applied,c.ApprovalId,manager,reason,sh.Day),t);Must(rev.JournalId.HasValue,"Missing reversal journal");
@@ -371,21 +375,20 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
     // Supervisor certifies no physical exchange occurred, or all physical cash was returned.
     // Never invoke for an unresolved physical discrepancy. Such a discrepancy stays pending.
     public Task<MutationOutcome> ApproveExchangeCancelAsync(BranchScope scope,SalesRequest r,ApproveExchangeCancel c,CancellationToken ct=default)=>Run(scope,r,"approve-exchange-cancel",c.SaleId,c,async(w,s,t)=>{
-        var sh=await ShiftBy(s,c.ShiftId);var e=await ReadPending(s,c.ExchangeId);
+        var sh=await ShiftBy(s,c.ShiftId);await NoMixedPending(s,sh.Id);var e=await ReadPending(s,c.ExchangeId);
         Must(sh.State=="Open"&&sh.Cashier!=s.Actor&&e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch,"Independent pending exchange review required");
         await Approve(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"exchange-cancel");
     },ct);
     public Task<MutationOutcome> CancelExchangeAsync(BranchScope scope,SalesRequest r,CancelExchange c,CancellationToken ct=default)=>Run(scope,r,"exchange-cancel",c.SaleId,c,async(w,s,t)=>{
-        var sh=await Own(s,c.Custody);var e=await ReadPending(s,c.ExchangeId);
+        var sh=await Own(s,c.Custody);await NoMixedPending(s,sh.Id);var e=await ReadPending(s,c.ExchangeId);
         Must(e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch&&e.Actor==s.Actor&&e.Terminal==sh.Terminal,"Exchange custody mismatch");
         var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason),true);
         await s.Change("UPDATE sales_exchange SET state='Cancelled',completed_at=now(),cancelled_by=@manager,cancellation_approval_id=@approval,cancellation_reason=@reason WHERE branch_id=@b AND exchange_id=@id AND state='Pending'",("manager",manager),("approval",c.ApprovalId),("reason",reason),("id",e.Id));
         await Bump(s,sh,"Open");return View(sh,"Open");
     },ct);
 
-    // Custody transfers only: no fabricated expense/revenue or bank settlement. Treasury counterpart
-    // and expense recognition remain ERP-policy gated. Approval is consumed before physical movement.
-    private static string TransferKind(string kind)=>kind is "CashIn" or "CashOut" or "Drop"?kind:throw new ArgumentException("Only custody cash-in/out/drop supported; expense posting unavailable");
+    // Drawer completion posts mapped ERP finance in the same transaction. Approval is consumed before physical movement.
+    private static string TransferKind(string kind)=>kind is "CashIn" or "CashOut" or "Drop" or "Expense"?kind:throw new ArgumentException("Unsupported drawer operation");
     private static string DrawerDigest(Shift sh,Guid operation,string kind,long amount,string reason)=>Digest(new{action="cash-operation",sh.Id,sh.Epoch,sh.Version,sh.Cashier,sh.Terminal,operation,kind,amount,reason});
     private static async Task CheckTransfer(Sql s,Shift sh,string kind,long amount)
     {
@@ -416,10 +419,11 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         await CheckTransfer(s,sh,operation.Kind,operation.Amount);
         await Move(s,sh,operation.Id,operation.Kind,operation.Amount,(short)(operation.Kind=="CashIn"?1:-1),operation.Reason);
         await s.Change("UPDATE sales_drawer_operation SET state='Applied',completed_at=now() WHERE branch_id=@b AND operation_id=@id AND state='Pending'",("id",operation.Id));
+        var posted=await finance.PostDrawerFinanceAsync(w,new PostDrawerFinance(operation.Id,operation.Id),t);
+        Must(posted.JournalId.HasValue,"Missing drawer finance journal");
         await Bump(s,sh,"Open");
-        // Source-linked custody event, no claim of an accounting journal.
         await w.AppendEventAsync("sales.drawer-operation",JsonSerializer.Serialize(new{operationId=operation.Id,shiftId=sh.Id},Json),t);
-        return new DrawerOperationView(operation.Id,checked(sh.Version+1),operation.Kind,operation.Amount,"Applied");
+        return new DrawerOperationView(operation.Id,checked(sh.Version+1),operation.Kind,operation.Amount,"Applied",posted.JournalId);
     },ct);
     // A separate manager action certifies no physical transfer occurred or it was fully returned.
     // If unresolved, leave Pending: neither count nor another exchange may proceed.
@@ -431,6 +435,91 @@ public sealed class SalesTransactions(IPlatformTransactions tx,IErpTransactions 
         w.AppendAudit("sales.drawer-operation-cancel",operation.Id.ToString("D"),reason,r.SourceId.ToString("D"));
         await Bump(s,sh,"Open");
         return new DrawerOperationView(operation.Id,checked(sh.Version+1),operation.Kind,operation.Amount,"Cancelled");
+    },ct);
+
+    private static async Task NoMixedPending(Sql s,Guid shift)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_mixed_intent WHERE branch_id=@b AND shift_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",shift)),"Mixed refund requires dedicated recovery");
+    private static ReverseMixedTenders NormalizeRefund(ReverseMixedTenders c)
+    {
+        ArgumentNullException.ThrowIfNull(c);
+        Id(c.SourceId);Id(c.SaleId);Id(c.ApprovalId);
+        if(c.Lines is null||c.Lines.Count is <1 or >100||c.Lines.Any(x=>x is null))throw new ArgumentException("Original tender lines required");
+        var lines=c.Lines.Select(x=>{
+            Id(x.TenderId);Id(x.OriginalJournalId);Id(x.EvidenceId);
+            if(x.AmountCentavos<=0||x.CashExchangeId.HasValue==!string.IsNullOrWhiteSpace(x.ExternalReference))throw new ArgumentException("Exact original tender and one evidence channel required");
+            if(x.CashExchangeId is Guid e)Id(e);
+            var reference=x.ExternalReference?.Trim().Normalize(NormalizationForm.FormKC).ToUpperInvariant();
+            if(reference is {Length:>128})throw new ArgumentException("Refund reference too long");
+            return x with{ExternalReference=reference};
+        }).OrderBy(x=>x.TenderId).ToArray();
+        Must(lines.Select(x=>x.TenderId).Distinct().Count()==lines.Length&&lines.Select(x=>x.OriginalJournalId).Distinct().Count()==lines.Length&&lines.Select(x=>x.EvidenceId).Distinct().Count()==lines.Length&&lines.All(x=>x.EvidenceId!=c.SourceId&&x.EvidenceId!=c.ApprovalId),"Distinct original tenders and evidence required");
+        Must(lines.Where(x=>x.CashExchangeId.HasValue).Select(x=>x.CashExchangeId).Distinct().Count()<=1,"One aggregate refund exchange required");
+        return c with{Lines=lines,Reason=Reason(c.Reason)};
+    }
+    private async Task<Guid> MixedApproval(Sql s,ReverseMixedTenders c)
+    {
+        var digest=Digest(new{branch=s.Branch,requester=s.Actor,action="mixed_reversal",command=c});
+        var a=await s.One("SELECT approved_by,approved_session_id,digest,requester_id,(expires_at>now() AND consumed_at IS NULL) FROM erp_finance_approval WHERE branch_id=@b AND approval_id=@id AND action='mixed_reversal' FOR UPDATE",x=>new Approval(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetBoolean(4)),("id",c.ApprovalId));
+        if(!a.Valid||a.Digest!=digest||a.Requester!=s.Actor||a.Manager==s.Actor)throw new UnauthorizedAccessException("Exact live finance approval required");
+        var grant=await access.RequireAsync(a.Session,s.Branch,"erp","approve_finance",s.Token);
+        if(grant?.ActorId!=a.Manager)throw new UnauthorizedAccessException("Finance approver revoked");
+        return a.Manager;
+    }
+    private static async Task ValidateRefund(Sql s,Shift sh,Order o,ReverseMixedTenders c)
+    {
+        At(o,sh,c.ExpectedSaleVersion);Must(c.BusinessDate==sh.Day,"Original business date required");await NoEvidencePending(s,o.Id);
+        var paid=await PaidAmount(s,o.Id);Must(paid>0&&paid<=o.Bill.Total&&c.Lines.Sum(x=>x.AmountCentavos)==paid,"All original confirmed tenders required");
+        var count=await s.One("SELECT count(*) FROM sales_tender WHERE branch_id=@b AND sale_id=@sale AND state='Confirmed'",x=>x.GetInt64(0),("sale",o.Id));
+        Must(count==c.Lines.Count,"All original tenders required");
+        foreach(var line in c.Lines)
+        {
+            var kind=line.CashExchangeId.HasValue?"Cash":"ManualClearing";
+            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id WHERE t.branch_id=@b AND t.sale_id=@sale AND t.tender_id=@id AND t.kind=@kind AND t.state='Confirmed' AND t.applied_centavos=@amount AND j.journal_id=@journal AND j.reversal_of IS NULL AND j.posting_type=CASE WHEN t.kind='Cash' THEN 'tender_cash' ELSE 'tender_clearing' END AND NOT EXISTS(SELECT 1 FROM sales_reversal sr WHERE sr.branch_id=t.branch_id AND sr.original_tender_id=t.tender_id))",x=>x.GetBoolean(0),("sale",o.Id),("id",line.TenderId),("kind",kind),("amount",line.AmountCentavos),("journal",line.OriginalJournalId)),"Original tender mismatch");
+        }
+        await s.One("SELECT order_id FROM erp_reservation_order WHERE branch_id=@b AND order_id=@sale AND state='reserved' FOR UPDATE",x=>x.GetGuid(0),("sale",o.Id));
+    }
+    // Persist intent before any external refund. Completion attests ALL approved channel effects;
+    // an unknown outcome stays Pending and blocks preparation/count. No automatic provider payout.
+    public Task<MutationOutcome> BeginMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-intent",c.Reversal.SaleId,c,async(w,s,t)=>{
+        var command=NormalizeRefund(c.Reversal);var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,command.SaleId);
+        await ValidateRefund(s,sh,o,command);await MixedApproval(s,command);
+        Must(r.SourceId!=command.SourceId&&r.SourceId!=command.ApprovalId&&command.Lines.All(x=>x.EvidenceId!=r.SourceId),"Distinct intent source required");
+        var cash=command.Lines.Where(x=>x.CashExchangeId.HasValue).Sum(x=>x.AmountCentavos);
+        if(cash>0)
+        {
+            Must(await Expected(s,sh)>=cash,"Insufficient original drawer");
+            await Intent(s,sh,o,command.Lines.First(x=>x.CashExchangeId.HasValue).CashExchangeId!.Value,"Refund",0,cash,cash);
+        }
+        await s.Change("INSERT INTO sales_mixed_intent(branch_id,approval_id,sale_id,shift_id,custody_epoch,actor_id,terminal_id,command_json,state,created_at) VALUES(@b,@approval,@sale,@shift,@epoch,@actor,@terminal,@command,'Pending',now())",("approval",command.ApprovalId),("sale",o.Id),("shift",sh.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("command",JsonSerializer.Serialize(command,Json)));
+        await Bump(s,sh,"Open");
+        return new MixedRefundView(o.Id,o.Version,checked(sh.Version+1),command.ApprovalId,"Pending",cash,checked(command.Lines.Sum(x=>x.AmountCentavos)-cash));
+    },ct);
+    public Task<MutationOutcome> CompleteMixedRefundAsync(BranchScope scope,SalesRequest r,MixedRefund c,CancellationToken ct=default)=>Run(scope,r,"mixed-reversal-complete",c.Reversal.SaleId,c,async(w,s,t)=>{
+        var command=NormalizeRefund(c.Reversal);var sh=await Own(s,c.Custody);var o=await OrderBy(s,command.SaleId);
+        var pending=await s.One("SELECT shift_id,sale_id,custody_epoch,actor_id,terminal_id,command_json,state FROM sales_mixed_intent WHERE branch_id=@b AND approval_id=@approval FOR UPDATE",x=>new MixedIntent(x.GetGuid(0),x.GetGuid(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetString(5),x.GetString(6)),("approval",command.ApprovalId));
+        Must(pending.State=="Pending"&&pending.Shift==sh.Id&&pending.Sale==o.Id&&pending.Epoch==sh.Epoch&&pending.Actor==s.Actor&&pending.Terminal==sh.Terminal&&pending.Command==JsonSerializer.Serialize(command,Json),"Exact original refund intent required");
+        Must(r.SourceId!=command.SourceId&&r.SourceId!=command.ApprovalId&&command.Lines.All(x=>x.EvidenceId!=r.SourceId),"Distinct release source required");
+        await ValidateRefund(s,sh,o,command);var manager=await MixedApproval(s,command);
+        var cash=command.Lines.Where(x=>x.CashExchangeId.HasValue).Sum(x=>x.AmountCentavos);
+        if(cash>0)
+        {
+            var e=await ExchangeBy(s,sh,o,command.Lines.First(x=>x.CashExchangeId.HasValue).CashExchangeId!.Value,"Refund");
+            Must(e.Applied==cash&&e.Change==cash&&e.Received==0&&await Expected(s,sh)>=cash,"Refund custody mismatch");
+            await Move(s,sh,e.Id,"Refund",cash,-1,command.Reason);await Applied(s,e);
+        }
+        foreach(var line in command.Lines)
+        {
+            await s.Change("INSERT INTO sales_tender_reversal_evidence(branch_id,evidence_id,approval_id,sale_id,tender_id,original_journal_id,kind,amount_centavos,cash_exchange_id,external_reference,actor_id,created_at) VALUES(@b,@id,@approval,@sale,@tender,@journal,@kind,@amount,@exchange,NULLIF(@reference,''),@actor,now())",("id",line.EvidenceId),("approval",command.ApprovalId),("sale",o.Id),("tender",line.TenderId),("journal",line.OriginalJournalId),("kind",line.CashExchangeId.HasValue?"Cash":"ManualClearing"),("amount",line.AmountCentavos),("exchange",line.CashExchangeId),("reference",line.ExternalReference??""),("actor",s.Actor));
+        }
+        var result=await finance.ReverseMixedAsync(w,command,t);
+        Must(result.CashCentavos==cash&&result.ClearingCentavos==checked(command.Lines.Sum(x=>x.AmountCentavos)-cash)&&result.JournalIds.Count==command.Lines.Count,"ERP reversal mismatch");
+        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
+        foreach(var line in command.Lines)
+            await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",command.SourceId),("tender",line.TenderId),("amount",line.AmountCentavos),("actor",s.Actor),("manager",manager),("approval",command.ApprovalId),("reason",command.Reason));
+        await Bump(s,o,"Voided");
+        await s.Change("UPDATE sales_mixed_intent SET state='Applied',completed_at=now() WHERE branch_id=@b AND approval_id=@approval AND state='Pending'",("approval",command.ApprovalId));
+        await Bump(s,sh,"Open");
+        await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);
+        return new MixedRefundView(o.Id,checked(o.Version+1),checked(sh.Version+1),command.ApprovalId,"Applied",cash,result.ClearingCentavos,result.JournalIds);
     },ct);
 
 }
