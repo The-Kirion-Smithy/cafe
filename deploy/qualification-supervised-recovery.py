@@ -1,6 +1,6 @@
 """Synthetic loopback recovery oracle, using the existing named HTTP fixture."""
 from uuid import uuid4
-import subprocess, os
+import subprocess, os, json, hashlib
 def uid():return str(uuid4())
 def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_id,drawer,terminal,variant,revision,key,day):
     q=f"/api/v1/qualification/branches/{branch}/sales"
@@ -16,11 +16,29 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     def snapshot(tables):
         return [db(f"SELECT row_to_json(t)::text FROM {t} t WHERE branch_id='{branch}' ORDER BY row_to_json(t)::text") for t in tables]
     financial=("sales_order","sales_tender","sales_cash_movement","erp_stock_balance","erp_stock_movement","erp_journal","erp_journal_line")
-    recovery=("sales_delivery","sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review")
+    recovery=("platform_recovery_proof","sales_delivery","sales_delivery_recovery_review","sales_delivery_recovery_approval","sales_delivery_recovery_resolution","sales_drawer_recovery_review")
+    def stamp():
+        return snapshot(financial+recovery)+[db(f"""SELECT row_to_json(t)::text FROM {t} t WHERE "BranchId"='{branch}' ORDER BY row_to_json(t)::text""") for t in ("mutation_receipts","audit_entries","outbox")]
     def refused(sql,msg):
-        before=snapshot(financial+recovery)
+        before=stamp()
         reject(sql,msg)
-        assert snapshot(financial+recovery)==before
+        assert stamp()==before
+    def compact(v):return json.dumps(v,separators=(",",":"),ensure_ascii=True)
+    def hashtext(v):return hashlib.sha256(v.encode()).hexdigest().upper()
+    def literal(v):return "'"+str(v).replace("'","''")+"'"
+    def session(actor):
+        return db(f"""SELECT "Id" FROM sessions WHERE "ActorId"='{actor}' AND NOT "Revoked" ORDER BY "ExpiresAt" DESC LIMIT 1""")
+    def tags(actor,action,src,resource,k,digest,result):
+        op="sales."+action+"."+action
+        return f"""
+        INSERT INTO mutation_receipts("BranchId","Operation","Key","Digest","Result","ActorId","Resource","SourceId") VALUES('{branch}','{op}','{k}','{digest}',{literal(result)},'{actor}','{resource}','{src}');
+        INSERT INTO audit_entries("Id","ActorId","BranchId","Feature","Action","Entity","EntityId","Reason","Correlation","OccurredAt") VALUES('{uid()}','{actor}','{branch}','sales','{action}','sales.{action}','{resource}','Authoritative transition','{src}',now()),('{uid()}','{actor}','{branch}','sales','{action}','mutation','{resource}','{digest}','{k}',now());
+        """
+    def proof(actor,action,src,resource,k,command,digest,evidence,result):
+        return f"""INSERT INTO platform_recovery_proof(branch_id,action,source_id,actor_id,session_id,resource,key,command_json,command_digest,evidence_json,result_json)
+        VALUES('{branch}','{action}','{src}','{actor}','{session(actor)}','{resource}','{k}',{literal(command)},'{digest}',{literal(evidence)},{literal(result)});"""
+    def old_check(actor,action,src,resource):
+        return f"""DO $$ BEGIN IF NOT platform_recovery_receipt('{branch}','{actor}','{src}','{resource}','{action}') THEN RAISE EXCEPTION 'RF01 fixture did not reach 02400 identity gate'; END IF; END $$;"""
     v=int(db(f"SELECT version FROM erp_stock_balance WHERE branch_id='{branch}' AND location_id='{key['locationId']}' AND item_id='{key['itemId']}'"))
     buyer.call(f"/api/v1/qualification/branches/{branch}/erp/receive","POST",{"key":uid(),"command":{"sourceId":uid(),"key":key,"quantity":2,"costCentavos":200,"expectedVersion":v,"businessDate":day}})
     rate,sale,shift,exchange=uid(),uid(),uid(),uid()
@@ -46,9 +64,34 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     assert post(owner,"delivery-custody-review",review,payload=payload)["replayed"]
     refused(f"""INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
     SELECT branch_id,'{uid()}',sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,now() FROM sales_delivery_recovery_review WHERE branch_id='{branch}' AND review_id='{rid}'""","Recovery review requires same-transaction receipt and audit")
+    observer=owner.call("/api/v1/auth/session")["actorId"]
+    for mode,msg in (("digest","RF01 canonical command digest mismatch"),("result","RF01 canonical result mismatch"),("version","RF01 dispatch review canonical lineage mismatch"),("branch","RF01 dispatch review canonical lineage mismatch"),("evidence","RF01 dispatch review canonical lineage mismatch")):
+        fake=uid();k=uid();raw=dict(review,reviewId=fake);canonical=dict(raw)
+        if mode=="version":raw["deliveryVersion"]=canonical["deliveryVersion"]=4
+        e=compact(dict(branch=uid() if mode=="branch" else branch,observer=observer,command=canonical))
+        digest=hashtext(compact(raw)) if mode!="digest" else "A"*64
+        ed=hashtext(e) if mode!="evidence" else "B"*64
+        result=compact(dict(reviewId=fake,saleId=sale,deliveryVersion=3,observation=review["observation"],evidenceDigest=ed,**({"forged":True} if mode=="result" else {})))
+        action="delivery-custody-review"
+        row=f"""INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
+        SELECT branch_id,'{fake}',sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,'{ed}',now() FROM sales_delivery_recovery_review WHERE branch_id='{branch}' AND review_id='{rid}';"""
+        refused("BEGIN;"+row+tags(observer,action,fake,sale,k,digest,result)+old_check(observer,action,fake,sale)+proof(observer,action,fake,sale,k,compact(raw),digest,e,result)+"SET CONSTRAINTS ALL IMMEDIATE; COMMIT;",msg)
+    fake=uid();k=uid();action="delivery-custody-review"
+    refused("BEGIN;"+tags(observer,action,fake,sale,k,"A"*64,"{}")+old_check(observer,action,fake,sale)+"SET CONSTRAINTS ALL IMMEDIATE; COMMIT;","RF01 orphan or prior-transaction recovery lineage")
+    assert db(f"SELECT platform_recovery_receipt('{branch}','{observer}','{rid}','{sale}','delivery-custody-review')")=="f"
+    assert db(f"SELECT count(*) FROM platform_recovery_proof WHERE branch_id='{branch}' AND source_id='{rid}' AND created_xid=pg_current_xact_id()")=="0"
     executor_id=executor.call("/api/v1/auth/session")["actorId"]
     cmd={"resolutionId":uid(),"saleId":sale,"deliveryVersion":3,"saleVersion":sv,"originalAssigneeId":driver_id,"reviewId":rid,"evidenceDigest":observed["evidenceDigest"],"recoveryApprovalId":uid()}
     aid=cmd["recoveryApprovalId"];approval={"approvalId":aid,"executorId":executor_id,"command":cmd}
+    manager_id=manager.call("/api/v1/auth/session")["actorId"]
+    fake=uid();fakecmd=dict(cmd,recoveryApprovalId=fake,resolutionId=uid())
+    fakeapproval=dict(approval,approvalId=fake,command=fakecmd)
+    raw=compact(fakeapproval);e=compact(dict(branch=branch,executor=executor_id,command=fakecmd));k=uid();digest=hashtext(raw)
+    result=compact(dict(approvalId=fake,action="delivery-custody-resolve"))
+    action="delivery-custody-approve";bad="C"*64
+    row=f"""INSERT INTO sales_delivery_recovery_approval(branch_id,approval_id,review_id,resolution_id,executor_id,approver_id,approver_session_id,command_digest,expires_at,created_at)
+    VALUES('{branch}','{fake}','{rid}','{fakecmd['resolutionId']}','{executor_id}','{manager_id}','{session(manager_id)}','{bad}',now()+interval '10 minutes',now());"""
+    refused("BEGIN;"+row+tags(manager_id,action,fake,sale,k,digest,result)+old_check(manager_id,action,fake,sale)+proof(manager_id,action,fake,sale,k,raw,digest,e,result)+"SET CONSTRAINTS ALL IMMEDIATE; COMMIT;","RF01 approval canonical digest or branch/version lineage mismatch")
     post(owner,"delivery-custody-approve",approval,403,env(approval,aid))
     post(manager,"delivery-custody-approve",approval,payload=env(approval,aid))
     refused(f"UPDATE sales_delivery_recovery_approval SET consumed_at=now() WHERE branch_id='{branch}' AND approval_id='{aid}'","Recovery approval consumed without exact resolution")
@@ -56,6 +99,8 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     VALUES('{branch}','{cmd['resolutionId']}','{aid}','{rid}','{sale}',3,{sv},'{driver_id}','{executor_id}',now())""","Recovery resolution requires exact current consumed approval")
     fin=snapshot(financial);payload=env(cmd,cmd["resolutionId"])
     post(cashier,"delivery-custody-resolve",cmd,403,payload)
+    post(executor,"delivery-custody-resolve",dict(cmd,evidenceDigest="D"*64),409)
+    post(executor,"delivery-custody-resolve",dict(cmd,deliveryVersion=4),409)
     result=post(executor,"delivery-custody-resolve",cmd,payload=payload)["result"]
     assert result["state"]=="Failed" and result["deliveryVersion"]==4
     assert post(executor,"delivery-custody-resolve",cmd,payload=payload)["replayed"] and snapshot(financial)==fin
@@ -85,3 +130,7 @@ def verify(owner,cashier,manager,kitchen,driver,executor,buyer,db,branch,driver_
     post(cashier,"count",{"custody":custody(),"actualCentavos":9750},409)
     refused(f"UPDATE sales_drawer_recovery_review SET reason='Changed' WHERE branch_id='{branch}' AND review_id='{c['reviewId']}'","Recovery evidence immutable")
     print("D17 drawer evidence: pending, exact replay, no money movement/journal/close PASS")
+
+    assert db(f"SELECT count(*) FROM platform_recovery_proof WHERE branch_id='{branch}'")=="4"
+    refused(f"DELETE FROM platform_recovery_proof WHERE branch_id='{branch}'","Recovery canonical proof immutable")
+    print("RF01 complete same-tx 02400 identity forgery rejected by 02500 digest/result/version/branch/evidence/approval fences; orphan/prior-tx lineage refused and canonical proof immutable PASS")
