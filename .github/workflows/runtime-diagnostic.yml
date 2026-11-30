@@ -44,23 +44,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir evidence-runtime
-          git -C donor rev-parse HEAD > evidence-operator/w04-sha.txt
-          git -C combined rev-parse HEAD > evidence-operator/r08-sha.txt
-          git -C donor diff --name-only 03b5d8c2fe3ec1402224288aec05560c73c36f2f HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-operator/overlay.txt
+          git -C donor rev-parse HEAD > evidence-runtime/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-runtime/r08-sha.txt
+          git -C donor diff --name-only 03b5d8c2fe3ec1402224288aec05560c73c36f2f HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-runtime/overlay.txt
           while IFS= read -r p; do
             test -f "donor/$p"
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
-            sha256sum "combined/$p" >> evidence-operator/overlay-hashes.txt
-          done < evidence-operator/overlay.txt
-          git -C erp-donor rev-parse HEAD > evidence-operator/w02-sha.txt
+            sha256sum "combined/$p" >> evidence-runtime/overlay-hashes.txt
+          done < evidence-runtime/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-runtime/w02-sha.txt
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
           cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
-          find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
-          git -C sales-donor rev-parse HEAD > evidence-operator/w01-sha.txt
+          find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-runtime/erp-source-hashes.txt
+          git -C sales-donor rev-parse HEAD > evidence-runtime/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
           cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
-          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/sales-source-hashes.txt
+          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-runtime/sales-source-hashes.txt
           cd combined
           export CAFE_TEST_PG='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
           export ConnectionStrings__Cafe="$CAFE_TEST_PG"
@@ -70,26 +70,26 @@ jobs:
           echo 'Supplemental runtime evidence only; mandatory 79-test operator gate remains separate and unchanged.' > ../evidence-runtime/scope.txt
           export CAFE_QUALIFICATION_BUSINESS=true
           source deploy/start-qualification.sh
-          python3 deploy/qualification-http.py --expect-modules | tee ../evidence-operator/result.txt
+          python3 deploy/qualification-http.py --expect-modules | tee ../evidence-runtime/result.txt
           kill "$CAFE_QUALIFICATION_PID"
           wait "$CAFE_QUALIFICATION_PID" || true
-          PGDATABASE=cafe_qualification bash deploy/verify-recovery-ci.sh "$PWD/../evidence-operator" | tee ../evidence-operator/recovery.txt
+          PGDATABASE=cafe_qualification bash deploy/verify-recovery-ci.sh "$PWD/../evidence-runtime" | tee ../evidence-runtime/recovery.txt
           dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=false -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/recovery-ordinary"
           mkdir -m 700 "$RUNNER_TEMP/recovery-keys"
           export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/recovery-keys"
           unset CAFE_WEB_ROOT CAFE_QUALIFICATION_ACK CAFE_QUALIFICATION_BUSINESS CAFE_QUALIFICATION_WEB_ROOT
           ulimit -c 0
-          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-operator/restored-startup.log 2>&1; then exit 1; fi
-          cat ../evidence-operator/restored-startup.log
-          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-operator/restored-startup.log
-          echo "Ordinary runtime refused restored database under recovery hold PASS" | tee -a ../evidence-operator/recovery.txt
+          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-runtime/restored-startup.log 2>&1; then exit 1; fi
+          cat ../evidence-runtime/restored-startup.log
+          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-runtime/restored-startup.log
+          echo "Ordinary runtime refused restored database under recovery hold PASS" | tee -a ../evidence-runtime/recovery.txt
       - name: Capture synthetic host log
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-operator/host.log; fi
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-runtime/host.log; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: runtime-only-overlay-${{ github.sha }}
-          path: evidence-operator/
+          path: evidence-runtime/
           if-no-files-found: error
