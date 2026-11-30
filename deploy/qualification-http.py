@@ -59,12 +59,13 @@ def run(expect_modules,seed_browser=False):
     workspace=any(x["feature"]=="erp" and x["action"]=="stock_setup" for x in permissions)
     cart=any(x["feature"]=="sales" and x["action"]=="confirm-cart" for x in permissions)
     finance=any(x["feature"]=="erp" and x["action"]=="ar_originate" for x in permissions)
-    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else [])]+[("platform","device.pair")])
+    finance_custody=any(x["feature"]=="sales" and x["action"]=="mixed-reversal-intent" for x in permissions)
+    cashier,actor=provision(owner,branch,"ci-cashier",[("sales",x) for x in ["menu.read","shift.read","orders.read","open","confirm","cash-intent","cash-complete","fulfill","blind-view","count","close"] + (["confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"] if cart else []) + (["mixed-reversal-intent","mixed-reversal-complete"] if finance_custody else [])]+[("platform","device.pair")])
     kitchen,_=provision(owner,branch,"ci-kitchen",[("sales",x) for x in ["kitchen.read","kitchen-ack","prepare","ready"]]+[("platform","outbox.read")],authenticate=not seed_browser)
     manager,manager_id=provision(owner,branch,"ci-manager",[("sales","close-review"),("sales","approve-close"),("erp","approve_purchase")]+([("sales",x) for x in ["evidence-resolve","approve-cash-operation","drawer-operation-cancel"]] if cart else [])+([("erp","approve_finance")] if finance else []),authenticate=not seed_browser)
     buyer,buyer_id=provision(owner,branch,"ci-buyer",[("erp",x) for x in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document"] + (["stock_read","procurement_read","finance_read","party_read"] if workspace else []) + (["ar_originate"] if finance else [])])
     terminal=os.environ["CAFE_QUALIFICATION_TERMINAL"]; drawer=uid();location=uid();item=uid();variant=uid();revision=uid()
-    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable"]}
+    accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","ap","clearing","receivable","vault","expense"]}
     supplier=uid()
     if not workspace:
         db(f"""BEGIN;
@@ -74,7 +75,7 @@ def run(expect_modules,seed_browser=False):
         COMMIT;""")
     db(f"""BEGIN;
     INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
-    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable")])};
+    INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash"),("tender_clearing","clearing","tender"),("ar_invoice","receivable","tender"),("ar_collection","cash","receivable"),("drawer_cash_in","cash","vault"),("drawer_cash_out","vault","cash"),("drawer_drop","vault","cash"),("cash_expense","expense","cash")])};
     INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
     COMMIT;""")
     day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
@@ -280,6 +281,9 @@ def run(expect_modules,seed_browser=False):
         sale(cashier,"count",{"custody":cur(),"actualCentavos":50000},409)
         assert sale(cashier,"drawer-operation-complete",{"custody":cur(),"operationId":operation})["state"]=="Applied"
         assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{operation}' AND direction=-1 AND amount_centavos=3000")=="1"
+        if finance_custody:
+            assert db(f"SELECT count(*) FROM erp_journal WHERE branch_id='{branch}' AND source_event_id='{operation}' AND posting_type='drawer_drop'")=="1"
+            assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['vault']}'")=="3000"
         cancelop=uid(); cancelapproval=uid(); reason="Synthetic cancelled transfer"
         sale(manager,"approve-cash-operation",{"shiftId":shift,"shiftVersion":cur()["version"],"operationId":cancelop,"kind":"CashOut","amountCentavos":100,"approvalId":cancelapproval,"reason":reason})
         sale(cashier,"drawer-operation-intent",{"custody":cur(),"operationId":cancelop,"kind":"CashOut","amountCentavos":100,"approvalId":cancelapproval,"reason":reason})

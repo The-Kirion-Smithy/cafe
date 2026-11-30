@@ -18,7 +18,9 @@ export CAFE_REQUIRE_IAM=1
 mkdir -p "$RUNNER_TEMP/cafe-qualification"
 cart=false
 if [[ "${CAFE_QUALIFICATION_BUSINESS:-false}" == true ]] && grep -q 'public sealed record ConfirmCart(' src/Cafe.Api/Modules/Sales/Persistence/SalesTransactions.cs 2>/dev/null; then cart=true; fi
-dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:CafeQualificationBusiness="${CAFE_QUALIFICATION_BUSINESS:-false}" -p:CafeQualificationCart="$cart" -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-qualification"
+finance_custody=false
+if [[ "${CAFE_QUALIFICATION_BUSINESS:-false}" == true ]] && grep -q 'public sealed record MixedRefund(' src/Cafe.Api/Modules/Sales/Persistence/SalesTransactions.cs 2>/dev/null; then finance_custody=true; fi
+dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:CafeQualificationBusiness="${CAFE_QUALIFICATION_BUSINESS:-false}" -p:CafeQualificationCart="$cart" -p:CafeQualificationFinanceCustody="$finance_custody" -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-qualification"
 dll="$RUNNER_TEMP/cafe-qualification/Cafe.Api.dll"
 dotnet "$dll" --migrate
 dotnet "$dll" --bootstrap-owner

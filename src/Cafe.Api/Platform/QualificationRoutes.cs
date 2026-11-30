@@ -32,6 +32,11 @@ public static class QualificationRoutes
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);
+#if CAFE_SALES_FINANCE
+  FinanceCustodyProjections.Map(s);
+  Sale<MixedRefund>(s,"mixed-reversal-intent",(x,a,r,c,t)=>x.BeginMixedRefundAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<MixedRefund>(s,"mixed-reversal-complete",(x,a,r,c,t)=>x.CompleteMixedRefundAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+#endif
 #if CAFE_SALES_CART
   CartProjections.Map(s);
   Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
@@ -71,6 +76,14 @@ public static class QualificationRoutes
 #endif
 #if CAFE_ERP_MODULE
   var e=q.MapGroup("/erp");
+#if CAFE_SALES_FINANCE
+  FinanceCustodyProjections.MapManager(e);
+  e.MapPost("/approve-mixed-reversal",(Guid branchId,ErpEnvelope<ApproveMixedReversal> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,IErpFinance service,CancellationToken ct)=>Safe(()=>ErpCore(branchId,body,http,access,tx,"approve-mixed-reversal","approve_finance",c=>c.SourceId,c=>c.Command?.SaleId??Guid.Empty,async(w,c,t)=>{
+   var result=await service.ApproveMixedReversalAsync(w,c,t);
+   await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_mixed_approval_context(branch_id,approval_id,requester_id,sale_id,command_json) VALUES({branchId},{c.Command.ApprovalId},{c.RequesterId},{c.Command.SaleId},{JsonSerializer.Serialize(c.Command,Json)})",t);
+   return result;
+  },ct)));
+#endif
 #if CAFE_ERP_WORKSPACE
   ErpWorkspace.MapQualification(e);
 #endif
