@@ -31,7 +31,9 @@ public sealed record StockEffect(Guid MovementId, StockKey Key, decimal Quantity
 }
 public sealed record ErpResult(IReadOnlyList<StockEffect> Effects, Guid? JournalId, long CostCentavos)
 {
-    public string PostingDisposition => JournalId.HasValue ? "monetary_posted" :
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Guid>? RelatedJournalIds {get;init;}
+    public string PostingDisposition => JournalId.HasValue || RelatedJournalIds is {Count:>0} ? "monetary_posted" :
         Effects.Count == 0 ? "no_stock_effect" :
         Effects.Any(e => e.QuantityDelta != 0) ? "zero_value_no_journal" : "reservation_nonfinancial";
 }
