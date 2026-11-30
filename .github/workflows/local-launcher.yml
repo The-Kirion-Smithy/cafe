@@ -1,0 +1,49 @@
+name: Verify disposable synthetic local launcher
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 8cfbdfa77f772af3a528620647e9ee5d389ec135
+          path: combined
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Exercise actual launcher on frozen combined checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence-launcher
+          git -C donor rev-parse HEAD > evidence-launcher/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-launcher/r06-sha.txt
+          git -C donor diff --name-only cb6296213b7f520f078a5c4021df3f2645709755 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-launcher/overlay.txt
+          while IFS= read -r p; do
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-launcher/overlay-hashes.txt
+          done < evidence-launcher/overlay.txt
+          cd combined
+          bash deploy/run-local-qualification.sh --synthetic-only --verify | tee ../evidence-launcher/result.txt
+          test -z "$(docker ps -a --filter 'name=cafe-local-qualification-' --format '{{.ID}}')"
+          if curl -ksf --max-time 3 https://localhost:5443/health/live; then exit 1; fi
+          echo "Launcher teardown PASS" | tee -a ../evidence-launcher/result.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: local-launcher-${{ github.sha }}
+          path: evidence-launcher/
+          if-no-files-found: error
