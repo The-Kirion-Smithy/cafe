@@ -41,11 +41,15 @@ public sealed partial class PostgresErpTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>StockRequest(f,count with{Quantity=1}));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>StockRequest(f,count with{Quantity=11}));
         await StockRequest(f,count);
-        Assert.Equal("pending",Assert.Single(await f.Tx("erp",(w,t)=>f.Service.StockOperationsAsync(w,50,0,true,t),"approve_finance",f.ManagerSession)).State);
+        Assert.Equal(f.Actor,await f.Scalar<Guid>("SELECT requester_id FROM erp_stock_command WHERE branch_id=@b AND request_id=@id",("id",count.RequestId)));
+        var pending=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.StockOperationsAsync(w,50,0,true,t),"approve_finance",f.ManagerSession));
+        Assert.Equal("pending",pending.State);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>StockApproval(f,count,true));
         await StockApproval(f,count);
         var counted=await StockPost(f,count);
         Assert.Equal(200L,counted.CostCentavos);
+        Assert.Equal(f.Actor,await f.Scalar<Guid>("SELECT actor FROM erp_journal WHERE branch_id=@b AND journal_id=@id",("id",counted.JournalId!.Value)));
+        Assert.Equal(f.Manager,await f.Scalar<Guid>("SELECT approved_by FROM erp_journal WHERE branch_id=@b AND journal_id=@id",("id",counted.JournalId!.Value)));
         Assert.Equal(counted.JournalId,(await StockPost(f,count)).JournalId);
         var waste=StockCmd("waste",f.Key,3,1);
         await StockApprove(f,waste);
@@ -134,6 +138,7 @@ public sealed partial class PostgresErpTests
         Assert.Equal(300L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(2m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_supplier_return WHERE branch_id=@b"));
+        Assert.Equal(f.Actor,await f.Scalar<Guid>("SELECT actor FROM erp_supplier_return WHERE branch_id=@b AND return_id=@id",("id",returned.RequestId)));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Invoice(new(Id(),Id(),rr.ReceiptId,f.Supplier,"RETURNED-1",100,Day)));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>StockRequest(f,returned with{SourceId=Id(),RequestId=Id(),ApprovalId=Id(),ExpectedVersion=3}));
         Assert.Equal(300m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@a",("a",f.Inventory)));
@@ -162,11 +167,11 @@ public sealed partial class PostgresErpTests
         Assert.Equal(600m,tb.OpeningDebit);Assert.Equal(tb.OpeningDebit,tb.OpeningCredit);
         Assert.Equal(250m,tb.MovementDebit);Assert.Equal(tb.MovementDebit,tb.MovementCredit);
         Assert.Equal(600m,tb.ClosingDebit);Assert.Equal(tb.ClosingDebit,tb.ClosingCredit);
-        Assert.Equal(350m,Assert.Single(tb.Accounts.Where(x=>x.AccountId==f.Payable)).ClosingCredit);
+        Assert.Equal(350m,Assert.Single(tb.Accounts,x=>x.AccountId==f.Payable).ClosingCredit);
         var reconciliation=await f.Tx("erp",(w,t)=>f.Service.LedgerReconciliationAsync(w,t),"journal_read");
         Assert.Equal(600m,reconciliation.StockValueCentavos);Assert.Equal(600m,reconciliation.StockMovementValueCentavos);
         Assert.Equal(0,reconciliation.StockKeyMismatches);Assert.Equal(600m,reconciliation.CurrentInventoryLedgerCentavos);
-        var payable=Assert.Single(reconciliation.Controls.Where(x=>x.Kind=="AP"));Assert.Equal(350m,payable.OutstandingCentavos);Assert.Equal(350m,payable.LedgerCentavos);
+        var payable=Assert.Single(reconciliation.Controls,x=>x.Kind=="AP");Assert.Equal(350m,payable.OutstandingCentavos);Assert.Equal(350m,payable.LedgerCentavos);
         Assert.Equal(0,reconciliation.UnlinkedDocumentCount);Assert.Equal(0,reconciliation.UnpostedDrawerMovementCount);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("erp",(w,t)=>f.Service.TrialBalanceAsync(w,Day,Day,t),"stock_read"));
         // Actual AR workflow is tested here against the same historical statement oracle.
@@ -179,7 +184,7 @@ public sealed partial class PostgresErpTests
         await f.Allocate(new(Id(),Id(),credit.DocumentId,f.Customer,SettlementKind.ReceivableCollection,200,0,Day));
         var arDay=await f.Tx("erp",(w,t)=>f.Service.PartyStatementAsync(w,f.Customer,"AR",Day,Day,50,0,t),"finance_read");
         Assert.Equal(500m,arDay.OpeningCentavos);Assert.Equal(200m,arDay.SettledCentavos);Assert.Equal(300m,arDay.ClosingCentavos);
-        var arControl=Assert.Single((await f.Tx("erp",(w,t)=>f.Service.LedgerReconciliationAsync(w,t),"journal_read")).Controls.Where(x=>x.Kind=="AR"));
+        var arControl=Assert.Single((await f.Tx("erp",(w,t)=>f.Service.LedgerReconciliationAsync(w,t),"journal_read")).Controls,x=>x.Kind=="AR");
         Assert.Equal(300m,arControl.OutstandingCentavos);Assert.Equal(300m,arControl.LedgerCentavos);
     }
 }

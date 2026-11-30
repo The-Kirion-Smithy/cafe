@@ -92,7 +92,7 @@ public sealed partial class PostgresErpTransactions
             await CheckStockPosting(s,c.Command,plan.Map);
             var digest=ApprovalDigest(s.Branch,s.Actor,"stock_request",c.Command);
             await s.Changed("INSERT INTO erp_stock_command(branch_id,request_id,requester_id,source_id,approval_id,kind,command_json,digest,created_at) VALUES(@branch,@id,@actor,@source,@approval,@kind,@command,@digest,now())",
-                ("id",c.Command.RequestId),("source",c.SourceId),("approval",c.Command.ApprovalId),("kind",c.Command.Kind),("command",JsonSerializer.Serialize(c.Command,Json)),("digest",digest));
+                ("id",c.Command.RequestId),("actor",s.Actor),("source",c.SourceId),("approval",c.Command.ApprovalId),("kind",c.Command.Kind),("command",JsonSerializer.Serialize(c.Command,Json)),("digest",digest));
             return Document();
         },ct);
     }
@@ -138,7 +138,7 @@ public sealed partial class PostgresErpTransactions
                     effects.Add(await Move(s,destination,p.DestinationOld!,p.DestinationNext!,c.SourceId,"transfer_in",c.RequestId,null,journal,null,null,c.Reason));
                 if(c.Kind=="supplier_return")
                     await s.Changed("INSERT INTO erp_supplier_return(branch_id,return_id,receipt_id,source_id,quantity,cost_centavos,movement_id,journal_id,approval_id,actor,business_date,created_at) VALUES(@branch,@id,@receipt,@source,@qty,@cost,@movement,@journal,@approval,@actor,@day,now())",
-                        ("id",c.RequestId),("receipt",c.ReceiptId),("source",c.SourceId),("qty",c.Quantity),("cost",p.Cost),("movement",effect.MovementId),("journal",journal),("approval",c.ApprovalId),("day",c.BusinessDate));
+                        ("id",c.RequestId),("receipt",c.ReceiptId),("source",c.SourceId),("qty",c.Quantity),("cost",p.Cost),("movement",effect.MovementId),("journal",journal),("approval",c.ApprovalId),("actor",s.Actor),("day",c.BusinessDate));
             }
             await s.Changed("INSERT INTO erp_stock_command_result(branch_id,request_id,source_id,journal_id,created_at) VALUES(@branch,@id,@source,@journal,now())",("id",c.RequestId),("source",c.SourceId),("journal",journal));
             return new(effects,journal,p.Cost);
