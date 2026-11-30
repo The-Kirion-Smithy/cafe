@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Cafe.Api.Platform;
 
 namespace Cafe.Api.Modules.Sales;
@@ -9,6 +10,7 @@ public sealed record PublishDeliveryRate(Guid RevisionId,string Description,long
 public sealed record DisableDeliveryRate(Guid RevisionId);
 public sealed record ConfirmDelivery(Custody Custody,Guid SaleId,IReadOnlyList<CartLine> Lines,Guid RateRevisionId,string Recipient,string Contact,string Address);
 public sealed record AssignDelivery(Guid SaleId,long Version,Guid AssigneeId);
+public sealed record RecoverDelivery(Guid SaleId,long Version,long SaleVersion,Guid AssigneeId,string Reason,string ReturnEvidenceReference);
 public sealed record DeliveryStep(Guid SaleId,long Version,long SaleVersion,string Reason);
 public sealed record DeliveryView(Guid SaleId,long Version,string State,Guid? AssigneeId,long FeeCentavos);
 public sealed record SaveBookingResource(Guid ResourceId,long? ExpectedVersion,string Name,string Kind,int Capacity,bool Enabled);
@@ -44,18 +46,27 @@ public sealed partial class SalesTransactions
     private static Task<DeliveryRow> DeliveryBy(Sql s,Guid sale)=>s.One("SELECT rate_revision_id,fee_centavos,state,version,assignee_id FROM sales_delivery WHERE branch_id=@b AND sale_id=@sale FOR UPDATE",x=>new DeliveryRow(x.GetGuid(0),x.GetInt64(1),x.GetString(2),x.GetInt64(3),x.IsDBNull(4)?null:x.GetGuid(4)),("sale",sale));
     private static void MatchDelivery(Order o,DeliveryRow d,long version)
         =>Must(o.Bill.Delivery is { } fee&&fee.RateRevisionId==d.Rate&&fee.FeeCentavos==d.Fee&&d.Version==version,"Frozen delivery or version mismatch");
+    private static async Task EligibleDriver(PlatformWork w,Sql s,Guid actor,CancellationToken t)
+    {
+        Id(actor);
+        if(!await w.Db.Members.AnyAsync(m=>m.BranchId==s.Branch&&m.ActorId==actor&&m.Enabled,t) ||
+           !await w.Db.Features.AnyAsync(f=>f.BranchId==s.Branch&&f.Feature=="sales"&&f.Enabled,t))
+            throw new UnauthorizedAccessException("Driver membership or feature unavailable");
+        foreach(var grant in new[]{"delivery-dispatch","delivery-deliver","delivery-fail"})
+            if(!await IamPolicy.HasGrantAsync(w.Db,actor,s.Branch,"sales",grant,t))throw new UnauthorizedAccessException("Driver lacks effective delivery grants");
+    }
     public Task<MutationOutcome> AssignDeliveryAsync(BranchScope scope,SalesRequest r,AssignDelivery c,CancellationToken ct=default)=>Run(scope,r,"delivery-assign",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var d=await DeliveryBy(s,o.Id);MatchDelivery(o,d,c.Version);
         Must(o.State is "Confirmed" or "Preparing" or "Ready","Order not assignable");await Paid(s,o);await NoPending(s,o.Shift);
         Must(d.State is "Pending" or "Assigned","Delivery not assignable");
-        await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@id AND \"Enabled\" FOR SHARE",x=>x.GetGuid(0),("id",Id(c.AssigneeId)));
+        await EligibleDriver(w,s,c.AssigneeId,t);
         await s.Change("UPDATE sales_delivery SET assignee_id=@assignee,state='Assigned',version=version+1 WHERE branch_id=@b AND sale_id=@sale AND version=@v",("assignee",c.AssigneeId),("sale",o.Id),("v",d.Version));
         return new DeliveryView(o.Id,checked(d.Version+1),"Assigned",c.AssigneeId,d.Fee);
     },ct);
     private Task<MutationOutcome> DeliveryTransition(BranchScope scope,SalesRequest r,DeliveryStep c,string action,string from,string to,CancellationToken ct)=>Run(scope,r,action,c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var d=await DeliveryBy(s,o.Id);MatchDelivery(o,d,c.Version);
         Must(o.State=="Ready"&&o.Version==c.SaleVersion&&d.State==from&&d.Assignee==s.Actor,"Assigned operator/current ready order required");
-        await Paid(s,o);await NoPending(s,o.Shift);var sh=await ShiftBy(s,o.Shift);Must(sh.State=="Open","Shift closed");
+        await EligibleDriver(w,s,s.Actor,t);await Paid(s,o);await NoPending(s,o.Shift);var sh=await ShiftBy(s,o.Shift);Must(sh.State=="Open","Shift closed");
         var reason=Reason(c.Reason);
         await s.Change("UPDATE sales_delivery SET state=@state,version=version+1,reason=@reason WHERE branch_id=@b AND sale_id=@sale AND version=@v",("state",to),("reason",reason),("sale",o.Id),("v",d.Version));
         if(to=="Delivered")await Bump(s,o,"Fulfilled");
@@ -65,6 +76,20 @@ public sealed partial class SalesTransactions
     public Task<MutationOutcome> DispatchDeliveryAsync(BranchScope scope,SalesRequest r,DeliveryStep c,CancellationToken ct=default)=>DeliveryTransition(scope,r,c,"delivery-dispatch","Assigned","Dispatched",ct);
     public Task<MutationOutcome> DeliverAsync(BranchScope scope,SalesRequest r,DeliveryStep c,CancellationToken ct=default)=>DeliveryTransition(scope,r,c,"delivery-deliver","Dispatched","Delivered",ct);
     public Task<MutationOutcome> FailDeliveryAsync(BranchScope scope,SalesRequest r,DeliveryStep c,CancellationToken ct=default)=>DeliveryTransition(scope,r,c,"delivery-fail","Dispatched","Failed",ct);
+    public Task<MutationOutcome> RecoverDeliveryAsync(BranchScope scope,SalesRequest r,RecoverDelivery c,CancellationToken ct=default)=>Run(scope,r,"delivery-recover",c.SaleId,c,async(w,s,t)=>{
+        var o=await OrderBy(s,c.SaleId);var d=await DeliveryBy(s,o.Id);MatchDelivery(o,d,c.Version);
+        Must(o.State=="Ready"&&o.Version==c.SaleVersion&&d.State=="Failed"&&d.Assignee.HasValue&&d.Assignee!=s.Actor,"Independent supervised failed delivery recovery required");
+        await Paid(s,o);await NoPending(s,o.Shift);
+        var sh=await ShiftBy(s,o.Shift);Must(sh.State=="Open","Shift closed");
+        await EligibleDriver(w,s,c.AssigneeId,t);
+        var reason=Reason(c.Reason);var evidence=Bounded(c.ReturnEvidenceReference,160);
+        // Attestation that the original goods returned to controlled custody and remain suitable
+        // for retry. No new goods, stock consumption, fee, journal or fictitious fulfillment.
+        await s.Change("UPDATE sales_delivery SET state='Assigned',assignee_id=@assignee,version=version+1,reason=@reason WHERE branch_id=@b AND sale_id=@sale AND state='Failed' AND version=@v",("assignee",c.AssigneeId),("reason",reason),("sale",o.Id),("v",d.Version));
+        w.AppendAudit("sales.delivery-recovery",o.Id.ToString("D"),JsonSerializer.Serialize(new{previousAssignee=d.Assignee,newAssignee=c.AssigneeId,previousVersion=d.Version,reason,returnEvidenceReference=evidence},Json),r.SourceId.ToString("D"));
+        await w.AppendEventAsync("sales.delivery-reassigned",JsonSerializer.Serialize(new{saleId=o.Id,state="Assigned"},Json),t);
+        return new DeliveryView(o.Id,checked(d.Version+1),"Assigned",c.AssigneeId,d.Fee);
+    },ct);
     private static async Task CancelDeliveryOnVoid(Sql s,Order o)
     {
         if(o.Bill.Delivery is null)return;
