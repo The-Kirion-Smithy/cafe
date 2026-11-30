@@ -37,6 +37,8 @@ public sealed class PostgresSalesTests
         public Guid TenderControl{get;}=Id();
         public Guid Cogs{get;}=Id();
         public Guid Clearing{get;}=Id();
+        public Guid Treasury{get;}=Id();
+        public Guid Expense{get;}=Id();
         public Guid ShiftId{get;}=Id();
         public Guid SaleId{get;}=Id();
         public Guid ExchangeId{get;}=Id();
@@ -59,7 +61,7 @@ public sealed class PostgresSalesTests
                 await using var db=f.Db();await db.Database.MigrateAsync();
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
-                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete"}),
+                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete"}),
                     (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel"}),
                     (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready"})})
                 {
@@ -67,14 +69,14 @@ public sealed class PostgresSalesTests
                     db.Sessions.Add(new(session,actor,SessionTokens.Digest(SessionTokens.Generate()),DateTimeOffset.UtcNow.AddHours(1),false));
                     foreach(var action in actions)db.Grants.Add(new(Id(),actor,f.Branch,"sales",action));
                 }
-                db.Features.Add(new(f.Branch,"sales",true));db.Features.Add(new(f.Branch,"erp",true));db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","execute"));
+                db.Features.Add(new(f.Branch,"sales",true));db.Features.Add(new(f.Branch,"erp",true));db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","execute"));db.Grants.Add(new(Id(),f.Manager,f.Branch,"erp","approve_finance"));
                 await db.SaveChangesAsync();
                 await f.Sql("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled) VALUES(@b,@d,@t,true)",("d",f.Drawer),("t",f.Terminal));
                 await f.Sql("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,0,0,0,0,0)",("l",f.Stock.LocationId),("i",f.Stock.ItemId));
                 await f.Sql("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES(@b,@v,@r,'Coffee',10000,@l,@i,1,true)",("v",f.Variant),("r",f.Revision),("l",f.Stock.LocationId),("i",f.Stock.ItemId));
-                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Cogs,"cogs"),(f.Clearing,"clearing")})
+                foreach(var (account,code) in new[]{(f.Inventory,"inventory"),(f.ReceiptControl,"receipt-control"),(f.Cash,"cash"),(f.TenderControl,"tender-control"),(f.Cogs,"cogs"),(f.Clearing,"clearing"),(f.Treasury,"treasury"),(f.Expense,"expense")})
                     await f.Sql("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,@code,true,'synthetic')",("id",account),("code",code));
-                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("tender_cash",f.Cash,f.TenderControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_clearing",f.Clearing,f.TenderControl)})
+                foreach(var (kind,debit,credit) in new[]{("inventory_receipt",f.Inventory,f.ReceiptControl),("tender_cash",f.Cash,f.TenderControl),("cost_of_goods",f.Cogs,f.Inventory),("tender_clearing",f.Clearing,f.TenderControl),("drawer_cash_in",f.Cash,f.Treasury),("drawer_cash_out",f.Treasury,f.Cash),("drawer_drop",f.Treasury,f.Cash),("cash_expense",f.Expense,f.Cash)})
                     await f.Sql("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,@kind,@d,@c,true)",("kind",kind),("d",debit),("c",credit));
                 await f.Sql("INSERT INTO erp_period(branch_id,period_id,start_date,end_date,locked,version) VALUES(@b,@id,@start,@end,false,0)",("id",Id()),("start",f.Day.AddDays(-1)),("end",f.Day.AddDays(1)));
                 await using var stockDb=f.Db();var access=new BranchAccess(stockDb);
@@ -84,12 +86,20 @@ public sealed class PostgresSalesTests
             }
             catch{await f.DisposeAsync();throw;}
         }
-        public async Task<MutationOutcome> Call(string action,Func<SalesTransactions,BranchScope,Task<MutationOutcome>> call,Guid? actor=null,Guid? branch=null)
+        public async Task<MutationOutcome> Call(string action,Func<SalesTransactions,BranchScope,Task<MutationOutcome>> call,Guid? actor=null,Guid? branch=null,ApprovalContext? approval=null)
         {
             var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:KitchenSession;
             await using var db=Db();var access=new BranchAccess(db);
             var scope=await access.RequireAsync(session,branch??Branch,"sales",action,default)??throw new UnauthorizedAccessException();
-            return await call(new SalesTransactions(new PlatformTransactions(db,access),new PostgresErpTransactions(),access),scope);
+            var erp=new PostgresErpTransactions();
+            return await call(new SalesTransactions(new PlatformTransactions(db,access,approval),erp,access,erp),scope);
+        }
+        public Task<MutationOutcome> ApproveDrawer(ApproveDrawerOperation command)=>Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),command),Manager,approval:new ApprovalContext{Pending=new(command.ApprovalId,command.ShiftId,command.ShiftVersion,command.Reason,command.OperationId,command.Kind,command.AmountCentavos)});
+        public async Task ApproveMixed(ReverseMixedTenders command)
+        {
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(ManagerSession,Branch,"erp","approve_finance",default)??throw new UnauthorizedAccessException();
+            await new PlatformTransactions(db,access).ExecuteAsync(scope,(w,t)=>new PostgresErpTransactions().ApproveMixedReversalAsync(w,new(Id(),Cashier,command),t),default);
         }
         private NpgsqlCommand Command(NpgsqlConnection conn,string sql,(string,object)[] args)
         {
@@ -322,7 +332,7 @@ public sealed class PostgresSalesTests
     {
         await using var f=await Fixture.Create();await f.Open();
         var operation=Id();var approval=Id();
-        await f.Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),new(f.ShiftId,1,operation,"Drop",3000,approval,"Vault transfer")),f.Manager);
+        await f.ApproveDrawer(new(f.ShiftId,1,operation,"Drop",3000,approval,"Vault transfer"));
         var begin=new BeginDrawerOperation(f.At(1),operation,"Drop",3000,approval,"Vault transfer");
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),begin with{AmountCentavos=3001})));
         await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),begin));
@@ -331,9 +341,91 @@ public sealed class PostgresSalesTests
         await f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,complete,new(f.At(2),operation)));
         Assert.True((await f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,complete,new(f.At(2),operation)))).Replayed);
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b AND movement_type='Drop'"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id AND posting_type='drawer_drop'",("id",operation)));
         await f.Count(3,7000);
         Assert.Equal(7000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
         Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
+    }
+
+    [Fact]
+    public async Task ExpenseCompletion_LockedPeriodRollsBackPhysicalLedgerAndJournal_ThenSameIdentityRecovers()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var operation=Id();var approval=Id();
+        await f.ApproveDrawer(new(f.ShiftId,1,operation,"Expense",250,approval,"Approved supplies"));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),operation,"Expense",250,approval,"Approved supplies")));
+        await f.Sql("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        var request=Request();
+        Task<MutationOutcome> Complete()=>f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,request,new(f.At(2),operation)));
+        await Assert.ThrowsAsync<InvalidOperationException>(Complete);
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id",("id",operation)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,9750));
+        await f.Sql("UPDATE erp_period SET locked=false WHERE branch_id=@b");
+        var result=Read<DrawerOperationView>(await Complete());Assert.Equal("Applied",result.State);Assert.NotNull(result.JournalId);
+        Assert.True((await Complete()).Replayed);
+        Assert.Equal(250m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Expense)));
+        await f.Count(3,9750);
+        Assert.Equal(9750L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task MixedRefund_AllOriginalTenders_AtomicReversalAndReservationRelease()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();
+        var clearing=Id();
+        await f.Call("evidence-submit",(s,a)=>s.SubmitEvidenceAsync(a,Request(),new(f.At(1),f.SaleId,1,clearing,"GCASH","mixed-refund-original",7000)));
+        await f.Call("evidence-resolve",(s,a)=>s.ResolveEvidenceAsync(a,Request(),new(f.SaleId,2,clearing,true,"Verified original")),f.Manager);
+        await f.Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(f.At(1),f.SaleId,3,f.ExchangeId,13000)));
+        await f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,Request(),new(f.At(2),f.SaleId,3,f.ExchangeId)));
+        var cashJournal=await f.Scalar<Guid>("SELECT journal_id FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",f.ExchangeId));
+        var clearingJournal=await f.Scalar<Guid>("SELECT journal_id FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",clearing));
+        var command=new ReverseMixedTenders(Id(),f.SaleId,4,Id(),new[]{new TenderReversalLine(f.ExchangeId,cashJournal,13000,Id(),Id(),null),new TenderReversalLine(clearing,clearingJournal,7000,Id(),null,"refund-proof-01")},"Cancel mixed order",f.Day);
+        await f.ApproveMixed(command);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("mixed-reversal-intent",(s,a)=>s.BeginMixedRefundAsync(a,Request(),new(f.At(3),command with{Reason="Changed"}))));
+        await f.Call("mixed-reversal-intent",(s,a)=>s.BeginMixedRefundAsync(a,Request(),new(f.At(3),command)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Prepare(4));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(4,10000));
+        var complete=Request();
+        Task<MutationOutcome> Finish()=>f.Call("mixed-reversal-complete",(s,a)=>s.CompleteMixedRefundAsync(a,complete,new(f.At(4),command)));
+        await f.Sql("UPDATE erp_period SET locked=true WHERE branch_id=@b");
+        await Assert.ThrowsAsync<InvalidOperationException>(Finish);
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_mixed_intent WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_reversal WHERE branch_id=@b"));
+        Assert.Equal(2m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        await f.Sql("UPDATE erp_period SET locked=false WHERE branch_id=@b");
+        var result=Read<MixedRefundView>(await Finish());
+        Assert.Equal(13000L,result.CashCentavos);Assert.Equal(7000L,result.ClearingCentavos);Assert.Equal(2,result.JournalIds!.Count);
+        Assert.True((await Finish()).Replayed);
+        Assert.Equal("Voided",await f.Scalar<string>("SELECT state FROM sales_order WHERE branch_id=@b"));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM sales_reversal WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(10m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        await f.Count(5,10000);
+        Assert.Equal(10000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task PartiallyPaidClearingAbandonment_NoFictitiousCashOrKitchenTicket()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();
+        var tender=Id();
+        await f.Call("evidence-submit",(s,a)=>s.SubmitEvidenceAsync(a,Request(),new(f.At(1),f.SaleId,1,tender,"MAYA","partial-original",7000)));
+        await f.Call("evidence-resolve",(s,a)=>s.ResolveEvidenceAsync(a,Request(),new(f.SaleId,2,tender,true,"Verified original")),f.Manager);
+        var journal=await f.Scalar<Guid>("SELECT journal_id FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",tender));
+        var command=new ReverseMixedTenders(Id(),f.SaleId,3,Id(),new[]{new TenderReversalLine(tender,journal,7000,Id(),null,"partial-refund-01")},"Abandoned",f.Day);
+        await f.ApproveMixed(command);
+        await f.Call("mixed-reversal-intent",(s,a)=>s.BeginMixedRefundAsync(a,Request(),new(f.At(1),command)));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(f.At(2),f.SaleId,3,f.ExchangeId,13000))));
+        var result=Read<MixedRefundView>(await f.Call("mixed-reversal-complete",(s,a)=>s.CompleteMixedRefundAsync(a,Request(),new(f.At(2),command))));
+        Assert.Equal(0L,result.CashCentavos);Assert.Equal(7000L,result.ClearingCentavos);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_exchange WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        await f.Count(3,10000);
+        Assert.Equal(10000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
     }
 
 }
