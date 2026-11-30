@@ -366,7 +366,7 @@ def run(expect_modules,seed_browser=False):
     if any(x["feature"]=="people" and x["available"] for x in perms["features"]):
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-people.py"))["verify"](owner,cashier,manager,db,branch,actor,rr,provision)
     if any(x["feature"]=="erp" and x["action"]=="stock_manage" for x in permissions):
-        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-erp-operations.py"))["verify"](owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup)
+        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-erp-operations.py"))["verify"](owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup,customer)
     if fulfillment:
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-concurrency.py"))["verify"](owner,manager,booking_staff,cashier,db,branch)
     owner.call(devices+"/"+device+"/revoke","POST",{},204)

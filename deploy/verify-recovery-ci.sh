@@ -52,6 +52,9 @@ with open(sys.argv[1]+"/restore-row-hashes.txt","w") as f:
         f.write(f"{table}: {count} restored rows\n")
     assert int(query(dst,"SELECT count(*) FROM erp_stock_command_result r JOIN erp_stock_command c USING(branch_id,request_id) JOIN erp_journal j ON j.branch_id=r.branch_id AND j.journal_id=r.journal_id WHERE j.actor=c.requester_id AND j.source_event_id=r.source_id"))>0
     assert int(query(dst,"SELECT count(*) FROM platform_document d JOIN platform_document_print p USING(branch_id,document_id) JOIN platform_document_void v USING(branch_id,document_id) WHERE d.kind IN ('PR','PO','RR')"))>0
+    assert int(query(dst,"SELECT count(*) FROM platform_attendance_decision d JOIN platform_attendance_correction c USING(branch_id,correction_id) WHERE d.approved AND d.approved_by<>c.requested_by"))>0
+    assert int(query(dst,"SELECT count(*) FROM erp_supplier_return r JOIN erp_stock_movement m ON m.branch_id=r.branch_id AND m.movement_id=r.movement_id WHERE r.actor=m.actor AND r.source_id=m.event_source AND r.journal_id IS NOT DISTINCT FROM m.journal_id"))>0
+    assert int(query(dst,"SELECT count(DISTINCT kind) FROM erp_procurement_batch"))==3
     assert int(query(src,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))>0
     assert int(query(src,"SELECT count(*) FROM platform_device WHERE revoked_at IS NULL AND paired_at IS NOT NULL"))>0
     assert int(query(dst,'SELECT count(*) FROM sessions WHERE NOT "Revoked"'))==0
