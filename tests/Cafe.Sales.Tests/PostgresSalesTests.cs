@@ -624,6 +624,55 @@ public sealed class PostgresSalesTests
         =>f.Call("delivery-custody-resolve",(s,a)=>s.ResolveRevokedDispatchAsync(a,r,c),f.Cashier);
 
     [Fact]
+    public async Task RF01_CoherentSameTransactionReviewForgery_WrongDigestResultOrVersionRollsBack()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var initialReceipts=await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b");
+        var initialAudits=await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b");
+        foreach(var mode in new[]{"receipt-digest","result","version"})
+        {
+            var actual=DispatchReviewCommand(f,"ReturnedOriginalSuitable");
+            var raw=mode=="version"?actual with{SaleVersion=4}:actual;
+            var json=new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var commandJson=JsonSerializer.Serialize(raw,json);
+            var commandDigest=CanonicalHash(raw);
+            var evidence=new{branch=f.Branch,observer=f.RecoveryObserver,command=raw};
+            var evidenceJson=JsonSerializer.Serialize(evidence,json);var evidenceDigest=CanonicalHash(evidence);
+            var resultJson=JsonSerializer.Serialize(new DispatchCustodyReviewView(actual.ReviewId,f.SaleId,3,
+                mode=="result"?"Unknown":"ReturnedOriginalSuitable",evidenceDigest),json);
+            var receiptDigest=mode=="receipt-digest"?new string('F',64):commandDigest;
+            var expected=mode switch{
+                "receipt-digest"=>"RF01 exact same-transaction digest result receipt and audit required",
+                "result"=>"RF01 canonical result mismatch",
+                _=>"RF01 dispatch review canonical lineage mismatch"};
+            // All 02400-required review, receipt and domain audit identities are present and current.
+            // The canonical proof is also present. Exactly the tested content differs.
+            await f.RefuseSql(expected,"""
+                INSERT INTO sales_delivery_recovery_review(branch_id,review_id,sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_reference,reason,evidence_digest,created_at)
+                VALUES(@b,@review,@sale,3,5,@driver,@observer,'ReturnedOriginalSuitable',@reference,@reason,@evidence_digest,now());
+                INSERT INTO mutation_receipts("BranchId","Operation","Key","Digest","Result","ActorId","Resource","SourceId")
+                VALUES(@b,'sales.delivery-custody-review.delivery-custody-review',@key,@receipt_digest,@result,@observer,@sale::text,@review);
+                INSERT INTO audit_entries("Id","ActorId","BranchId","Feature","Action","Entity","EntityId","Reason","Correlation","OccurredAt")
+                VALUES(@audit,@observer,@b,'sales','delivery-custody-review','sales.delivery-custody-review',@sale::text,'Authoritative transition',@review::text,now()),
+                      (@mutation_audit,@observer,@b,'sales','delivery-custody-review','mutation',@sale::text,@receipt_digest,@key,now());
+                INSERT INTO platform_recovery_proof(branch_id,action,source_id,actor_id,session_id,resource,key,command_json,command_digest,evidence_json,result_json)
+                SELECT @b,'delivery-custody-review',@review,@observer,s."Id",@sale::text,@key,@command,@command_digest,@evidence,@result
+                FROM sessions s WHERE s."ActorId"=@observer AND NOT s."Revoked"
+                """,("review",actual.ReviewId),("sale",f.SaleId),("driver",f.Kitchen),("observer",f.RecoveryObserver),
+                ("reference",actual.EvidenceReference),("reason",actual.Reason),("evidence_digest",evidenceDigest),
+                ("key",Id().ToString("N")),("receipt_digest",receiptDigest),("result",resultJson),("audit",Id()),("mutation_audit",Id()),
+                ("command",commandJson),("command_digest",commandDigest),("evidence",evidenceJson));
+            Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_review WHERE branch_id=@b"));
+            Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM platform_recovery_proof WHERE branch_id=@b"));
+            Assert.Equal(initialReceipts,await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b"));
+            Assert.Equal(initialAudits,await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b"));
+            Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
+        }
+        var legitimate=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM platform_recovery_proof WHERE branch_id=@b AND source_id=@id",("id",legitimate.ReviewId)));
+    }
+
+    [Fact]
     public async Task SR06_RevokedDispatchedDriver_UnknownAndDisputedRemainFenced()
     {
         await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
