@@ -1,0 +1,38 @@
+name: W03 lockfile registry diagnostic
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 31f1593c7a3a10ca56598dba78791e0c21c4027b
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Resolve exact W03 package manifest on disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-lock
+          git rev-parse HEAD > evidence-lock/donor-sha.txt
+          git hash-object web/package.json > evidence-lock/package-blob.txt
+          cd web
+          npm install --package-lock-only --ignore-scripts
+          cp package-lock.json ../evidence-lock/
+          sha256sum package-lock.json > ../evidence-lock/lock-sha256.txt
+          echo LOCK_BEGIN
+          cat package-lock.json
+          echo LOCK_END
+          npm audit --json > ../evidence-lock/npm-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: w03-lock-diagnostic-${{ github.sha }}
+          path: evidence-lock/
+          if-no-files-found: error
