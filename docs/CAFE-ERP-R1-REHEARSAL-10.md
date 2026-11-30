@@ -1,0 +1,7 @@
+# R10 — exact source freeze / acceptance HOLD
+Sole parent 29f29209d62e284df5dbab92bdec0201df68df9e. R09 immutable f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39. Authority Kirch-Nairu 291564617.
+W01: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b tree 1e4162524778916121865b233f2dc5fa30c3f659, 12 changed paths
+W02: bd8361058d1cf719e11ea695911914f8cdeaa7e8 tree 10c57993ec9b35cb644dbb2e85ae64017f5c1a61, 31 changed paths
+W03: 31f1593c7a3a10ca56598dba78791e0c21c4027b tree 611692d5f73691c92011e27ae3d83607fe1efa91, 37 changed paths
+W04: c55367a7cb20ca0c648eecb637b85446d843c415 tree bd393e73c9e86ff0c81f210b99500289dd3ee9b4, 86 changed paths
+166 disjoint changed paths, zero deletions, exact common-base union plus this manifest. Prior pinned overlay evidence only: W04 return 7281197997; runs 46436716538 (79/79 plus named HTTP/restore), 46436716337 (8/8 browser, native compile), 46436716528 (recovery), 46436716420 (restricted host), 46436716628 (launcher), 46436716644 (EF). Not fresh execution on R10. Independent disposition pending. D14-P03a remains OPEN: historical receipt replay can bypass current document kind/projection checks. Require upgraded R09 legacy replay refusal, minimized replay positive and immutable audit. Retain P01–P06 independent dispositions, C04-S01, revoked driver, postrestore reactivation/replay, full-day #35, installed native/offline, physical/fiscal, production gates. No merge, deployment or release.

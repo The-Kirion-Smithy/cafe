@@ -1,0 +1,99 @@
+name: W04 supplemental named HTTP and recovery diagnostic
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  runtime-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39
+          path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: bd8361058d1cf719e11ea695911914f8cdeaa7e8
+          path: erp-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b
+          path: sales-donor
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Overlay W04-owned runtime files on disposable R09 checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence-runtime
+          git -C donor rev-parse HEAD > evidence-runtime/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-runtime/r09-sha.txt
+          for pin in f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-runtime/donor-trees.txt
+          git -C donor rev-parse 31f1593c7a3a10ca56598dba78791e0c21c4027b > evidence-runtime/w03-sha.txt
+          rm -rf combined/web combined/tests/browser combined/clients
+          git -C donor archive 31f1593c7a3a10ca56598dba78791e0c21c4027b web tests/browser clients | tar -x -C combined
+          git -C donor diff --name-only e731b9766a927f425d1a1dae76f335011ff8ed35 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-runtime/overlay.txt
+          while IFS= read -r p; do
+            test -f "donor/$p"
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-runtime/overlay-hashes.txt
+          done < evidence-runtime/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-runtime/w02-sha.txt
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
+          find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-runtime/erp-source-hashes.txt
+          git -C sales-donor rev-parse HEAD > evidence-runtime/w01-sha.txt
+          cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
+          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-runtime/sales-source-hashes.txt
+          cd combined
+          export CAFE_TEST_PG='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
+          export ConnectionStrings__Cafe="$CAFE_TEST_PG"
+
+
+
+          echo 'Supplemental runtime evidence only; mandatory 79-test operator gate remains separate and unchanged.' > ../evidence-runtime/scope.txt
+          export CAFE_QUALIFICATION_BUSINESS=true
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules | tee ../evidence-runtime/result.txt
+          kill "$CAFE_QUALIFICATION_PID"
+          wait "$CAFE_QUALIFICATION_PID" || true
+          PGDATABASE=cafe_qualification bash deploy/verify-recovery-ci.sh "$PWD/../evidence-runtime" | tee ../evidence-runtime/recovery.txt
+          dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=false -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/recovery-ordinary"
+          mkdir -m 700 "$RUNNER_TEMP/recovery-keys"
+          export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/recovery-keys"
+          unset CAFE_WEB_ROOT CAFE_QUALIFICATION_ACK CAFE_QUALIFICATION_BUSINESS CAFE_QUALIFICATION_WEB_ROOT
+          ulimit -c 0
+          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-runtime/restored-startup.log 2>&1; then exit 1; fi
+          cat ../evidence-runtime/restored-startup.log
+          grep -q 'Production database recovery hold refused startup after privilege and schema verification.' ../evidence-runtime/restored-startup.log
+          echo "Ordinary runtime refused restored database under recovery hold PASS" | tee -a ../evidence-runtime/recovery.txt
+      - name: Capture synthetic host log
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-qualification-host.log"; then cp "$RUNNER_TEMP/cafe-qualification-host.log" evidence-runtime/host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: runtime-only-overlay-${{ github.sha }}
+          path: evidence-runtime/
+          if-no-files-found: error
