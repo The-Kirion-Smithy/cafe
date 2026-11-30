@@ -53,6 +53,13 @@ jobs:
           cd legacy
           source deploy/start-qualification.sh
           python3 deploy/qualification-http.py --expect-modules | tee ../evidence-upgrade/legacy-http.txt
+          # Fresh process, same populated R09 database; keep production login throttle intact.
+          kill "$CAFE_QUALIFICATION_PID"
+          wait "$CAFE_QUALIFICATION_PID" || true
+          cp "$RUNNER_TEMP/cafe-qualification-host.log" ../evidence-upgrade/legacy-fixture-host.log
+          dotnet "$RUNNER_TEMP/cafe-qualification/Cafe.Api.dll" > "$RUNNER_TEMP/cafe-qualification-host.log" 2>&1 &
+          export CAFE_QUALIFICATION_PID=$!
+          curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
           python3 deploy/qualification-legacy-replay.py seed "$RUNNER_TEMP/legacy-replay.json" | tee ../evidence-upgrade/legacy-seed.txt
           kill "$CAFE_QUALIFICATION_PID"
           wait "$CAFE_QUALIFICATION_PID" || true
