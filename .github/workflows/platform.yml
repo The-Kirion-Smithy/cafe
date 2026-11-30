@@ -56,7 +56,7 @@ jobs:
             case "$name" in
               Cafe.Platform.Tests) minimum=5 ;;
               Cafe.Sales.Tests) minimum=31 ;;
-              Cafe.Erp.Tests) minimum=38 ;;
+              Cafe.Erp.Tests) minimum=43 ;;
             esac
             if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
               echo "$name failed restore or test" | tee -a evidence/suite-status.txt

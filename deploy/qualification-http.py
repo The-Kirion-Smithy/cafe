@@ -363,8 +363,10 @@ def run(expect_modules,seed_browser=False):
         assert db(f"SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id='{branch}' AND account_id='{accounts['receivable']}'")=="350"
         erp(buyer,"request-receivable",{"command":dict(cmd,sourceId=uid(),documentId=uid(),approvalId=uid(),reference="OVER-CAP",amountCentavos=651)},409)
         print("Named AR request, independent approval, exact origin/replay, cap and partial collection PASS")
-    if any(x["feature"]=="people" for x in permissions):
+    if any(x["feature"]=="people" and x["available"] for x in perms["features"]):
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-people.py"))["verify"](owner,cashier,manager,db,branch,actor,rr,provision)
+    if any(x["feature"]=="erp" and x["action"]=="stock_manage" for x in permissions):
+        runpy.run_path(str(Path(__file__).resolve().parent/"qualification-erp-operations.py"))["verify"](owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup)
     if fulfillment:
         runpy.run_path(str(Path(__file__).resolve().parent/"qualification-concurrency.py"))["verify"](owner,manager,booking_staff,cashier,db,branch)
     owner.call(devices+"/"+device+"/revoke","POST",{},204)
