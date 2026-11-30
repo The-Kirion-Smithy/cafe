@@ -11,6 +11,9 @@ public static class IamPolicy
  new("people","employee.read"),new("people","employee.manage"),new("people","attendance.self"),new("people","attendance.manage"),new("people","attendance.approve"),new("people","incident.read"),new("people","incident.write"),
  new("documents","read"),new("documents","issue"),new("documents","void"),new("documents","reprint"),
 #endif
+#if CAFE_SALES_RECOVERY_V2
+ new("sales","delivery-custody-review"),new("sales","delivery-custody-approve"),new("sales","delivery-custody-resolve"),new("sales","drawer-recovery-review"),
+#endif
 #if CAFE_SALES_RECOVERY
  new("sales","delivery-recover"),new("sales","physical-recovery-review"),
 #endif

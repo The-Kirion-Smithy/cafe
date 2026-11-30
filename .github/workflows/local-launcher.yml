@@ -30,7 +30,7 @@ jobs:
           mkdir evidence-launcher
           git -C donor rev-parse HEAD > evidence-launcher/w04-sha.txt
           git -C combined rev-parse HEAD > evidence-launcher/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-launcher/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b 5f7634ee524d7dbc96a13f39d5d196faaf54fd5e bd8361058d1cf719e11ea695911914f8cdeaa7e8 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-launcher/donor-trees.txt
           git -C donor rev-parse 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 > evidence-launcher/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
           git -C donor archive 8a47b40d9806fc83ce3f16ecb87a66afd81b4b67 web tests/browser clients | tar -x -C combined

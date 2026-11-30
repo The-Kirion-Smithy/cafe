@@ -56,7 +56,7 @@ if phase=="seed":
     print("Exact R09: real AP and PR full-row HTML issued and replayed; 22 migrations; historic receipt/audit/outbox hashes captured")
 elif phase=="verify":
     old=json.loads(state.read_text());assert old["branch"]==branch and old["hashes"]==stamp()
-    assert db('SELECT count(*) FROM "__EFMigrationsHistory"')=="23"
+    assert db('SELECT count(*) FROM "__EFMigrationsHistory"')=="24"
     clerk=login("ci-upgrade-clerk",http["PASSWORD"]);other=login("ci-upgrade-other",http["PASSWORD"])
     for x in old["legacy"]:
         denied(clerk,"reprint",x["print"])

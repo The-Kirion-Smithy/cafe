@@ -43,6 +43,16 @@ public static class QualificationRoutes
   Sale<RecoverDelivery>(s,"delivery-recover",(x,a,r,c,t)=>x.RecoverDeliveryAsync(a,r,c,t));
   Sale<ReviewPhysicalRecovery>(s,"physical-recovery-review",(x,a,r,c,t)=>x.ReviewPhysicalRecoveryAsync(a,r,c,t));
   RecoveryProjections.Map(s);
+#if CAFE_SALES_RECOVERY_V2
+  Sale<ReviewDispatchedCustody>(s,"delivery-custody-review",(x,a,r,c,t)=>x.ReviewDispatchedCustodyAsync(a,r,c,t));
+  Sale<ApproveRevokedDispatch>(s,"delivery-custody-approve",(x,a,r,c,t)=>x.ApproveRevokedDispatchAsync(a,r,c,t));
+  Sale<ResolveRevokedDispatch>(s,"delivery-custody-resolve",(x,a,r,c,t)=>x.ResolveRevokedDispatchAsync(a,r,c,t));
+  Sale<ReviewDrawerEffect>(s,"drawer-recovery-review",(x,a,r,c,t)=>x.ReviewDrawerEffectAsync(a,r,c,t));
+  s.MapGet("/drawer-recovery-intent/{shiftId:guid}/{operationId:guid}",(Guid branchId,Guid shiftId,Guid operationId,long expectedVersion,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","drawer-recovery-review",ct);
+   return scope is null?Results.Forbid():Results.Ok(await service.ReadDrawerRecoveryIntentAsync(scope,shiftId,operationId,expectedVersion,ct));
+  }));
+#endif
 #endif
   Sale<DeliveryStep>(s,"delivery-dispatch",(x,a,r,c,t)=>x.DispatchDeliveryAsync(a,r,c,t));
   Sale<DeliveryStep>(s,"delivery-deliver",(x,a,r,c,t)=>x.DeliverAsync(a,r,c,t));
