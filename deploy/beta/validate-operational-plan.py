@@ -18,7 +18,7 @@ for r in m["routes"]:
     if r["method"]=="GET":
         assert f'MapGet("/{suffix}"' in s,r
     else:
-        assert (f'MapPost("/{suffix}"' in s or re.search(r'Sale<[^>]+>\\(s,"'+re.escape(suffix)+r'"',s)),r
+        assert (f'MapPost("/{suffix}"' in s or f'(s,"{suffix}",' in s),r
     if r["mutation"]:
         assert r["method"]=="POST" and not r["readTables"]
     assert r["scope"] in ("named","paired-terminal","named-kitchen","named-independent-manager")
