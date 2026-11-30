@@ -62,6 +62,13 @@ if (args.Contains("--migrate"))
  await db.Database.MigrateAsync();
  return;
 }
+#if !CAFE_QUALIFICATION_HOST
+if(builder.Configuration["CAFE_HOST_MODE"]=="production")
+{
+ await using var scope=app.Services.CreateAsyncScope();
+ await ProductionDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+}
+#endif
 app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
 app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await SchemaReadiness.IsReadyAsync(db,ct) ? Results.Ok(new {status="ready"}) : Results.StatusCode(503));
 
