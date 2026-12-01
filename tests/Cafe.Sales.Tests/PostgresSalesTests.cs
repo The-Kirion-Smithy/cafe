@@ -1008,6 +1008,23 @@ public sealed class PostgresSalesTests
         Assert.Equal(result.EvidenceDigest,await f.Scalar<string>("SELECT evidence_digest FROM sales_drawer_recovery_review WHERE branch_id=@b AND review_id=@id",("id",c.ReviewId)));
         Assert.True((await f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,request,c),f.RecoveryObserver)).Replayed);
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND observed_centavos=250 AND observed_direction='Out' AND observed_effect_at IS NULL"));
+        // A 02500-only deployment must not turn this legacy observation into
+        // settlement merely because new named permissions were assigned.
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname='platform_historical_fence'"));
+        await f.Sql("""
+            INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action")
+            VALUES(@id,@approver,@b,'sales','drawer-recovery-approve'),(@id2,@executor,@b,'sales','drawer-recovery-resolve')
+            """,("id",Id()),("id2",Id()),("approver",f.ReplacementDriver),("executor",f.Kitchen));
+        var dedicated=new HistoricalDrawerRecoveryCommand(operation,c.ReviewId,Id(),Id(),f.Kitchen,2,new string('A',64),new string('B',64));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("drawer-recovery-approve",(s,a)=>{
+            Assert.Equal(f.ReplacementDriver,a.ActorId);
+            return s.ApproveHistoricalDrawerAsync(a,RecoveryRequest(dedicated.ApprovalId),dedicated);
+        },f.ReplacementDriver));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("drawer-recovery-resolve",(s,a)=>{
+            Assert.Equal(f.Kitchen,a.ActorId);
+            return s.ResolveHistoricalDrawerAsync(a,RecoveryRequest(dedicated.ResolutionId),dedicated);
+        },f.Kitchen));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b AND \"Operation\" IN ('sales.drawer-recovery-approve.drawer-recovery-approve','sales.drawer-recovery-resolve.drawer-recovery-resolve')"));
         Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",operation)));
