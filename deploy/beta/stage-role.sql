@@ -124,7 +124,8 @@ GRANT UPDATE ("request_id") ON public."erp_stock_command" TO cafe_beta_stage_run
 GRANT DELETE ON public.role_permissions TO cafe_beta_stage_runtime;
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.branches FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_account FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
-CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_period FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
+-- Only the disposable migration DBA can lock/unlock a synthetic period to exercise refusal; runtime has no locked-column grant.
+CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_period FOR EACH ROW WHEN (CURRENT_USER <> 'cafe'::name) EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_posting_map FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_recipe_version FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_journal FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();

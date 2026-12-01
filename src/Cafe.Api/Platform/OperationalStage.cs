@@ -67,7 +67,7 @@ public static class OperationalStage
    """).ToListAsync();
   if(!expected.SetEquals(effective))throw new InvalidOperationException("Operational staging effective column privileges differ from exact manifest: "+string.Join(",",effective.Except(expected))+"; missing "+string.Join(",",expected.Except(effective)));
   var lockTables=new[]{"branches","erp_account","erp_period","erp_posting_map","erp_recipe_version","erp_journal","erp_stock_movement","erp_receiving_report","branch_members","erp_credit_request","erp_credit_policy","erp_procurement_batch","erp_stock_command"};
-  var locks=await db.Database.SqlQuery<string>($"SELECT c.relname AS \"Value\" FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND t.tgname='stage_lock_only' AND t.tgenabled='O' AND t.tgfoid='public.prevent_audit_mutation()'::regprocedure AND t.tgtype=19").ToListAsync();
+  var locks=await db.Database.SqlQuery<string>($"SELECT c.relname AS \"Value\" FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND t.tgname='stage_lock_only' AND t.tgenabled='O' AND t.tgfoid='public.prevent_audit_mutation()'::regprocedure AND t.tgtype=19 AND ((c.relname='erp_period' AND pg_get_expr(t.tgqual,t.tgrelid)='(CURRENT_USER <> ''cafe''::name)') OR (c.relname<>'erp_period' AND t.tgqual IS NULL))").ToListAsync();
   if(!lockTables.ToHashSet().SetEquals(locks))throw new InvalidOperationException("Operational staging lock-only configuration fence absent.");
  }
  public static void Map(RouteGroupBuilder api)
