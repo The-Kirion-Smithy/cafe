@@ -762,6 +762,13 @@ public sealed class PostgresSalesTests
             """,("id",c.ResolutionId),("digest",receiptDigest),("key",request.Key),("sale",f.SaleId)));
         Assert.False(await f.Scalar<bool>("SELECT platform_recovery_receipt(@b,@actor,@id,@sale,'delivery-custody-resolve')",("actor",f.Cashier),("id",c.ResolutionId),("sale",f.SaleId)));
         Assert.True((await ResolveDispatch(f,c,request)).Replayed);
+        // D23: the three independent recovery commands must have distinct outer xids.
+        Assert.Equal(3L,await f.Scalar<long>("""
+            SELECT count(DISTINCT created_xid::text) FROM platform_recovery_proof
+            WHERE branch_id=@b AND ((action='delivery-custody-review' AND source_id=@review)
+              OR (action='delivery-custody-approve' AND source_id=@approval)
+              OR (action='delivery-custody-resolve' AND source_id=@resolution))
+            """,("review",c.ReviewId),("approval",c.RecoveryApprovalId),("resolution",c.ResolutionId)));
         await f.Sql("""
             INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'sales','delivery-custody-resolve')
             """,("id",Id()),("actor",f.ReplacementDriver));
@@ -814,6 +821,55 @@ public sealed class PostgresSalesTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
         Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
     }
+    [Fact]
+    public async Task D23_RevokedCurrentExecutorSession_ExactRecoveryReplayIsDenied()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        var command=Resolution(f,review);await ApproveDispatch(f,command);
+        var request=RecoveryRequest(command.ResolutionId);
+        var first=await ResolveDispatch(f,command,request);
+        Assert.False(first.Replayed);
+        Assert.True((await ResolveDispatch(f,command,request)).Replayed);
+        var receipts=await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b");
+        var audits=await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b");
+        var outbox=await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b");
+        await f.Sql("UPDATE sessions SET \"Revoked\"=true WHERE \"ActorId\"=@actor",("actor",f.Cashier));
+        Assert.True(await f.Scalar<bool>("SELECT \"Enabled\" FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@actor",("actor",f.Cashier)));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>ResolveDispatch(f,command,request));
+        Assert.Equal(receipts,await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b"));
+        Assert.Equal(audits,await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b"));
+        Assert.Equal(outbox,await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+        Assert.Equal("Failed",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
+    }
+
+    [Fact]
+    public async Task D23_NewUnknownObservationInvalidatesPreviouslyApprovedDispatchRecovery()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        var command=Resolution(f,review);await ApproveDispatch(f,command);
+        // A separate committed observation supersedes the formerly favorable evidence.
+        var later=await ObserveDispatch(f,DispatchReviewCommand(f,"Unknown"));
+        Assert.Equal("Unknown",later.Observation);
+        var receipts=await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b");
+        var audits=await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b");
+        var outbox=await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b");
+        var journals=await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>ResolveDispatch(f,command,RecoveryRequest(command.ResolutionId)));
+        Assert.Equal(receipts,await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b"));
+        Assert.Equal(audits,await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b"));
+        Assert.Equal(outbox,await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b"));
+        Assert.Equal(journals,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_resolution WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id=@b AND consumed_at IS NOT NULL"));
+        Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal(3L,await f.Scalar<long>("SELECT version FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal(5L,await f.Scalar<long>("SELECT version FROM sales_order WHERE branch_id=@b"));
+    }
+
     [Fact]
     public async Task DrawerRecovery_ExactAppliedEvidence_AfterOriginalApprovalRevoked_StillPending()
     {
