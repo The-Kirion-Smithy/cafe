@@ -10,7 +10,7 @@ const physical=new Set(['cash-complete','void-complete','drawer-operation-comple
 function checked(value:unknown,actor:string,branch:string):Saved|null{
  if(value===undefined)return null;
  const r=value as Saved;
- if(!r||r.schema!==1||r.actor!==actor||r.branch!==branch||!r.op||!['sales','erp','people','documents'].includes(r.op.module)||!['POST','PUT'].includes(r.op.method)||!/^[-a-z0-9.]+(?:\/[a-f0-9-]{36})?$/.test(r.op.path)||!r.op.body||typeof r.op.body!=='object')throw Error('Unresolved command storage is invalid. Supervisor reconciliation required.');
+ if(!r||r.schema!==1||r.actor!==actor||r.branch!==branch||!r.op||!['sales','erp','people','documents'].includes(r.op.module)||!['POST','PUT'].includes(r.op.method)||!/^[-a-z0-9._]+(?:\/[a-f0-9-]{36})?$/.test(r.op.path)||!r.op.body||typeof r.op.body!=='object')throw Error('Unresolved command storage is invalid. Supervisor reconciliation required.');
  if(r.terminal!==null)id(r.terminal);
  if(r.deviceId!==null)id(r.deviceId);
  const b=r.op.body as Row, cmd=b.command as Row|undefined, req=b.request as Row|undefined;

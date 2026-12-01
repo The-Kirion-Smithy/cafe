@@ -28,6 +28,9 @@ jobs:
           npm run build:operational | tee ../evidence-client/operational-build.txt
           npm test | tee ../evidence-client/unit.txt
           node tests/check-client-builds.mjs | tee ../evidence-client/profiles.txt
+          npx playwright install --with-deps chromium
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-client/client-browser.json" npx playwright test --config ../tests/browser/client-only.config.ts --reporter=line,json | tee ../evidence-client/client-browser.txt
+          node -e 'const s=require("../evidence-client/client-browser.json").stats;if(s.expected!==4||s.unexpected||s.skipped||s.flaky)process.exit(1)'
           find dist-operational -type f -print0 | sort -z | xargs -0 sha256sum > ../evidence-client/operational-sha256.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -36,6 +39,7 @@ jobs:
           path: |
             evidence-client/
             web/dist-operational/
+            web/test-results/
           if-no-files-found: error
   native:
     strategy:
