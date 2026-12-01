@@ -54,6 +54,9 @@ public sealed class HistoricalDrawerProofRulesTests
         Assert.Throws<InvalidOperationException>(() => HistoricalDrawerProofRules.RequireProspectiveMapping(m with { VerifiedBy = U(8) },s));
         Assert.Throws<InvalidOperationException>(() => HistoricalDrawerProofRules.RequireProspectiveMapping(m with { ProofContentSha256 = H('B') },s));
         Assert.Throws<InvalidOperationException>(() => HistoricalDrawerProofRules.RequireProspectiveMapping(m,s with { V1 = 13 }));
+        var zero = s with { V0 = 0, V1 = 1 };
+        var zeroMap = m with { ProofContentSha256 = HistoricalDrawerCanonical.Digest(HistoricalDrawerCanonical.Attestation(zero)) };
+        Assert.Throws<InvalidOperationException>(() => HistoricalDrawerProofRules.RequireProspectiveMapping(zeroMap,zero));
         // Even a rehashed internally consistent packet cannot select the wrong control side.
         var wrong = s with { Control = U(5) };
         var wrongMap = m with { DrawerControl = U(5), ProofContentSha256 = HistoricalDrawerCanonical.Digest(HistoricalDrawerCanonical.Attestation(wrong)) };

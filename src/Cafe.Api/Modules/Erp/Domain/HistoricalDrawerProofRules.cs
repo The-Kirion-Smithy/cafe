@@ -28,7 +28,7 @@ public static class HistoricalDrawerProofRules
         Require(attestation.OriginalActor != attestation.OriginalApprover &&
             attestation.InitiatingSession != attestation.OriginalApproverSession,
             "Original approval separation required");
-        Require(attestation.Epoch >= 0 && attestation.V0 >= 0 &&
+        Require(attestation.Epoch >= 0 && attestation.V0 >= 1 &&
             attestation.V0 < long.MaxValue && attestation.V1 == attestation.V0 + 1,
             "Original phase version mismatch");
         Require(attestation.Amount > 0, "Amount must be positive");
