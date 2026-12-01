@@ -822,6 +822,119 @@ public sealed class PostgresSalesTests
         Assert.Equal("Dispatched",await f.Scalar<string>("SELECT state FROM sales_delivery WHERE branch_id=@b"));
     }
     [Fact]
+    public async Task D24_SupervisedDeliveryContinuation_ExactCommandLineageAndNegativeMatrix()
+    {
+        await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
+        var review=await ObserveDispatch(f,DispatchReviewCommand(f,"ReturnedOriginalSuitable"));
+        var resolution=Resolution(f,review);await ApproveDispatch(f,resolution);
+        await ResolveDispatch(f,resolution,RecoveryRequest(resolution.ResolutionId));
+        var financial=await FinancialStamp();
+        var originalOrder=await f.Scalar<string>("SELECT to_jsonb(o)::text FROM sales_order o WHERE branch_id=@b");
+        var c=new RecoverDelivery(f.SaleId,4,5,f.ReplacementDriver,"Retry","RETURN-CASE-16");
+        var request=Request();
+        Task<MutationOutcome> Recover(RecoverDelivery cmd,SalesRequest req,Guid? actor=null,Guid? branch=null)
+            =>f.Call("delivery-recover",(s,a)=>s.RecoverDeliveryAsync(a,req,cmd),actor??f.Manager,branch);
+        async Task<string> FinancialStamp()=>await f.Scalar<string>("""
+            SELECT jsonb_build_array(
+              (SELECT jsonb_agg(to_jsonb(j) ORDER BY journal_id) FROM erp_journal j WHERE branch_id=@b),
+              (SELECT jsonb_agg(to_jsonb(l) ORDER BY journal_id,line_no) FROM erp_journal_line l WHERE branch_id=@b),
+              (SELECT jsonb_agg(to_jsonb(t) ORDER BY tender_id) FROM sales_tender t WHERE branch_id=@b),
+              (SELECT jsonb_agg(to_jsonb(m) ORDER BY movement_id) FROM sales_cash_movement m WHERE branch_id=@b),
+              (SELECT jsonb_agg(to_jsonb(b) ORDER BY location_id,item_id) FROM erp_stock_balance b WHERE branch_id=@b)
+            )::text
+            """);
+        async Task<string> BusinessStamp()=>await f.Scalar<string>("""
+            SELECT jsonb_build_array(
+              (SELECT to_jsonb(d) FROM sales_delivery d WHERE branch_id=@b),
+              (SELECT to_jsonb(o) FROM sales_order o WHERE branch_id=@b),
+              (SELECT count(*) FROM mutation_receipts WHERE "BranchId"=@b),
+              (SELECT count(*) FROM audit_entries WHERE "BranchId"=@b),
+              (SELECT count(*) FROM outbox WHERE "BranchId"=@b),
+              (SELECT last_sequence FROM branch_sequences WHERE branch_id=@b),
+              (SELECT count(*) FROM platform_recovery_proof WHERE branch_id=@b)
+            )::text
+            """);
+        var initial=await BusinessStamp();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Recover(c with{SaleVersion=4},request));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Recover(c with{Version=3},request));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Recover(c with{ReturnEvidenceReference="OTHER"},request));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>Recover(c with{AssigneeId=f.Kitchen},request));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>Recover(c,request,f.Cashier));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>Recover(c,request,f.Manager,Id()));
+        Assert.Equal(initial,await BusinessStamp());
+
+        async Task CheckCommand<T>(string action,string eventType,string state,Guid actor,SalesRequest req,T cmd,
+            Func<Task<MutationOutcome>> call,int auditDelta)
+        {
+            var seq=await f.Scalar<long>("SELECT last_sequence FROM branch_sequences WHERE branch_id=@b");
+            var receipts=await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b");
+            var audits=await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b");
+            var outbox=await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b");
+            var result=await call();Assert.False(result.Replayed);
+            var digest=CanonicalHash(cmd);
+            Assert.Equal(receipts+1,await f.Scalar<long>("SELECT count(*) FROM mutation_receipts WHERE \"BranchId\"=@b"));
+            Assert.Equal(audits+auditDelta,await f.Scalar<long>("SELECT count(*) FROM audit_entries WHERE \"BranchId\"=@b"));
+            Assert.Equal(outbox+1,await f.Scalar<long>("SELECT count(*) FROM outbox WHERE \"BranchId\"=@b"));
+            Assert.Equal(seq+1,await f.Scalar<long>("SELECT last_sequence FROM branch_sequences WHERE branch_id=@b"));
+            Assert.Equal(1L,await f.Scalar<long>("""
+                SELECT count(*) FROM mutation_receipts WHERE "BranchId"=@b AND "Operation"=@op
+                  AND "Key"=@key AND "SourceId"=@source AND "ActorId"=@actor AND "Resource"=@resource
+                  AND "Digest"=@digest AND "Result"=@result
+                """,("op",$"sales.{action}.{action}"),("key",req.Key),("source",req.SourceId),("actor",actor),
+                ("resource",f.SaleId.ToString("D")),("digest",digest),("result",result.Json)));
+            Assert.Equal(1L,await f.Scalar<long>("""
+                SELECT count(*) FROM audit_entries WHERE "BranchId"=@b AND "ActorId"=@actor AND "Feature"='sales'
+                  AND "Action"=@action AND "Entity"='mutation' AND "EntityId"=@resource
+                  AND "Reason"=@digest AND "Correlation"=@key
+                """,("actor",actor),("action",action),("resource",f.SaleId.ToString("D")),("digest",digest),("key",req.Key)));
+            Assert.Equal(1L,await f.Scalar<long>("""
+                SELECT count(*) FROM audit_entries WHERE "BranchId"=@b AND "ActorId"=@actor AND "Feature"='sales'
+                  AND "Action"=@action AND "Entity"=@entity AND "EntityId"=@resource
+                  AND "Reason"='Authoritative transition' AND "Correlation"=@source
+                """,("actor",actor),("action",action),("entity","sales."+action),("resource",f.SaleId.ToString("D")),("source",req.SourceId.ToString("D"))));
+            if(action=="delivery-recover")
+                Assert.Equal(1L,await f.Scalar<long>("""
+                    SELECT count(*) FROM audit_entries WHERE "BranchId"=@b AND "ActorId"=@actor AND "Feature"='sales'
+                      AND "Action"=@action AND "Entity"='sales.delivery-recovery' AND "EntityId"=@resource AND "Correlation"=@source
+                      AND "Reason"::jsonb=jsonb_build_object('previousAssignee',@old::uuid,'newAssignee',@new::uuid,'previousVersion',4,
+                        'reason','Retry','returnEvidenceReference','RETURN-CASE-16')
+                    """,("actor",actor),("action",action),("resource",f.SaleId.ToString("D")),("source",req.SourceId.ToString("D")),("old",f.Kitchen),("new",f.ReplacementDriver)));
+            Assert.Equal(1L,await f.Scalar<long>("""
+                SELECT count(*) FROM outbox WHERE "BranchId"=@b AND "Sequence"=@sequence AND "Type"=@event
+                  AND "Payload"::jsonb=jsonb_build_object('saleId',@sale::uuid,'state',@state)
+                """,("sequence",seq+1),("event",eventType),("sale",f.SaleId),("state",state)));
+            Assert.Equal(financial,await FinancialStamp());
+            var after=await BusinessStamp();
+            var replay=await call();Assert.True(replay.Replayed);Assert.Equal(result.Json,replay.Json);
+            Assert.Equal(after,await BusinessStamp());
+        }
+
+        await CheckCommand("delivery-recover","sales.delivery-reassigned","Assigned",f.Manager,request,c,()=>Recover(c,request),3);
+        Assert.Equal(originalOrder,await f.Scalar<string>("SELECT to_jsonb(o)::text FROM sales_order o WHERE branch_id=@b"));
+        var assigned=await BusinessStamp();
+        await Assert.ThrowsAsync<MutationConflictException>(()=>Recover(c,request with{Key=Id().ToString("N")}));
+        await Assert.ThrowsAsync<MutationConflictException>(()=>Recover(c with{Reason="Different envelope"},request));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Recover(c,Request()));
+        Assert.Equal(assigned,await BusinessStamp());
+        await f.Sql("UPDATE sessions SET \"Revoked\"=true WHERE \"ActorId\"=@actor",("actor",f.Manager));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>Recover(c,request));
+        Assert.Equal(assigned,await BusinessStamp());
+        var dispatch=new DeliveryStep(f.SaleId,5,5,"Dispatched");var dispatchRequest=Request();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,dispatchRequest,dispatch),f.Kitchen));
+        await CheckCommand("delivery-dispatch","sales.delivery-dispatched","Dispatched",f.ReplacementDriver,dispatchRequest,dispatch,
+            ()=>f.Call("delivery-dispatch",(s,a)=>s.DispatchDeliveryAsync(a,dispatchRequest,dispatch),f.ReplacementDriver),2);
+        Assert.Equal(originalOrder,await f.Scalar<string>("SELECT to_jsonb(o)::text FROM sales_order o WHERE branch_id=@b"));
+        var deliver=new DeliveryStep(f.SaleId,6,5,"Delivered");var deliverRequest=Request();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,deliverRequest,deliver),f.Kitchen));
+        await CheckCommand("delivery-deliver","sales.delivery-delivered","Delivered",f.ReplacementDriver,deliverRequest,deliver,
+            ()=>f.Call("delivery-deliver",(s,a)=>s.DeliverAsync(a,deliverRequest,deliver),f.ReplacementDriver),2);
+        Assert.Equal("Fulfilled",await f.Scalar<string>("SELECT state FROM sales_order WHERE branch_id=@b"));
+        Assert.Equal(6L,await f.Scalar<long>("SELECT version FROM sales_order WHERE branch_id=@b"));
+        Assert.Equal(7L,await f.Scalar<long>("SELECT version FROM sales_delivery WHERE branch_id=@b"));
+        Assert.Equal(3L,await f.Scalar<long>("SELECT count(*) FROM platform_recovery_proof WHERE branch_id=@b"));
+    }
+
+    [Fact]
     public async Task D23_RevokedCurrentExecutorSession_ExactRecoveryReplayIsDenied()
     {
         await using var f=await Fixture.Create();await PrepareRevokedDispatch(f);
