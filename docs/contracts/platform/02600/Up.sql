@@ -207,7 +207,7 @@ BEGIN
  SELECT * INTO STRICT drawer FROM public.erp_posting_map x WHERE x.branch_id=b AND x.posting_type='tender_cash' AND x.policy_approved;
  PERFORM 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id IN(map.debit_account_id,map.credit_account_id,drawer.debit_account_id,drawer.credit_account_id) AND x.active ORDER BY x.account_id FOR SHARE;
  IF map.debit_account_id=map.credit_account_id OR drawer.debit_account_id=drawer.credit_account_id
- OR drawer.debit_account_id<>CASE WHEN operation_kind='CashIn' THEN map.debit_account_id ELSE map.credit_account_id END
+ OR drawer.debit_account_id<>(CASE WHEN operation_kind='CashIn' THEN map.debit_account_id ELSE map.credit_account_id END)
  OR NOT EXISTS(SELECT 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id=map.debit_account_id AND x.active)
  OR NOT EXISTS(SELECT 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id=map.credit_account_id AND x.active)
  OR NOT EXISTS(SELECT 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id=drawer.credit_account_id AND x.active)
@@ -276,7 +276,7 @@ BEGIN
  SELECT * INTO STRICT drawer FROM public.erp_posting_map x WHERE x.branch_id=b AND x.posting_type='tender_cash' AND x.policy_approved;
  PERFORM 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id IN(map.debit_account_id,map.credit_account_id,drawer.debit_account_id) AND x.active ORDER BY x.account_id FOR SHARE;
  GET DIAGNOSTICS account_count=ROW_COUNT;
- IF account_count<>2 OR map.debit_account_id=map.credit_account_id OR drawer.debit_account_id<>CASE WHEN d.kind='CashIn' THEN map.debit_account_id ELSE map.credit_account_id END THEN RAISE EXCEPTION 'Drawer mapping invalid'; END IF;
+ IF account_count<>2 OR map.debit_account_id=map.credit_account_id OR drawer.debit_account_id<>(CASE WHEN d.kind='CashIn' THEN map.debit_account_id ELSE map.credit_account_id END) THEN RAISE EXCEPTION 'Drawer mapping invalid'; END IF;
  m.branch_id:=b;m.mapping_evidence_id:=gen_random_uuid();m.operation_id:=op;m.original_approval_id:=approval;
  m.original_approval_digest:=approval_digest;m.original_approval_preimage:=approval_preimage;m.pending_intent_digest:=intent_digest;m.pending_intent_preimage:=intent_preimage;
  m.shift_id:=d.shift_id;m.drawer_id:=sh.drawer_id;m.terminal_id:=d.terminal_id;m.original_actor_id:=a;m.initiating_session_id:=s;
@@ -373,7 +373,7 @@ BEGIN
  OR sh.drawer_id<>m.drawer_id OR sh.terminal_id<>m.terminal_id OR sh.cashier_id<>m.original_actor_id OR sh.custody_epoch<>m.custody_epoch OR sh.business_date<>m.original_business_date
  OR r.operation_id<>op OR r.shift_version<>expected_r OR r.shift_id<>m.shift_id OR r.drawer_id<>m.drawer_id OR r.terminal_id<>m.terminal_id OR r.custody_epoch<>m.custody_epoch
  OR r.original_actor_id<>m.original_actor_id OR r.original_business_date<>m.original_business_date OR r.intent_digest<>m.pending_intent_digest
- OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
+ OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM (CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END) OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
  OR m.original_actor_id IN(r.observer_id,a.approver_id,executor) OR r.observer_id IN(a.approver_id,executor) OR a.approver_id=executor
  OR NOT public.historical_named_session(b,r.observer_id,observer_session,'drawer-recovery-review',t)
  OR NOT public.historical_named_session(b,a.approver_id,a.approver_session_id,'drawer-recovery-approve',t)
@@ -540,7 +540,7 @@ BEGIN
  t:=clock_timestamp();
  IF d.state<>'Pending' OR sh.state<>'Open' OR sh.version<>expected_r OR expected_r<m.v1 OR expected_r=9223372036854775807
  OR r.operation_id<>op OR r.shift_version<>expected_r OR r.intent_digest<>m.pending_intent_digest OR r.observation<>'Applied'
- OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END
+ OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM (CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END)
  OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
  OR m.original_actor_id IN(r.observer_id,approver,executor) OR r.observer_id IN(approver,executor) OR approver=executor
  OR NOT public.historical_named_session(b,r.observer_id,observer_session,'drawer-recovery-review',t)
@@ -769,7 +769,7 @@ BEGIN
  t:=clock_timestamp();
  IF n<>2 OR expected_r<m.v1 OR expected_r=9223372036854775807 OR d.state<>'Pending' OR sh.state<>'Open' OR sh.version<>expected_r
  OR r.operation_id<>op OR r.shift_version<>expected_r OR r.intent_digest<>m.pending_intent_digest OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos
- OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
+ OR r.observed_direction IS DISTINCT FROM (CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END) OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
  OR m.original_actor_id IN(actor,executor,r.observer_id) OR r.observer_id=executor
  OR (act='drawer-recovery-review' AND actor<>r.observer_id) OR (act='drawer-recovery-approve' AND actor IN(executor,r.observer_id)) OR (act='drawer-recovery-resolve' AND actor<>executor)
  OR NOT public.historical_named_session(b,actor,session_id,act,t)

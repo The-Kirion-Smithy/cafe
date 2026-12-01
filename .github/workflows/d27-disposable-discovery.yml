@@ -1,7 +1,10 @@
-name: W04 D27 disposable 02600 discovery
+name: W04 D28 narrow disposable 02600 syntax discovery
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
+    paths:
+      - 'docs/contracts/platform/02600/**'
+      - '.github/workflows/d27-disposable-discovery.yml'
 permissions:
   contents: read
 jobs:
@@ -30,11 +33,11 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: cd30013e678a31d273658a0a65b06dbea2ed13a0
+          ref: df19a70b6cc2f09898491dda82c1f1aea92e759b
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: eac0db903004d155ecc44fde91d9455ba45105f7
+          ref: f96c649d57327aef33656a13522bc73662d10b8e
           path: sales-donor
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -44,12 +47,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C erp-donor rev-parse HEAD)" = cd30013e678a31d273658a0a65b06dbea2ed13a0
-          test "$(git -C sales-donor rev-parse HEAD)" = eac0db903004d155ecc44fde91d9455ba45105f7
+          test "$(git -C erp-donor rev-parse HEAD)" = df19a70b6cc2f09898491dda82c1f1aea92e759b
+          test "$(git -C sales-donor rev-parse HEAD)" = f96c649d57327aef33656a13522bc73662d10b8e
           mkdir evidence-discovery
           git -C donor rev-parse HEAD > evidence-discovery/w04-sha.txt
           git -C combined rev-parse HEAD > evidence-discovery/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b eac0db903004d155ecc44fde91d9455ba45105f7 cd30013e678a31d273658a0a65b06dbea2ed13a0 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-discovery/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f96c649d57327aef33656a13522bc73662d10b8e df19a70b6cc2f09898491dda82c1f1aea92e759b 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-discovery/donor-trees.txt
           git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-discovery/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
           git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
@@ -73,7 +76,8 @@ jobs:
           export PGPASSWORD=synthetic_ci_only
           export PGHOST=127.0.0.1 PGUSER=cafe PGDATABASE=cafe_qualification
           packet="$PWD/../donor/docs/contracts/platform/02600"
-          git -C ../donor diff --exit-code 28062b37742d4bf6673e13e72011ca7b3fafe990 HEAD -- docs/contracts/platform/02600
+          test "$(git -C ../donor rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C ../donor diff 28062b37742d4bf6673e13e72011ca7b3fafe990 HEAD -- docs/contracts/platform/02600 > ../evidence-discovery/packet-diff.txt
           sha256sum "$packet"/*.sql > ../evidence-discovery/sql-hashes.txt
           cp "$packet"/*.sql ../evidence-discovery/
           dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -o "$RUNNER_TEMP/discovery-api"

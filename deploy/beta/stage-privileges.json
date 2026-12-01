@@ -732,6 +732,12 @@
       "item_id",
       "units_per_item",
       "enabled"
+    ],
+    "sales_catalog_revision": [
+      "branch_id",
+      "revision_id",
+      "variant_id",
+      "snapshot"
     ]
   },
   "update": {

@@ -121,6 +121,7 @@ GRANT UPDATE ("approval_id") ON public."erp_credit_request" TO cafe_beta_stage_r
 GRANT UPDATE ("version") ON public."erp_credit_policy" TO cafe_beta_stage_runtime;
 GRANT UPDATE ("batch_id") ON public."erp_procurement_batch" TO cafe_beta_stage_runtime;
 GRANT UPDATE ("request_id") ON public."erp_stock_command" TO cafe_beta_stage_runtime;
+GRANT INSERT (branch_id,revision_id,variant_id,snapshot) ON public.sales_catalog_revision TO cafe_beta_stage_runtime;
 GRANT DELETE ON public.role_permissions TO cafe_beta_stage_runtime;
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.branches FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_account FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
