@@ -1,4 +1,5 @@
 import {request,change} from './iam';
+import {verifyDocumentCopy} from './document-copy.mjs';
 import {businessEnabled,operationalBuild} from './qualification-mode';
 export type Row=Record<string,unknown>;
 export type Receipt={result:Row;replayed:boolean};
@@ -14,4 +15,4 @@ export type Operation={module:'sales'|'erp'|'people'|'documents';path:string;met
 export const sales=(action:string,command:unknown):Operation=>({module:'sales',path:action,method:'POST',body:{request:{sourceId:uid(),key:uid()},command}});
 export const erp=(action:string,command:Row):Operation=>({module:'erp',path:action,method:'POST',body:{key:uid(),command:{...command,sourceId:action==='catalog-variant'?id(command.revisionId):action==='recipe-version'?id(command.versionId):['originate-receivable','post-stock-operation'].includes(action)?id(command.sourceId):uid()}}});
 export const register=(drawer:string,terminal:string,enabled:boolean,label?:string):Operation=>({module:'sales',path:'registers/'+id(drawer),method:'PUT',body:{sourceId:uid(),key:uid(),terminalId:id(terminal),enabled,...(label!==undefined?{label}: {})}});
-export async function execute(branch:string,op:Operation){const r=await change<Receipt>(businessPath(branch,op.module,op.path),op.method,op.body);if(!r||typeof r.replayed!=='boolean'||!r.result||typeof r.result!=='object')throw new Error('Unexpected receipt. Do not assume the operation failed.');return r;}
+export async function execute(branch:string,op:Operation){const r=await change<Receipt>(businessPath(branch,op.module,op.path),op.method,op.body);if(!r||typeof r.replayed!=='boolean'||!r.result||typeof r.result!=='object')throw new Error('Unexpected receipt. Do not assume the operation failed.');if(op.module==='documents'&&op.path==='reprint'){const command=(op.body as Row).command as Row;await verifyDocumentCopy(r.result,{printId:command?.printId,documentId:command?.documentId});}return r;}
