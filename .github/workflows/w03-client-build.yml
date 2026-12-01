@@ -1,0 +1,75 @@
+name: W03 client-only build
+on:
+  push:
+    branches: ['forge/cafe-r1-w03-experience']
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Locked client compilation and profile separation
+        working-directory: web
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence-client
+          git rev-parse HEAD | tee ../evidence-client/sha.txt
+          node --version | tee ../evidence-client/node.txt
+          npm --version | tee ../evidence-client/npm.txt
+          npm ci --ignore-scripts
+          npm run build | tee ../evidence-client/restricted-build.txt
+          VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build -- --outDir dist-qualification | tee ../evidence-client/qualification-build.txt
+          npm run build:operational | tee ../evidence-client/operational-build.txt
+          npm test | tee ../evidence-client/unit.txt
+          node tests/check-client-builds.mjs | tee ../evidence-client/profiles.txt
+          find dist-operational -type f -print0 | sort -z | xargs -0 sha256sum > ../evidence-client/operational-sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: w03-client-build-${{ github.sha }}
+          path: |
+            evidence-client/
+            web/dist-operational/
+          if-no-files-found: error
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            workload: maui-android
+            tfm: net10.0-android
+          - os: windows-2025
+            workload: maui-windows
+            tfm: net10.0-windows10.0.19041.0
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Native source compilation only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force evidence-native | Out-Null
+          git rev-parse HEAD | Out-File evidence-native/sha.txt
+          dotnet --info | Out-File evidence-native/dotnet.txt
+          dotnet workload install ${{ matrix.workload }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet workload list | Out-File evidence-native/workloads.txt
+          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:TargetFrameworks=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: w03-native-${{ matrix.workload }}-${{ github.sha }}
+          path: evidence-native/
+          if-no-files-found: error
