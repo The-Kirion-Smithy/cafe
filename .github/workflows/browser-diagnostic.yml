@@ -31,7 +31,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 09853ee176dcaa2bf315b4a8b9004654abae7c90
+          ref: 975b657c4819ec51ff15f560003b15f816df4fa6
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -48,7 +48,7 @@ jobs:
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
           git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 09853ee176dcaa2bf315b4a8b9004654abae7c90 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
@@ -151,7 +151,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 09853ee176dcaa2bf315b4a8b9004654abae7c90
+          ref: 975b657c4819ec51ff15f560003b15f816df4fa6
           path: web-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -168,7 +168,7 @@ jobs:
           mkdir -p combined/evidence-pins
           git -C donor rev-parse HEAD > combined/evidence-pins/w04-sha.txt
           git -C combined rev-parse HEAD > combined/evidence-pins/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 09853ee176dcaa2bf315b4a8b9004654abae7c90 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > combined/evidence-pins/donor-trees.txt
           git -C web-donor rev-parse HEAD > combined/evidence-pins/w03-sha.txt
           git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > combined/evidence-pins/overlay.txt
           while IFS= read -r p; do
@@ -265,7 +265,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 09853ee176dcaa2bf315b4a8b9004654abae7c90
+          ref: 975b657c4819ec51ff15f560003b15f816df4fa6
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
