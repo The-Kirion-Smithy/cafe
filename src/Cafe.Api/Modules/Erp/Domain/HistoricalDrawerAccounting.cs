@@ -16,7 +16,7 @@ public static class HistoricalDrawerAccounting
 
     // Match W01 SalesTransactions.DrawerOperation exactly, not the Applied row and
     // not a v1 canonical frame. Raw preimage equality prevents alternate JSON spellings.
-    public static void RequireOriginalPreimages(HistoricalAttestationFields a, string pendingPreimage)
+    public static void RequireOriginalPreimages(HistoricalAttestationFields a, string pendingPreimage, string approvalPreimage)
     {
         _ = HistoricalDrawerCanonical.Attestation(a);
         if (a.V0 < 1 || a.V0 == long.MaxValue || a.V1 != a.V0 + 1 ||
@@ -42,7 +42,8 @@ public static class HistoricalDrawerAccounting
             Cashier = a.OriginalActor, Terminal = a.Terminal, operation = a.Operation,
             kind, amount = a.Amount, reason = a.Reason
         }, LegacyJson);
-        if (HistoricalDrawerCanonical.Digest(approval) != a.OriginalApprovalDigest)
+        if (!approval.AsSpan().SequenceEqual(Utf8.GetBytes(approvalPreimage)) ||
+            HistoricalDrawerCanonical.Digest(approval) != a.OriginalApprovalDigest)
             throw new InvalidOperationException("Original approval context digest mismatch");
     }
 
@@ -51,11 +52,11 @@ public static class HistoricalDrawerAccounting
     // checks below supplement (never replace) database row locks and typed guards.
     public static IReadOnlyList<JournalLine> BuildLines(
         HistoricalPlanFields plan, HistoricalMappingFields mapping,
-        HistoricalAttestationFields attestation, string pendingPreimage,
+        HistoricalAttestationFields attestation, string pendingPreimage, string approvalPreimage,
         Guid lockedPeriodId, long lockedPeriodVersion, DateOnly periodStart,
         DateOnly periodEnd, bool periodOpen)
     {
-        RequireOriginalPreimages(attestation, pendingPreimage);
+        RequireOriginalPreimages(attestation, pendingPreimage, approvalPreimage);
         _ = HistoricalDrawerProofRules.RequirePlanConsistency(plan, mapping, attestation);
         if (!periodOpen || lockedPeriodId != plan.Period ||
             lockedPeriodVersion != plan.PeriodVersion ||

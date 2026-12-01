@@ -14,7 +14,7 @@ public sealed class HistoricalDrawerAccountingTests
 
     // Independently authored literal Web JSON field order from the exact W01 source.
     // ASCII reason deliberately includes an escaped newline and non-ASCII code point.
-    private static (HistoricalAttestationFields S, HistoricalMappingFields M, HistoricalPlanFields P, string Raw)
+    private static (HistoricalAttestationFields S, HistoricalMappingFields M, HistoricalPlanFields P, string Raw, string Approval)
         Fixture(HistoricalDrawerKind kind)
     {
         var k = kind.ToString();
@@ -39,7 +39,7 @@ public sealed class HistoricalDrawerAccountingTests
         var p = new HistoricalPlanFields(U(1),U(9),U(3),U(4),s.OriginalApprovalDigest,s.PendingIntentDigest,U(10),U(11),U(12),
             U(13),7,14,U(14),H('D'),U(2),HistoricalDrawerCanonical.Digest(HistoricalDrawerCanonical.Mapping(m)),
             Day,kind,reason,250,direction,U(15),4,U(5),U(6),control,U(16));
-        return (s,m,p,raw);
+        return (s,m,p,raw,approval);
     }
 
     [Theory]
@@ -49,34 +49,41 @@ public sealed class HistoricalDrawerAccountingTests
     [InlineData(HistoricalDrawerKind.Expense)]
     public void HistoricalPairUsesOriginalControlAndExactCentavos(HistoricalDrawerKind kind)
     {
-        var (s,m,p,raw) = Fixture(kind);
-        var lines = HistoricalDrawerAccounting.BuildLines(p,m,s,raw,p.Period,4,Day.AddDays(-29),Day,true);
+        var (s,m,p,raw,approval) = Fixture(kind);
+        var lines = HistoricalDrawerAccounting.BuildLines(p,m,s,raw,approval,p.Period,4,Day.AddDays(-29),Day,true);
         Assert.Equal(new[] { new JournalLine(U(5),250,0), new JournalLine(U(6),0,250) },lines);
         Assert.DoesNotContain(lines,l=>l.AccountId == U(30) || l.AccountId == U(31));
         Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(
-            p with { Debit=U(30), Credit=U(31) },m,s,raw,p.Period,4,Day.AddDays(-29),Day,true));
+            p with { Debit=U(30), Credit=U(31) },m,s,raw,approval,p.Period,4,Day.AddDays(-29),Day,true));
     }
 
     [Fact]
     public void LegacyRawPreimageAndApprovalContextCannotBeSubstituted()
     {
-        var (s,_,_,raw) = Fixture(HistoricalDrawerKind.Expense);
-        HistoricalDrawerAccounting.RequireOriginalPreimages(s,raw);
+        var (s,_,_,raw,approval) = Fixture(HistoricalDrawerKind.Expense);
+        HistoricalDrawerAccounting.RequireOriginalPreimages(s,raw,approval);
         // Both altered strings can be hashed by a caller, but neither is original canonical Web JSON.
         foreach (var changed in new[] { raw.Replace("Pending","Applied"), raw+" ", raw.Replace("\\u00E9","é") })
             Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(
-                s with { PendingIntentDigest=HistoricalDrawerCanonical.Digest(Encoding.UTF8.GetBytes(changed)) },changed));
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(s with { V0=12,V1=13 },raw));
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(s with { OriginalApprovalDigest=H('B') },raw));
+                s with { PendingIntentDigest=HistoricalDrawerCanonical.Digest(Encoding.UTF8.GetBytes(changed)) },changed,approval));
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(s with { V0=12,V1=13 },raw,approval));
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(s with { OriginalApprovalDigest=H('B') },raw,approval));
+        foreach (var changed in new[] { approval+" ", approval.Replace("\\u00E9","é"),
+            approval.Replace("\"version\":11", "\"version\":11,\"version\":11") })
+            Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(
+                s with { OriginalApprovalDigest=HistoricalDrawerCanonical.Digest(Encoding.UTF8.GetBytes(changed)) },raw,changed));
+        var duplicatePending = raw.Replace("\"state\":\"Pending\"", "\"state\":\"Pending\",\"state\":\"Pending\"");
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.RequireOriginalPreimages(
+            s with { PendingIntentDigest=HistoricalDrawerCanonical.Digest(Encoding.UTF8.GetBytes(duplicatePending)) },duplicatePending,approval));
     }
 
     [Fact]
     public void OriginalPeriodMustBeExactOpenAndContainOriginalDate()
     {
-        var (s,m,p,raw) = Fixture(HistoricalDrawerKind.Expense);
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,p.Period,4,Day,Day,false));
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,p.Period,5,Day,Day,true));
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,U(29),4,Day,Day,true));
-        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,p.Period,4,Day.AddDays(1),Day.AddDays(31),true));
+        var (s,m,p,raw,approval) = Fixture(HistoricalDrawerKind.Expense);
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,approval,p.Period,4,Day,Day,false));
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,approval,p.Period,5,Day,Day,true));
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,approval,U(29),4,Day,Day,true));
+        Assert.Throws<InvalidOperationException>(()=>HistoricalDrawerAccounting.BuildLines(p,m,s,raw,approval,p.Period,4,Day.AddDays(1),Day.AddDays(31),true));
     }
 }
