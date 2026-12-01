@@ -78,11 +78,12 @@ function Documents(c:Ctx){
 }
 export default function PeopleWorkspace(p:Props){
  const scope='cafe-people-document-pending/'+p.actor+'/'+p.branch;
- const durable=useOperationalRecovery(p.actor,p.branch,operational,p.onError);
+
  const [rev,setRev]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[receipt,setReceipt]=useState<Receipt|null>(null),[pending,setPending]=useState<Cmd|null>(null),[fenced,setFenced]=useState(()=>{try{return sessionStorage.getItem(scope)!==null;}catch{return true;}}),[conflict,setConflict]=useState(false);
- const lock=useRef(false),live=useRef(true);useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
+ const lock=useRef(false),live=useRef(true);
+ const durable=useOperationalRecovery(p.actor,p.branch,operational,p.onError,(_op,value)=>{if(live.current){setReceipt(value);setRev(v=>v+1);}});useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
  const grant=(m:string,a:string)=>has(p.effective,m,a);
- async function send(cmd:Cmd,retry:boolean){if(operational){setReceipt(null);const value=await durable.submit({...cmd,method:'POST'});if(value&&live.current){setReceipt(value);setRev(v=>v+1);}return;}if(lock.current)return;lock.current=true;setBusy(true);setError('');setReceipt(null);
+ async function send(cmd:Cmd,retry:boolean){if(operational){setReceipt(null);await durable.submit({...cmd,method:'POST'});return;}if(lock.current)return;lock.current=true;setBusy(true);setError('');setReceipt(null);
  try{sessionStorage.setItem(scope,JSON.stringify({path:cmd.path,sourceId:cmd.body.sourceId}));}catch{setError('Unable to retain operation identity; no request sent.');lock.current=false;setBusy(false);return;}
  try{const value=await change<Receipt>(businessPath(p.branch,cmd.module,cmd.path),'POST',cmd.body);if(!value||typeof value.replayed!=='boolean'||!value.result||typeof value.result!=='object')throw Error('Uncertain response');sessionStorage.removeItem(scope);if(live.current){setReceipt(value);setPending(null);setFenced(false);setRev(v=>v+1);}}
  catch(e){const refused=!retry&&e instanceof ApiError&&[400,401,403,404,409,429].includes(e.status);if(refused)sessionStorage.removeItem(scope);if(live.current){setError(reason(e));setPending(refused?null:cmd);setFenced(!refused);setConflict(refused&&e instanceof ApiError&&e.status===409);setRev(v=>v+1);if(e instanceof ApiError&&e.status===401)p.onError(e);}}

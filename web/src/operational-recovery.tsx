@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {ApiError,iam,request,reason} from './iam';
+import {ApiError,iam,request,reason,withSessionLock} from './iam';
 import {execute,id,type Operation,type Receipt,type Row} from './qualification-api';
 
 // One durable unresolved command per named actor + branch on this HTTPS origin.
@@ -12,6 +12,10 @@ function checked(value:unknown,actor:string,branch:string):Saved|null{
  const r=value as Saved;
  if(!r||r.schema!==1||r.actor!==actor||r.branch!==branch||!r.op||!['sales','erp','people','documents'].includes(r.op.module)||!['POST','PUT'].includes(r.op.method)||!/^[-a-z0-9.]+(?:\/[a-f0-9-]{36})?$/.test(r.op.path)||!r.op.body||typeof r.op.body!=='object')throw Error('Unresolved command storage is invalid. Supervisor reconciliation required.');
  if(r.terminal!==null)id(r.terminal);
+ const b=r.op.body as Row, cmd=b.command as Row|undefined, req=b.request as Row|undefined;
+ if(r.op.module==='sales'&&r.op.method==='POST'){id(req?.sourceId);id(req?.key);if(!cmd||typeof cmd!=='object')throw Error('Missing retained command');}
+ else if(r.op.module==='erp'){id(b.key);id(cmd?.sourceId);}
+ else {id(b.sourceId);id(b.key);if(r.op.method==='POST'&&(!cmd||typeof cmd!=='object'))throw Error('Missing retained command');}
  return r;
 }
 async function database():Promise<IDBDatabase>{
@@ -31,10 +35,11 @@ async function terminalFor(branch:string,op:Operation):Promise<string|null>{
  const response=await request<{terminalId:string}>('/platform/branches/'+encodeURIComponent(branch)+'/devices/current');
  const terminal=id(response.terminalId);
  const body=op.body as Row, command=body.command as Row|undefined,custody=command?.custody as Row|undefined;
- if(id(op.path==='open'?command?.terminalId:custody?.terminalId)!==terminal)throw Error('Current device does not match command custody.');
+ // Fulfill uses KitchenStep (saleId/version); server resolves paired device.
+ if(op.path!=='fulfill'&&id(op.path==='open'?command?.terminalId:custody?.terminalId)!==terminal)throw Error('Current device does not match command custody.');
  return terminal;
 }
-export function useOperationalRecovery(actor:string,branch:string,enabled:boolean,onError:(e:unknown)=>void){
+export function useOperationalRecovery(actor:string,branch:string,enabled:boolean,onError:(e:unknown)=>void,onReceipt:(op:Operation,receipt:Receipt)=>void){
  const key='v1/'+actor+'/'+branch;
  const [pending,setPending]=useState<Saved|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[conflict,setConflict]=useState(false);
  const active=useRef(false),live=useRef(true);
@@ -44,14 +49,14 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
   if(!enabled||!ready||active.current||conflict||(!retry&&pending))return null;
   active.current=true;setBusy(true);setProblem('');
   let result:Receipt|null=null;
-  try{await navigator.locks.request('cafe-operational/'+key,{mode:'exclusive',ifAvailable:true},async lock=>{
-   if(!lock)throw Error('Another tab is handling a command. Refresh before continuing.');
+  try{await withSessionLock(async()=>{
    const existing=await readSaved(key,actor,branch);
    if((retry&&!existing)||(!retry&&existing)||existing&&JSON.stringify(existing.op)!==JSON.stringify(op)){if(live.current)setPending(existing);throw Error('Retained command changed. Review the current recovery record.');}
    const session=await iam.session();if(session.actorId!==actor)throw Error('Named operator changed. Sign in as the original operator.');
    const terminal=await terminalFor(branch,op);
    if(existing&&existing.terminal!==terminal)throw Error('Original terminal custody changed. Supervisor reconciliation required.');
    const saved:Saved=existing??{schema:1,actor,branch,terminal,op:JSON.parse(JSON.stringify(op)) as Operation};
+   checked(saved,actor,branch);
    if(!existing)await writeSaved(key,saved);
    if(live.current)setPending(saved);
    try{
@@ -59,6 +64,7 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
     await writeSaved(key,null);
     if(live.current)setPending(null);
     result=receipt;
+    onReceipt(saved.op,receipt);
    }catch(e){
     // Authorization refusals after any send never discard the envelope. A first
     // definitive validation/conflict refusal without a physical effect may clear.
@@ -70,6 +76,6 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
   finally{active.current=false;if(live.current){setBusy(false);void load();}}
   return result;
  }
- const notice=<>{problem&&<div className="notice" role="alert">{problem}</div>}{!ready&&<div className="notice">Checking durable command recovery. New writes blocked.</div>}{conflict&&<div className="notice"><strong>Refresh and review the refused command before proceeding.</strong><button className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>Retained operation: {pending.op.module}/{pending.op.path}. Recheck only the identical server request; never repeat cash exchange, payout, delivery or other physical action. If access or custody changed, obtain supervised reconciliation.</p><button className="secondary" disabled={busy||!ready} onClick={()=>void submit(pending.op,true).then(r=>{if(r)window.location.reload();})}>Recheck exact request</button></div>}</>;
+ const notice=<>{problem&&<div className="notice" role="alert">{problem}</div>}{!ready&&<div className="notice">Checking durable command recovery. New writes blocked.</div>}{conflict&&<div className="notice"><strong>Refresh and review the refused command before proceeding.</strong><button className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>Retained operation: {pending.op.module}/{pending.op.path}. Recheck only the identical server request; never repeat cash exchange, payout, delivery or other physical action. If access or custody changed, obtain supervised reconciliation.</p><button className="secondary" disabled={busy||!ready} onClick={()=>void submit(pending.op,true)}>Recheck exact request</button></div>}</>;
  return{submit,blocked:!ready||busy||!!pending||conflict,notice};
 }
