@@ -12,7 +12,7 @@ docker image rm "$image"
 docker load -i "$package/server-image.tar.gz"
 test "$(docker image inspect --format '{{.Id}}' "$image")" = "$expected"
 tmp=$(mktemp -d)
-cleanup() { docker logs cafe-package-app > "$evidence/container.log" 2>&1 || true; docker rm -f cafe-package-app cafe-package-db >/dev/null 2>&1 || true; rm -rf "$tmp"; }
+cleanup() { docker logs cafe-package-app > "$evidence/container.log" 2>&1 || true; docker rm -f cafe-package-app cafe-package-db >/dev/null 2>&1 || true; sudo rm -rf -- "$tmp"; }
 trap cleanup EXIT
 docker run -d --name cafe-package-db -p 127.0.0.1:5432:5432 -e POSTGRES_USER=cafe -e POSTGRES_PASSWORD=synthetic_ci_only -e POSTGRES_DB=cafe_test "$pg"
 export PGHOST=127.0.0.1 PGDATABASE=cafe_test PGUSER=cafe PGPASSWORD=synthetic_ci_only
@@ -28,7 +28,7 @@ mkdir "$tmp/keys"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
 openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/cert.pfx" -passout pass:synthetic-cert-only
 uid=$(docker run --rm --entrypoint id "$image" -u)
-chmod 755 "$tmp"; chmod 644 "$tmp/cert.pfx"; sudo chown "$uid" "$tmp/keys"; chmod 700 "$tmp/keys"
+chmod 755 "$tmp"; chmod 644 "$tmp/cert.pfx"; chmod 700 "$tmp/keys"; sudo chown "$uid" "$tmp/keys"
 common=(--network host --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges -v "$tmp/keys:/var/cafe/keyring" -v "$tmp/cert.pfx:/run/cafe/server.pfx:ro" -e CAFE_DATA_PROTECTION_DIR=/var/cafe/keyring -e CAFE_PUBLIC_ORIGIN=https://localhost:5443 -e ASPNETCORE_URLS=https://localhost:5443 -e ASPNETCORE_Kestrel__Certificates__Default__Path=/run/cafe/server.pfx -e ASPNETCORE_Kestrel__Certificates__Default__Password=synthetic-cert-only)
 migrator='Host=127.0.0.1;Database=cafe_test;Username=cafe_migrator;Password=synthetic_migrator_only'
 runtime='Host=127.0.0.1;Database=cafe_test;Username=cafe_runtime;Password=synthetic_runtime_only'
