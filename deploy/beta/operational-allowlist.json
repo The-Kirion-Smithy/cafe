@@ -882,6 +882,420 @@
       "scope": "named",
       "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
       "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-operations",
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-approval-queue",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/supplier-returns",
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-batches",
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/locations",
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/items",
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/recipes",
+      "feature": "erp",
+      "action": "catalog_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/menu",
+      "feature": "sales",
+      "action": "menu_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/stock",
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/catalog",
+      "feature": "erp",
+      "action": "catalog_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/parties",
+      "feature": "erp",
+      "action": "party_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-requests",
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-orders",
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/receiving-reports",
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/supplier-invoices",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/accounts",
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-requests",
+      "feature": "erp",
+      "action": "ar_originate",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-approval-queue",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-invoices",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/documents",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/allocations",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/journals",
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/movements",
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/request-stock-operation",
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-stock-operation",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/post-stock-operation",
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-batch-request",
+      "feature": "erp",
+      "action": "purchase_request",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-batch-approve",
+      "feature": "erp",
+      "action": "approve_purchase",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-batch-order",
+      "feature": "erp",
+      "action": "purchase_order",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-batch-receive",
+      "feature": "erp",
+      "action": "purchase_receive",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/request-receivable",
+      "feature": "erp",
+      "action": "ar_originate",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-receivable",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/originate-receivable",
+      "feature": "erp",
+      "action": "ar_originate",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/location",
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/item",
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/recipe-version",
+      "feature": "erp",
+      "action": "catalog_write",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-key",
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/party",
+      "feature": "erp",
+      "action": "party_write",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/catalog-variant",
+      "feature": "erp",
+      "action": "catalog_write",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/ledger-reconciliation",
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/trial-balance",
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/party-statement",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-policy",
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/journals/{journalId:guid}",
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Modules/Erp/ErpWorkspace.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/recipe-bindings",
+      "feature": "sales",
+      "action": "recipe.manage",
+      "scope": "owner",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/recipe-bindings/{variantId:guid}",
+      "feature": "sales",
+      "action": "recipe.manage",
+      "scope": "owner",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "mutation": true
     }
   ],
   "deny": [
@@ -893,7 +1307,7 @@
     "drawer-recovery completion",
     "postrestore activation",
     "fixture/bootstrap routes; only named register setup permitted",
-    "ERP workspace and typed supervised recovery not mounted in this candidate"
+    "typed supervised recovery not mounted; pending holds retained"
   ],
   "catchUp": {
     "hub": "/hubs/platform",
@@ -907,5 +1321,5 @@
     "status": "not mounted in first slice; raw outbox and hub disabled"
   },
   "stagingBuildEnabled": true,
-  "stagingRuntimeStatus": "expanded synthetic candidate; execution pending"
+  "stagingRuntimeStatus": "expanded candidate, qualification pending"
 }

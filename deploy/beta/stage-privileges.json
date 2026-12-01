@@ -69,7 +69,15 @@
     "platform_document_void",
     "platform_document_print",
     "erp_party",
-    "sales_drawer_recovery_review"
+    "sales_drawer_recovery_review",
+    "erp_credit_request",
+    "erp_credit_invoice",
+    "erp_procurement_batch",
+    "erp_procurement_batch_line",
+    "erp_stock_command",
+    "erp_supplier_return",
+    "erp_stock_command_result",
+    "erp_credit_policy"
   ],
   "insert": {
     "sessions": [
@@ -601,6 +609,129 @@
       "reason",
       "sha256",
       "created_at"
+    ],
+    "erp_location": [
+      "branch_id",
+      "location_id",
+      "name",
+      "active",
+      "version"
+    ],
+    "erp_item": [
+      "branch_id",
+      "item_id",
+      "name",
+      "base_unit",
+      "active",
+      "version"
+    ],
+    "erp_recipe_version": [
+      "branch_id",
+      "recipe_id",
+      "version_id",
+      "description",
+      "min_sale_increment",
+      "yield_qty",
+      "lines_json",
+      "source_id",
+      "actor",
+      "created_at"
+    ],
+    "erp_credit_request": [
+      "branch_id",
+      "approval_id",
+      "document_id",
+      "requester_id",
+      "source_id",
+      "digest",
+      "command_json",
+      "created_at"
+    ],
+    "erp_credit_invoice": [
+      "branch_id",
+      "document_id",
+      "customer_id",
+      "normalized_reference",
+      "approval_id",
+      "policy_version",
+      "reason"
+    ],
+    "erp_procurement_batch": [
+      "branch_id",
+      "batch_id",
+      "kind",
+      "parent_id",
+      "source_id",
+      "supplier_id",
+      "actor",
+      "created_at"
+    ],
+    "erp_procurement_batch_line": [
+      "branch_id",
+      "batch_id",
+      "line_id",
+      "ordinal"
+    ],
+    "erp_stock_command": [
+      "branch_id",
+      "request_id",
+      "requester_id",
+      "source_id",
+      "approval_id",
+      "kind",
+      "command_json",
+      "digest",
+      "created_at"
+    ],
+    "erp_supplier_return": [
+      "branch_id",
+      "return_id",
+      "receipt_id",
+      "source_id",
+      "quantity",
+      "cost_centavos",
+      "movement_id",
+      "journal_id",
+      "approval_id",
+      "actor",
+      "business_date",
+      "created_at"
+    ],
+    "erp_stock_command_result": [
+      "branch_id",
+      "request_id",
+      "source_id",
+      "journal_id",
+      "created_at"
+    ],
+    "erp_stock_balance": [
+      "branch_id",
+      "location_id",
+      "item_id",
+      "quantity",
+      "reserved",
+      "allocated",
+      "value_centavos",
+      "version"
+    ],
+    "erp_party": [
+      "branch_id",
+      "party_id",
+      "name",
+      "supplier",
+      "customer",
+      "active"
+    ],
+    "sales_catalog": [
+      "branch_id",
+      "variant_id",
+      "revision_id",
+      "description",
+      "unit_centavos",
+      "location_id",
+      "item_id",
+      "units_per_item",
+      "enabled"
     ]
   },
   "update": {
@@ -669,9 +800,6 @@
       "consumed",
       "released"
     ],
-    "sales_catalog": [
-      "variant_id"
-    ],
     "erp_account": [
       "account_id"
     ],
@@ -680,12 +808,6 @@
     ],
     "erp_posting_map": [
       "posting_type"
-    ],
-    "erp_item": [
-      "item_id"
-    ],
-    "erp_location": [
-      "location_id"
     ],
     "erp_recipe_version": [
       "version_id"
@@ -772,14 +894,49 @@
     "erp_stock_movement": [
       "movement_id"
     ],
-    "erp_party": [
-      "party_id"
-    ],
     "erp_receiving_report": [
       "receipt_id"
     ],
     "branch_members": [
       "ActorId"
+    ],
+    "erp_location": [
+      "name",
+      "active",
+      "version"
+    ],
+    "erp_item": [
+      "name",
+      "active",
+      "version"
+    ],
+    "erp_party": [
+      "name",
+      "supplier",
+      "customer",
+      "active"
+    ],
+    "sales_catalog": [
+      "revision_id",
+      "description",
+      "unit_centavos",
+      "location_id",
+      "item_id",
+      "units_per_item",
+      "enabled",
+      "recipe_version_id"
+    ],
+    "erp_credit_request": [
+      "approval_id"
+    ],
+    "erp_credit_policy": [
+      "version"
+    ],
+    "erp_procurement_batch": [
+      "batch_id"
+    ],
+    "erp_stock_command": [
+      "request_id"
     ]
   },
   "delete": [

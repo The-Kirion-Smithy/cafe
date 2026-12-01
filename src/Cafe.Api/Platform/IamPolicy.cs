@@ -29,7 +29,7 @@ public static class IamPolicy
 #endif
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE && CAFE_SALES_CART
  new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","approve-cash-operation"),new("sales","drawer-operation-intent"),new("sales","drawer-operation-complete"),new("sales","drawer-operation-cancel"),
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
  new("sales","recipe.manage"),
 #endif
 #endif
@@ -42,19 +42,16 @@ public static class IamPolicy
 #endif
 #if CAFE_ERP_FINANCE
  new("erp","approve_finance"),
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
  new("erp","ar_originate"),
 #endif
 #endif
-#if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_WORKSPACE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_WORKSPACE
  new("sales","menu_read"),new("erp","stock_read"),new("erp","stock_manage"),new("erp","stock_setup"),new("erp","catalog_read"),new("erp","catalog_write"),new("erp","party_read"),new("erp","party_write"),new("erp","procurement_read"),new("erp","finance_read"),new("erp","journal_read"),
 #endif
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
  new("erp","execute"),
-#if CAFE_OPERATIONAL_STAGING
- new("erp","procurement_read"),
-#endif
- new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
+new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
 #endif
  ];
  public static readonly string[] Features = ["platform","iam","sales","erp","people","documents","offline","native","fiscal"];

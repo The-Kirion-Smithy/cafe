@@ -100,7 +100,9 @@ public static class QualificationRoutes
    return result;
   },ct)));
 #endif
-#if CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
+#if CAFE_ERP_WORKSPACE && CAFE_OPERATIONAL_STAGING
+  ErpWorkspace.MapOperational(e);
+#elif CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
   ErpWorkspace.MapQualification(e);
 #endif
   Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));

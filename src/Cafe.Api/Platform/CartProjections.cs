@@ -71,7 +71,7 @@ public static class CartProjections
     FROM sales_shift s JOIN named_users u ON u."Id"=s.cashier_id WHERE s.branch_id={branchId} AND s.state='Open' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.opened_at LIMIT 100) q
     """,t),ct));
 
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
   s.MapGet("/recipe-bindings",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"recipe.manage",(w,t)=>OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM (SELECT variant_id AS "variantId",revision_id AS "revisionId",description,location_id AS "locationId",recipe_version_id AS "recipeVersionId",enabled FROM sales_catalog WHERE branch_id={branchId} ORDER BY description LIMIT 200) q
     """,t),ct,true));
