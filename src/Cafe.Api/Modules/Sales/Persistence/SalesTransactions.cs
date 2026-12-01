@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text;
 using Cafe.Api.Modules.Erp;
+using Cafe.Api.Modules.Sales.Domain;
 using Cafe.Api.Platform;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -416,7 +417,8 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
 
     // Drawer completion posts mapped ERP finance in the same transaction. Approval is consumed before physical movement.
     private static string TransferKind(string kind)=>kind is "CashIn" or "CashOut" or "Drop" or "Expense"?kind:throw new ArgumentException("Unsupported drawer operation");
-    private static string DrawerDigest(Shift sh,Guid operation,string kind,long amount,string reason)=>Digest(new{action="cash-operation",sh.Id,sh.Epoch,sh.Version,sh.Cashier,sh.Terminal,operation,kind,amount,reason});
+    private static string DrawerDigest(Shift sh,Guid operation,string kind,long amount,string reason)
+        =>DrawerIntentEncoding.OriginalApproval(sh.Id,sh.Epoch,sh.Version,sh.Cashier,sh.Terminal,operation,kind,amount,reason).Digest;
     private static async Task CheckTransfer(Sql s,Shift sh,string kind,long amount)
     {
         Must(amount>0,"Positive cash amount required");
