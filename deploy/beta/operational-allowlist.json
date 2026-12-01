@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "authority": "8932865cf1e0093e46c19653fe116c4c920a6e49",
-  "profile": "BETA-R1-operational-staging-design-only",
+  "profile": "BETA-R1-operational-staging-first-slice",
   "runtimeEnabled": false,
   "denyByDefault": true,
   "productionRole": "cafe_runtime",
@@ -290,6 +290,9 @@
     "proposedCatchUp": "GET /api/v1/business/branches/{branchId:guid}/cursor?after={cursor}",
     "authorizeEveryRead": true,
     "rawOutboxToOperator": false,
-    "source": "src/Cafe.Api/Platform/PlatformHub.cs"
-  }
+    "source": "src/Cafe.Api/Platform/PlatformHub.cs",
+    "status": "not mounted in first slice; raw outbox and hub disabled"
+  },
+  "stagingBuildEnabled": true,
+  "stagingRuntimeStatus": "synthetic qualification pending"
 }

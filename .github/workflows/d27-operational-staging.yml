@@ -89,7 +89,7 @@ jobs:
           openssl pkcs12 -in "$ASPNETCORE_Kestrel__Certificates__Default__Path" -clcerts -nokeys -passin env:ASPNETCORE_Kestrel__Certificates__Default__Password -out "$RUNNER_TEMP/stage.pem"
           export STAGE_CA="$RUNNER_TEMP/stage.pem"
           export ConnectionStrings__Cafe="Host=127.0.0.1;Database=cafe_beta_stage;Username=cafe_beta_stage_runtime;Password=$STAGE_PASSWORD"
-          dotnet "$RUNNER_TEMP/stage-server/Cafe.Api.dll" > ../evidence-stage/host.log 2>&1 &
+          env -u CAFE_BOOTSTRAP_PASSWORD dotnet "$RUNNER_TEMP/stage-server/Cafe.Api.dll" > ../evidence-stage/host.log 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --cacert "$STAGE_CA" --retry 15 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready

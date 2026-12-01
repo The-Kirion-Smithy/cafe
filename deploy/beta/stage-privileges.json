@@ -1,0 +1,402 @@
+{
+  "select": [
+    "__EFMigrationsHistory",
+    "branches",
+    "branch_members",
+    "branch_grants",
+    "branch_features",
+    "sessions",
+    "named_users",
+    "branch_profiles",
+    "branch_roles",
+    "role_permissions",
+    "role_assignments",
+    "audit_entries",
+    "outbox",
+    "platform_device",
+    "platform_recovery_hold",
+    "branch_sequences",
+    "mutation_receipts",
+    "sales_register",
+    "sales_shift",
+    "sales_order",
+    "sales_tender",
+    "sales_exchange",
+    "sales_ticket",
+    "sales_cash_movement",
+    "sales_count",
+    "sales_close",
+    "sales_approval",
+    "sales_approval_context",
+    "sales_catalog",
+    "sales_catalog_revision",
+    "sales_drawer_operation",
+    "sales_mixed_intent",
+    "sales_reversal",
+    "sales_tender_reversal_evidence",
+    "sales_mixed_approval_context",
+    "sales_delivery",
+    "erp_stock_balance",
+    "erp_stock_reservation",
+    "erp_reservation_order",
+    "erp_stock_movement",
+    "erp_operation_receipt",
+    "erp_account",
+    "erp_period",
+    "erp_posting_map",
+    "erp_journal",
+    "erp_journal_line",
+    "erp_recipe_version",
+    "erp_item",
+    "erp_location",
+    "erp_finance_approval"
+  ],
+  "insert": {
+    "sessions": [
+      "Id",
+      "ActorId",
+      "TokenDigest",
+      "ExpiresAt",
+      "Revoked"
+    ],
+    "named_users": [
+      "Id",
+      "Username",
+      "DisplayName",
+      "PasswordHash",
+      "IsOwner"
+    ],
+    "branch_members": [
+      "BranchId",
+      "ActorId",
+      "Enabled"
+    ],
+    "branch_features": [
+      "BranchId",
+      "Feature",
+      "Enabled"
+    ],
+    "branch_roles": [
+      "BranchId",
+      "RoleId",
+      "Name"
+    ],
+    "role_permissions": [
+      "BranchId",
+      "RoleId",
+      "Feature",
+      "Action"
+    ],
+    "role_assignments": [
+      "BranchId",
+      "ActorId",
+      "RoleId"
+    ],
+    "audit_entries": [
+      "Id",
+      "ActorId",
+      "BranchId",
+      "Feature",
+      "Action",
+      "Entity",
+      "EntityId",
+      "Reason",
+      "Correlation",
+      "OccurredAt"
+    ],
+    "platform_device": [
+      "branch_id",
+      "device_id",
+      "terminal_id",
+      "actor_id",
+      "label",
+      "credential_digest",
+      "issued_by",
+      "issued_at",
+      "pair_expires_at"
+    ],
+    "outbox": [
+      "Id",
+      "BranchId",
+      "Sequence",
+      "Type",
+      "Payload",
+      "OccurredAt"
+    ],
+    "mutation_receipts": [
+      "BranchId",
+      "Operation",
+      "Key",
+      "Digest",
+      "Result",
+      "ActorId",
+      "Resource",
+      "SourceId"
+    ],
+    "branch_sequences": [
+      "branch_id",
+      "last_sequence"
+    ],
+    "sales_shift": [
+      "branch_id",
+      "shift_id",
+      "drawer_id",
+      "terminal_id",
+      "cashier_id",
+      "business_date",
+      "opened_at",
+      "version",
+      "custody_epoch",
+      "state",
+      "opening_centavos"
+    ],
+    "sales_order": [
+      "branch_id",
+      "sale_id",
+      "shift_id",
+      "state",
+      "version",
+      "bill_snapshot",
+      "confirmed_at"
+    ],
+    "sales_exchange": [
+      "branch_id",
+      "exchange_id",
+      "shift_id",
+      "sale_id",
+      "custody_epoch",
+      "actor_id",
+      "terminal_id",
+      "kind",
+      "received_centavos",
+      "change_centavos",
+      "applied_centavos",
+      "state",
+      "created_at"
+    ],
+    "sales_tender": [
+      "branch_id",
+      "tender_id",
+      "sale_id",
+      "kind",
+      "state",
+      "applied_centavos",
+      "received_centavos",
+      "channel",
+      "evidence_reference"
+    ],
+    "sales_ticket": [
+      "branch_id",
+      "sale_id",
+      "outbox_id"
+    ],
+    "sales_cash_movement": [
+      "branch_id",
+      "movement_id",
+      "shift_id",
+      "source_id",
+      "actor_id",
+      "movement_type",
+      "amount_centavos",
+      "direction",
+      "reason",
+      "occurred_at"
+    ],
+    "sales_count": [
+      "branch_id",
+      "shift_id",
+      "count_version",
+      "actor_id",
+      "actual_centavos",
+      "expected_centavos",
+      "occurred_at"
+    ],
+    "sales_approval": [
+      "branch_id",
+      "approval_id",
+      "shift_id",
+      "sale_id",
+      "action",
+      "request_digest",
+      "requested_by",
+      "approved_by",
+      "approved_session_id",
+      "expires_at"
+    ],
+    "sales_approval_context": [
+      "branch_id",
+      "approval_id",
+      "shift_version",
+      "reason",
+      "operation_id",
+      "kind",
+      "amount_centavos"
+    ],
+    "sales_close": [
+      "branch_id",
+      "shift_id",
+      "count_version",
+      "closed_at",
+      "approved_by"
+    ],
+    "erp_operation_receipt": [
+      "branch_id",
+      "operation",
+      "source_event_id",
+      "digest",
+      "result",
+      "actor",
+      "created_at"
+    ],
+    "erp_reservation_order": [
+      "branch_id",
+      "order_id",
+      "snapshot_id",
+      "confirmation_source",
+      "state"
+    ],
+    "erp_stock_reservation": [
+      "branch_id",
+      "order_id",
+      "location_id",
+      "item_id",
+      "quantity",
+      "consumed",
+      "released"
+    ],
+    "erp_stock_movement": [
+      "branch_id",
+      "movement_id",
+      "location_id",
+      "item_id",
+      "event_source",
+      "subject_id",
+      "effect_kind",
+      "quantity_delta",
+      "reserved_delta",
+      "value_delta_centavos",
+      "resulting_version",
+      "original_movement_id",
+      "journal_id",
+      "approval_id",
+      "approved_by",
+      "reason",
+      "actor",
+      "occurred_at"
+    ],
+    "erp_journal": [
+      "branch_id",
+      "journal_id",
+      "period_id",
+      "source_event_id",
+      "subject_id",
+      "posting_type",
+      "business_date",
+      "actor",
+      "created_at",
+      "reversal_of",
+      "approval_id",
+      "approved_by",
+      "reason"
+    ],
+    "erp_journal_line": [
+      "branch_id",
+      "journal_id",
+      "line_no",
+      "account_id",
+      "debit_centavos",
+      "credit_centavos"
+    ]
+  },
+  "update": {
+    "branches": [
+      "Id"
+    ],
+    "sessions": [
+      "Revoked"
+    ],
+    "branch_features": [
+      "Enabled"
+    ],
+    "branch_roles": [
+      "Name"
+    ],
+    "role_assignments": [
+      "RoleId"
+    ],
+    "platform_device": [
+      "credential_digest",
+      "paired_at",
+      "paired_session_id",
+      "revoked_at",
+      "revoked_by"
+    ],
+    "branch_sequences": [
+      "last_sequence"
+    ],
+    "sales_shift": [
+      "version",
+      "state"
+    ],
+    "sales_order": [
+      "version",
+      "state"
+    ],
+    "sales_exchange": [
+      "state",
+      "completed_at"
+    ],
+    "sales_tender": [
+      "state",
+      "confirmer_id"
+    ],
+    "sales_ticket": [
+      "delivered_at",
+      "delivered_by",
+      "delivery_source"
+    ],
+    "sales_approval": [
+      "consumed_at"
+    ],
+    "erp_stock_balance": [
+      "quantity",
+      "reserved",
+      "value_centavos",
+      "version"
+    ],
+    "erp_reservation_order": [
+      "state"
+    ],
+    "erp_stock_reservation": [
+      "consumed",
+      "released"
+    ],
+    "sales_register": [
+      "drawer_id"
+    ],
+    "sales_catalog": [
+      "variant_id"
+    ],
+    "erp_account": [
+      "account_id"
+    ],
+    "erp_period": [
+      "period_id"
+    ],
+    "erp_posting_map": [
+      "posting_type"
+    ],
+    "erp_item": [
+      "item_id"
+    ],
+    "erp_location": [
+      "location_id"
+    ],
+    "erp_recipe_version": [
+      "version_id"
+    ]
+  },
+  "delete": [
+    "role_permissions"
+  ]
+}

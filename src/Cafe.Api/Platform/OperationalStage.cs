@@ -45,6 +45,26 @@ public static class OperationalStage
    AND (SELECT count(*) FROM "__EFMigrationsHistory")=25) AS "Value"
    """).SingleAsync();
   if(!safe||!await SchemaReadiness.IsReadyAsync(db,default))throw new InvalidOperationException("Operational staging privilege/schema/recovery gate refused startup.");
+  using var privilegeStream=typeof(OperationalStage).Assembly.GetManifestResourceStream("Cafe.StagePrivileges.json")??throw new InvalidOperationException("Missing staging privilege manifest");
+  using var policy=JsonDocument.Parse(privilegeStream);
+  var expected=new HashSet<string>(StringComparer.Ordinal);
+  foreach(var table in policy.RootElement.GetProperty("select").EnumerateArray())expected.Add("SELECT:"+table.GetString());
+  foreach(var table in policy.RootElement.GetProperty("delete").EnumerateArray())expected.Add("DELETE:"+table.GetString());
+  foreach(var action in new[]{"insert","update"})foreach(var table in policy.RootElement.GetProperty(action).EnumerateObject())foreach(var column in table.Value.EnumerateArray())expected.Add(action.ToUpperInvariant()+":"+table.Name+":"+column.GetString());
+  var effective=await db.Database.SqlQuery<string>($"""
+   SELECT value AS "Value" FROM (
+    SELECT 'SELECT:'||c.relname AS value FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND has_table_privilege(current_user,c.oid,'SELECT')
+    UNION ALL SELECT 'DELETE:'||c.relname FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND has_table_privilege(current_user,c.oid,'DELETE')
+    UNION ALL SELECT p.action||':'||c.relname||':'||a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped CROSS JOIN (VALUES ('INSERT'),('UPDATE')) p(action) WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND has_column_privilege(current_user,c.oid,a.attnum,p.action)
+    UNION ALL SELECT 'EXTRA_SELECT:'||c.relname||':'||a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND NOT has_table_privilege(current_user,c.oid,'SELECT') AND has_column_privilege(current_user,c.oid,a.attnum,'SELECT')
+    UNION ALL SELECT 'REFERENCES:'||c.relname||':'||a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND has_column_privilege(current_user,c.oid,a.attnum,'REFERENCES')
+    UNION ALL SELECT 'SEQUENCE:'||c.relname FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='S' AND (has_sequence_privilege(current_user,c.oid,'USAGE') OR has_sequence_privilege(current_user,c.oid,'SELECT') OR has_sequence_privilege(current_user,c.oid,'UPDATE'))
+   ) x
+   """).ToListAsync();
+  if(!expected.SetEquals(effective))throw new InvalidOperationException("Operational staging effective column privileges differ from exact manifest: "+string.Join(",",effective.Except(expected))+"; missing "+string.Join(",",expected.Except(effective)));
+  var lockTables=new[]{"branches","sales_register","sales_catalog","erp_account","erp_period","erp_posting_map","erp_item","erp_location","erp_recipe_version"};
+  var locks=await db.Database.SqlQuery<string>($"SELECT c.relname AS \"Value\" FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND t.tgname='stage_lock_only' AND t.tgenabled='O' AND t.tgfoid='public.prevent_audit_mutation()'::regprocedure AND t.tgtype=19").ToListAsync();
+  if(!lockTables.ToHashSet().SetEquals(locks))throw new InvalidOperationException("Operational staging lock-only configuration fence absent.");
  }
  public static void Map(RouteGroupBuilder api)
  {
