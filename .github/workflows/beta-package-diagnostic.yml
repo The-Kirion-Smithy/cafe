@@ -2,7 +2,6 @@ name: W04 BETA-R1 restricted server package
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
-    paths: ['deploy/Dockerfile','deploy/beta/**','.github/workflows/beta-package-diagnostic.yml']
 permissions:
   contents: read
 jobs:
@@ -18,6 +17,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir combined evidence-package
           base=06c28a610bdc7a7527e5c912e62a72cf3301815b
           sales=f44cbd759992088bd81e44b516c71c462f4b2741
@@ -38,8 +38,17 @@ jobs:
             sha256sum "combined/$p" >> evidence-package/overlay-hashes.txt
           done < evidence-package/overlay.txt
           cd combined
+          # No implicit exclusion: fail if Docker ignore semantics change.
+          test ! -e .dockerignore && test ! -e deploy/Dockerfile.dockerignore
+          test -z "$(find . ! -type d ! -type f -print -quit)"
+          LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > ../evidence-package/build-context.sha256
+          LC_ALL=C find . -type f -printf '%m %p\n' | LC_ALL=C sort > ../evidence-package/build-context.modes
+          sha256sum ../evidence-package/build-context.{sha256,modes} > ../evidence-package/build-context-fingerprint.txt
           python3 deploy/beta/validate-operational-plan.py | tee ../evidence-package/operational-plan-static.txt
           bash deploy/beta/package.sh --restricted-ci-only "cafe-beta-r1-restricted-${GITHUB_SHA:0:12}" "$PWD/../server-package" "$PWD/../evidence-package/donor-trees.txt"
+          cp ../evidence-package/build-context* ../server-package/
+          (cd ../server-package; rm SHA256SUMS; sha256sum -- * > SHA256SUMS; sha256sum -c SHA256SUMS)
+          bash deploy/beta/qualify-restricted-image.sh "$PWD/../server-package" "$PWD/../evidence-package"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
