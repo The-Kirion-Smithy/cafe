@@ -25,17 +25,7 @@ internal static class HistoricalAuthorityFence
 
  internal static async Task RequireNamedAsync(CafeDbContext db,BranchScope scope,CancellationToken ct)
  {
-  var permitted=await db.Database.SqlQuery<bool>($"""
-   SELECT EXISTS(SELECT 1 FROM named_users u JOIN branch_members m ON m."ActorId"=u."Id"
-   JOIN role_assignments a ON a."ActorId"=u."Id" AND a."BranchId"=m."BranchId"
-   JOIN role_permissions p ON p."BranchId"=a."BranchId" AND p."RoleId"=a."RoleId"
-   JOIN branch_features f ON f."BranchId"=m."BranchId" AND f."Feature"='sales'
-   JOIN sessions s ON s."ActorId"=u."Id"
-   WHERE u."Id"={scope.ActorId} AND m."BranchId"={scope.BranchId} AND m."Enabled" AND f."Enabled"
-    AND p."Feature"='sales' AND p."Action"={scope.Action} AND s."Id"={scope.SessionId}
-    AND NOT s."Revoked" AND s."ExpiresAt">clock_timestamp())
-    AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold) AS "Value"
-   """).SingleAsync(ct);
+  var permitted=await db.Database.SqlQuery<bool>($"SELECT public.historical_check_scope({scope.BranchId},{scope.ActorId},{scope.SessionId},{scope.Action}) AS \"Value\"").SingleAsync(ct);
   if(!permitted)throw new UnauthorizedAccessException("Explicit named historical recovery role required");
  }
 }

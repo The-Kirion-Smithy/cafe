@@ -4,6 +4,8 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'Historical accounting evidence exists; restore verified backup'; END IF;
 END $$;
 
+DROP FUNCTION public.historical_check_scope(uuid,uuid,uuid,text);
+DROP FUNCTION public.historical_capture_replay(uuid,uuid,uuid,uuid,text,text,text,text,text);
 DROP FUNCTION public.historical_replay(uuid,text,uuid,uuid,uuid,text,text,text,text,text);
 DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['platform_historical_mutation','erp_drawer_mapping_evidence','sales_drawer_recovery_approval','sales_drawer_recovery_resolution','mutation_receipts','audit_entries','outbox'] LOOP
@@ -92,6 +94,7 @@ ALTER TABLE public.sales_approval DROP COLUMN historical_consumed_xid;
 DROP FUNCTION public.historical_hash(bytea);
 DROP FUNCTION public.historical_frame(text,text[]);
 DROP FUNCTION public.historical_named_session(uuid,uuid,uuid,text,timestamptz);
+DROP FUNCTION public.historical_device_authorized(uuid,uuid,uuid,timestamptz);
 DROP FUNCTION public.historical_named_grant(uuid,uuid,text);
 DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['sessions','named_users','branch_members','branch_roles','role_assignments','role_permissions','branch_features','platform_device','erp_posting_map','erp_period','erp_account','platform_recovery_hold','sales_approval','erp_finance_approval','sales_delivery_recovery_approval','sales_register','sales_drawer_recovery_review']

@@ -49,11 +49,25 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
  AND NOT EXISTS(SELECT 1 FROM public.platform_recovery_hold);
 $$;
 REVOKE ALL ON FUNCTION public.historical_named_grant(uuid,uuid,text) FROM PUBLIC;
+CREATE FUNCTION public.historical_device_authorized(b uuid,a uuid,terminal uuid,at_time timestamptz) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
+ SELECT CASE WHEN terminal IS NULL AND NOT EXISTS(SELECT 1 FROM public.platform_device d WHERE d.branch_id=b AND d.actor_id=a) THEN true
+ ELSE EXISTS(SELECT 1 FROM public.platform_device d JOIN public.sales_register r USING(branch_id,terminal_id)
+ JOIN public.role_assignments x ON x."BranchId"=d.branch_id AND x."ActorId"=d.actor_id
+ JOIN public.role_permissions p ON p."BranchId"=x."BranchId" AND p."RoleId"=x."RoleId"
+ JOIN public.branch_features f ON f."BranchId"=d.branch_id AND f."Feature"='platform'
+ WHERE d.branch_id=b AND d.actor_id=a AND (terminal IS NULL OR d.terminal_id=terminal)
+ AND d.paired_at IS NOT NULL AND d.paired_at<=at_time AND d.paired_at>at_time-interval '30 days'
+ AND d.revoked_at IS NULL AND r.enabled AND f."Enabled" AND p."Feature"='platform' AND p."Action"='device.pair') END;
+$$;
+REVOKE ALL ON FUNCTION public.historical_device_authorized(uuid,uuid,uuid,timestamptz) FROM PUBLIC;
+
 CREATE FUNCTION public.historical_named_session(b uuid,a uuid,s uuid,act text,at_time timestamptz) RETURNS boolean
 LANGUAGE sql STABLE SET search_path=pg_catalog,public AS $$
  SELECT public.historical_named_grant(b,a,act)
  AND EXISTS(SELECT 1 FROM public.sessions x WHERE x."Id"=s AND x."ActorId"=a
- AND NOT x."Revoked" AND x."ExpiresAt">at_time);
+ AND NOT x."Revoked" AND x."ExpiresAt">at_time)
+ AND public.historical_device_authorized(b,a,NULL,at_time);
 $$;
 REVOKE ALL ON FUNCTION public.historical_named_session(uuid,uuid,uuid,text,timestamptz) FROM PUBLIC;
 
@@ -216,6 +230,8 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM public.named_users WHERE "Id"=ap.approved_by)
  OR NOT EXISTS(SELECT 1 FROM public.sessions WHERE "Id"=s AND "ActorId"=a AND NOT "Revoked" AND "ExpiresAt">t)
  OR NOT EXISTS(SELECT 1 FROM public.sessions WHERE "Id"=ap.approved_session_id AND "ActorId"=ap.approved_by AND NOT "Revoked" AND "ExpiresAt">t)
+ OR NOT public.historical_device_authorized(b,a,d.terminal_id,t)
+ OR NOT public.historical_device_authorized(b,ap.approved_by,NULL,t)
  OR NOT public.platform_recovery_grant(b,a,'drawer-operation-intent')
  OR NOT public.platform_recovery_grant(b,ap.approved_by,'approve-cash-operation')
  THEN RAISE EXCEPTION 'Original named authority invalid'; END IF;
@@ -351,7 +367,7 @@ REVOKE ALL ON FUNCTION public.historical_consume(uuid,uuid,uuid,uuid,uuid,uuid,u
 -- ordinary-guard disjointness and reverse-effect anchors still require
 -- implementation/review; do not register this migration in EF yet.
 CREATE FUNCTION public.historical_capture_anchor() RETURNS trigger
-LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE m public.erp_drawer_mapping_evidence%ROWTYPE; d public.sales_drawer_operation%ROWTYPE;
 BEGIN
  IF TG_TABLE_NAME='sales_drawer_operation' THEN
@@ -367,7 +383,7 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER historical_capture_anchor AFTER INSERT ON public.sales_drawer_operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.historical_capture_anchor();
 CREATE CONSTRAINT TRIGGER historical_capture_anchor AFTER INSERT ON public.erp_drawer_mapping_evidence DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.historical_capture_anchor();
-CREATE FUNCTION public.historical_consumption_anchor() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+CREATE FUNCTION public.historical_consumption_anchor() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN
  IF NEW.consumed_xid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM public.sales_drawer_recovery_resolution z WHERE z.branch_id=NEW.branch_id AND z.approval_id=NEW.approval_id AND z.operation_id=NEW.operation_id AND z.resolution_id=NEW.resolution_id AND z.created_xid=NEW.consumed_xid AND z.executor_id=NEW.executor_id AND z.resulting_shift_version=NEW.expected_shift_version+1)
  THEN RAISE EXCEPTION 'Historical approval consumption without terminal resolution'; END IF;
@@ -849,3 +865,39 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
  WHERE x.branch_id=b AND x.action=act AND x.source_id=src AND x.actor_id=actor AND x.resource=resource_id AND x.key=request_key AND x.command_json=raw AND x.request_digest=digest AND x.result_json=result);
 $$;
 REVOKE ALL ON FUNCTION public.historical_replay(uuid,text,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+
+
+-- Legacy intent receipt replay is intentionally evidence-only: the original
+-- stored digest/identity remains authoritative and no historical row is written.
+-- Post-02600 receipts additionally require the exact typed snapshot receipt.
+CREATE FUNCTION public.historical_capture_replay(b uuid,actor uuid,session_id uuid,src uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE r public.mutation_receipts%ROWTYPE; p public.platform_historical_mutation%ROWTYPE; m public.erp_drawer_mapping_evidence%ROWTYPE; t timestamptz;
+BEGIN
+ IF b IS NULL OR actor IS NULL OR session_id IS NULL OR src IS NULL OR resource_id IS NULL OR request_key IS NULL OR digest IS NULL OR result IS NULL THEN RETURN false; END IF;
+ t:=clock_timestamp();
+ IF EXISTS(SELECT 1 FROM public.platform_recovery_hold)
+ OR NOT EXISTS(SELECT 1 FROM public.named_users u JOIN public.sessions s ON s."ActorId"=u."Id" WHERE u."Id"=actor AND s."Id"=session_id AND NOT s."Revoked" AND s."ExpiresAt">t)
+ OR NOT public.platform_recovery_grant(b,actor,'drawer-operation-intent') THEN RETURN false; END IF;
+ SELECT * INTO r FROM public.mutation_receipts x WHERE x."BranchId"=b AND x."Operation"='sales.drawer-operation-intent.drawer-operation-intent'
+ AND x."SourceId"=src AND x."ActorId"=actor AND x."Resource"=resource_id AND x."Key"=request_key AND x."Digest"=digest AND x."Result"=result;
+ IF NOT FOUND THEN RETURN false; END IF;
+ IF raw IS NOT NULL AND public.rf01_hash(raw) IS DISTINCT FROM digest THEN RETURN false; END IF;
+ IF r.historical_xid IS NULL THEN
+  RETURN NOT EXISTS(SELECT 1 FROM public.platform_historical_mutation x WHERE x.branch_id=b AND x.action='drawer-operation-intent' AND x.source_id=src)
+   AND NOT EXISTS(SELECT 1 FROM public.erp_drawer_mapping_evidence x WHERE x.branch_id=b AND x.operation_id=(r."Result"::jsonb->>'operationId')::uuid);
+ END IF;
+ IF raw IS NULL THEN RETURN false; END IF;
+ SELECT * INTO p FROM public.platform_historical_mutation x WHERE x.branch_id=b AND x.action='drawer-operation-intent' AND x.source_id=src AND x.actor_id=actor AND x.resource=resource_id AND x.key=request_key AND x.command_json=raw AND x.request_digest=digest AND x.result_json=result AND x.created_xid=r.historical_xid;
+ IF NOT FOUND THEN RETURN false; END IF;
+ SELECT * INTO m FROM public.erp_drawer_mapping_evidence x WHERE x.branch_id=b AND x.operation_id=p.operation_id AND x.created_xid=p.created_xid;
+ IF NOT FOUND THEN RETURN false; END IF;
+ RETURN public.historical_device_authorized(b,actor,m.terminal_id,t);
+END $$;
+REVOKE ALL ON FUNCTION public.historical_capture_replay(uuid,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+
+CREATE FUNCTION public.historical_check_scope(b uuid,a uuid,s uuid,act text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+ SELECT coalesce(act IN ('drawer-recovery-review','drawer-recovery-approve','drawer-recovery-resolve') AND public.historical_named_session(b,a,s,act,clock_timestamp()),false);
+$$;
+REVOKE ALL ON FUNCTION public.historical_check_scope(uuid,uuid,uuid,text) FROM PUBLIC;

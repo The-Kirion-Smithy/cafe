@@ -32,7 +32,6 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
   return ExecuteAsync(scope,async(w,token)=>{
    var installed=await HistoricalAuthorityFence.InstalledAsync(db,token);
    var capture=installed && scope.Feature=="sales" && scope.Action=="drawer-operation-intent";
-   if(capture && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))throw new ArgumentException("Exact original intent command required");
    if(installed && scope.Feature=="sales" && scope.Action=="drawer-recovery-review" && Guid.TryParse(identity.Resource,out var drawerOperation) && await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM erp_drawer_mapping_evidence WHERE branch_id={scope.BranchId} AND operation_id={drawerOperation}) AS \"Value\"").SingleAsync(token))await HistoricalAuthorityFence.RequireNamedAsync(db,scope,token);
    if((capture||dedicated)&&identity.Operation!=scope.Action)throw new ArgumentException("Exact historical mutation classification required");
    var matches = await db.Receipts.AsNoTracking().Where(r=>r.BranchId==scope.BranchId && r.Operation==op && (r.Key==identity.Key || r.SourceId==identity.SourceId)).ToListAsync(token);
@@ -51,10 +50,14 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
     }
     if(recovery && !await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_proof WHERE branch_id={scope.BranchId} AND action={scope.Action} AND source_id={identity.SourceId} AND actor_id={scope.ActorId} AND command_json={identity.RecoveryCommandJson} AND command_digest={identity.Digest} AND result_json={prior.Result}) AS \"Value\"").SingleAsync(token))
      throw new UnauthorizedAccessException("Historical recovery receipt not eligible for replay");
+    if(capture && !await db.Database.SqlQuery<bool>($"SELECT public.historical_capture_replay({scope.BranchId},{scope.ActorId},{scope.SessionId},{identity.SourceId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{prior.Result}) AS \"Value\"").SingleAsync(token))
+     throw new UnauthorizedAccessException("Original intent receipt not eligible for replay");
     if(dedicated && !await db.Database.SqlQuery<bool>($"SELECT public.historical_replay({scope.BranchId},{scope.Action},{identity.SourceId},{scope.ActorId},{scope.SessionId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{prior.Result}) AS \"Value\"").SingleAsync(token))
      throw new UnauthorizedAccessException("Dedicated historical receipt not eligible for replay");
     return new MutationOutcome(prior.Result,true);
    }
+   if(capture && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))
+    throw new ArgumentException("Exact original intent command required for new capture");
    var result=await operation(w,token);
    if(approval is not null)await approval.RecordAsync(w,token);
    using var validated=System.Text.Json.JsonDocument.Parse(result);
