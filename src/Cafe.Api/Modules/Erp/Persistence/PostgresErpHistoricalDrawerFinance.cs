@@ -186,7 +186,7 @@ public sealed partial class PostgresErpTransactions : IErpHistoricalDrawerFinanc
             ("version",request.ExpectedShiftVersion),("plan",request.PlanDigest),("command",request.CommandDigest));
     }
 
-    public async Task<HistoricalPostingReceipt> PostAsync(PlatformWork work,
+    async Task<HistoricalPostingReceipt> IErpHistoricalDrawerFinance.PostAsync(PlatformWork work,
         HistoricalDrawerPosting request, CancellationToken ct)
     {
         HistoricalScope(work,"drawer-recovery-resolve");
