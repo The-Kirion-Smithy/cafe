@@ -6,7 +6,13 @@ public sealed record FeatureDto(string Feature,bool Enabled,bool Available);
 public static class IamPolicy
 {
  public static readonly PermissionDto[] Catalog = [
- new("platform","outbox.read"),new("platform","device.pair"),new("iam","admin"),
+#if !CAFE_OPERATIONAL_STAGING
+ new("platform","outbox.read"),
+#endif
+ new("platform","device.pair"),new("iam","admin"),
+#if CAFE_OPERATIONAL_STAGING
+ new("sales","menu.read"),new("sales","shift.read"),new("sales","orders.read"),new("sales","kitchen.read"),new("sales","close-review"),new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","open"),new("sales","cash-intent"),new("sales","cash-complete"),new("sales","kitchen-ack"),new("sales","prepare"),new("sales","ready"),new("sales","fulfill"),new("sales","count"),new("sales","approve-close"),new("sales","close"),new("sales","blind-view"),
+#endif
 #if CAFE_QUALIFICATION_BUSINESS
  new("people","employee.read"),new("people","employee.manage"),new("people","attendance.self"),new("people","attendance.manage"),new("people","attendance.approve"),new("people","incident.read"),new("people","incident.write"),
  new("documents","read"),new("documents","issue"),new("documents","void"),new("documents","reprint"),
@@ -56,7 +62,11 @@ public static class IamPolicy
    return await (from a in db.RoleAssignments from p in db.RolePermissions
     where a.ActorId==actor && a.BranchId==branch && p.BranchId==branch && p.RoleId==a.RoleId && p.Feature==feature && p.Action==action select p).AnyAsync(ct);
   }
+#if CAFE_OPERATIONAL_STAGING
+  if(user is null)return false;
+#else
   if(user is null) return await db.Grants.AnyAsync(g=>g.ActorId==actor && g.BranchId==branch && g.Feature==feature && g.Action==action,ct);
+#endif
   if(!Catalog.Contains(new(feature,action))) return false;
   if(user.IsOwner) return true;
   if(feature=="iam") return false;

@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -27,7 +27,7 @@ public static class OperatorProjections
  }
  internal static Task<Guid?> Terminal(HttpContext h,PlatformWork w,IConfiguration config,CancellationToken ct)
   => DeviceCustody.ResolveAsync(h,w.Db,config,w.Scope,ct);
- public static void Map(RouteGroupBuilder s)
+ public static void MapFirstSlice(RouteGroupBuilder s)
  {
   s.MapGet("/menu",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",(w,t)=>Query(w,$"""
    SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.description),'[]'::jsonb)::text AS "Value" FROM
@@ -36,6 +36,7 @@ public static class OperatorProjections
    FROM sales_catalog c JOIN erp_stock_balance b USING(branch_id,location_id,item_id)
    WHERE c.branch_id={branchId} AND c.enabled ORDER BY description,variant_id LIMIT 200) q
    """,t),ct));
+
   s.MapGet("/registers",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
@@ -43,10 +44,7 @@ public static class OperatorProjections
     (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
     """,t);
   },ct));
-  s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
-    SELECT jsonb_build_object('qualificationTerminalId',{cfg["CAFE_QUALIFICATION_TERMINAL"]},'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
-    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
-    """,t),ct,true));
+
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
@@ -54,6 +52,7 @@ public static class OperatorProjections
     FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
     """,t);
   },ct));
+
   s.MapGet("/orders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
@@ -67,6 +66,7 @@ public static class OperatorProjections
     ORDER BY o.sale_id LIMIT 200) q
     """,t);
   },ct));
+
   s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
@@ -77,12 +77,24 @@ public static class OperatorProjections
     AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
     ORDER BY o.sale_id LIMIT 200) q
     """,t),ct));
+
   s.MapGet("/close-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"close-review",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT s.shift_id AS "shiftId",c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
     c.actual_centavos-c.expected_centavos AS "varianceCentavos" FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id AND c.count_version=s.version
     WHERE s.branch_id={branchId} AND s.state='Counted' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
     """,t),ct));
+
+ }
+#if CAFE_QUALIFICATION_BUSINESS
+ public static void Map(RouteGroupBuilder s)
+ {
+  MapFirstSlice(s);
+  s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
+    SELECT jsonb_build_object('qualificationTerminalId',{cfg["CAFE_QUALIFICATION_TERMINAL"]},'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
+    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
+    """,t),ct,true));
+
   s.MapGet("/report",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"report.read",(w,t)=>Query(w,$"""
     SELECT jsonb_build_object(
     'closedShifts',(SELECT coalesce(jsonb_agg(to_jsonb(q)-'sortClosedAt' ORDER BY q."sortClosedAt" DESC,q."shiftId"),'[]'::jsonb) FROM (SELECT cl.closed_at AS "sortClosedAt",s.shift_id AS "shiftId",s.business_date AS "businessDate",s.opening_centavos AS "openingCentavos",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",cl.approved_by AS "approvedBy" FROM sales_close cl JOIN sales_shift s USING(branch_id,shift_id) JOIN sales_count c USING(branch_id,shift_id,count_version) WHERE s.branch_id={branchId} ORDER BY cl.closed_at DESC,s.shift_id LIMIT 100) q),
@@ -90,6 +102,7 @@ public static class OperatorProjections
     'journals',(SELECT coalesce(jsonb_agg(to_jsonb(q)-'sortCreatedAt' ORDER BY q."sortCreatedAt" DESC,q."journalId"),'[]'::jsonb) FROM (SELECT j.created_at AS "sortCreatedAt",j.journal_id AS "journalId",j.source_event_id AS "sourceId",j.subject_id AS "subjectId",j.posting_type AS "postingType",j.business_date AS "businessDate",sum(l.debit_centavos) AS "debitCentavos",sum(l.credit_centavos) AS "creditCentavos" FROM erp_journal j JOIN erp_journal_line l USING(branch_id,journal_id) WHERE j.branch_id={branchId} GROUP BY j.branch_id,j.journal_id ORDER BY j.created_at DESC,j.journal_id LIMIT 100) q)
     )::text AS "Value"
     """,t),ct,true));
+
   s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
    var scope=await a.RequireAsync(session,branchId,"sales","register.manage",ct);if(scope is null)return Results.Forbid();
@@ -115,5 +128,6 @@ public static class OperatorProjections
    catch(Npgsql.PostgresException e) when(e.SqlState is "23505" or "40001" or "40P01"){return Results.Conflict(new{code="register_conflict"});}
   });
  }
+#endif
 }
 #endif
