@@ -1034,5 +1034,80 @@ public sealed class PostgresSalesTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,10000));
     }
 
+
+    [Theory]
+    [InlineData("CashIn","drawer_cash_in",1)]
+    [InlineData("CashOut","drawer_cash_out",-1)]
+    [InlineData("Drop","drawer_drop",-1)]
+    [InlineData("Expense","cash_expense",-1)]
+    public async Task D27_OrdinaryDrawer_AllKinds_LostResponseAndExactClose(string kind,string posting,int direction)
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var op=Id();var approval=Id();const long amount=250;
+        await f.ApproveDrawer(new(f.ShiftId,1,op,kind,amount,approval,"Verified ordinary movement"));
+        var begin=new BeginDrawerOperation(f.At(1),op,kind,amount,approval,"Verified ordinary movement");
+        var intent=Request();
+        Task<MutationOutcome> Begin(SalesRequest request,BeginDrawerOperation c)=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,request,c));
+        var initial=await Begin(intent,begin);
+        Assert.False(initial.Replayed);
+        var intentReplay=await Begin(intent,begin);
+        Assert.True(intentReplay.Replayed);Assert.Equal(initial.Json,intentReplay.Json);
+        await Assert.ThrowsAsync<MutationConflictException>(()=>Begin(intent,begin with{AmountCentavos=251}));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,10000));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(2),null,""))));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        var complete=Request();
+        Task<MutationOutcome> Finish(SalesRequest request)=>f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,request,new(f.At(2),op)));
+        var first=await Finish(complete);var result=Read<DrawerOperationView>(first);
+        Assert.False(first.Replayed);Assert.Equal("Applied",result.State);Assert.Equal(3L,result.ShiftVersion);Assert.NotNull(result.JournalId);
+        var replay=await Finish(complete);Assert.True(replay.Replayed);Assert.Equal(first.Json,replay.Json);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Finish(Request()));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b AND source_id=@id AND movement_id=@id AND actor_id=@actor AND amount_centavos=@amount AND direction=@sign AND movement_type=@kind",("id",op),("actor",f.Cashier),("amount",amount),("sign",(short)direction),("kind",kind)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id AND subject_id=@id AND journal_id=@journal AND approval_id=@approval AND actor=@actor AND approved_by=@manager AND posting_type=@posting AND business_date=@day",("id",op),("journal",result.JournalId!.Value),("approval",approval),("actor",f.Cashier),("manager",f.Manager),("posting",posting),("day",f.Day)));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM erp_journal_line WHERE branch_id=@b AND journal_id=@id",("id",result.JournalId.Value)));
+        Assert.Equal(amount,(long)await f.Scalar<decimal>("SELECT sum(debit_centavos) FROM erp_journal_line WHERE branch_id=@b AND journal_id=@id",("id",result.JournalId.Value)));
+        Assert.Equal(amount,(long)await f.Scalar<decimal>("SELECT sum(credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND journal_id=@id",("id",result.JournalId.Value)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_approval WHERE branch_id=@b AND approval_id=@id AND consumed_at IS NOT NULL",("id",approval)));
+        var expected=10000+direction*amount;
+        await f.Count(3,expected);
+        Assert.Equal(expected,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+        Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
+    }
+
+    [Fact]
+    public async Task D27_ReviewedDrawer_CannotCancelUncertainOrApplied_ExplicitZeroEffectCanClose()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var op=Id();var approval=Id();
+        await f.ApproveDrawer(new(f.ShiftId,1,op,"Expense",250,approval,"Supplies"));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),op,"Expense",250,approval,"Supplies")));
+        var intent=await f.ReadRecoveryIntent(op,2);
+        var review=new ReviewDrawerEffect(Id(),op,f.ShiftId,2,intent.IntentDigest,"Unknown",null,null,null,"D27-EVIDENCE","Independent observation");
+        Task<MutationOutcome> Observe(ReviewDrawerEffect c)=>f.Call("drawer-recovery-review",(s,a)=>s.ReviewDrawerEffectAsync(a,RecoveryRequest(c.ReviewId),c),f.RecoveryObserver);
+        var cancel=new CancelDrawerOperation(f.ShiftId,2,op,"Verified fully returned");
+        Task<MutationOutcome> Cancel(SalesRequest request)=>f.Call("drawer-operation-cancel",(s,a)=>s.CancelDrawerOperationAsync(a,request,cancel),f.Manager);
+        await Observe(review);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Cancel(Request()));
+        var applied=review with{ReviewId=Id(),Observation="Applied",ObservedDirection="Out",ObservedCentavos=250};
+        await Observe(applied);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Cancel(Request()));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Count(2,9750));
+        Assert.Equal("Pending",await f.Scalar<string>("SELECT state FROM sales_drawer_operation WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",op)));
+        var noEffect=review with{ReviewId=Id(),Observation="NoEffect",ObservedCentavos=0,EvidenceReference="D27-VERIFIED-RETURN",Reason="Independently verified full physical return"};
+        await Observe(noEffect);
+        var req=Request();var cancelled=await Cancel(req);
+        Assert.Equal("Cancelled",Read<DrawerOperationView>(cancelled).State);
+        var replay=await Cancel(req);Assert.True(replay.Replayed);Assert.Equal(cancelled.Json,replay.Json);
+        Assert.Equal(3L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND operation_id=@id",("id",op)));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_drawer_recovery_review WHERE branch_id=@b AND operation_id=@id AND observation='Applied' AND observed_centavos=250",("id",op)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND source_event_id=@id",("id",op)));
+        await f.Count(3,10000);
+        Assert.Equal(10000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
+        Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
+    }
+
 }
 #endif

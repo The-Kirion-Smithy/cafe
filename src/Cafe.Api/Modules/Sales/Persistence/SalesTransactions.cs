@@ -460,6 +460,18 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var sh=await ShiftBy(s,c.ShiftId);var operation=await DrawerOperationBy(s,c.OperationId);PendingDrawer(sh,operation);
         Must(sh.State=="Open"&&sh.Version==c.ShiftVersion&&sh.Cashier!=s.Actor,"Independent current manager required");
         var reason=Reason(c.Reason);
+        // Once an exact independent effect review exists, cancellation cannot contradict
+        // the latest immutable observation. A fresh verified zero-net-effect review
+        // (including fully returned cash) is required before the manager attests cancellation.
+        // Same-time conflicting evidence fails closed. Ordinary unreviewed cancellation
+        // remains the independent manager's explicit no-transfer/fully-returned attestation.
+        Must(!await s.One("""
+            SELECT EXISTS(
+              SELECT 1 FROM sales_drawer_recovery_review e
+              WHERE e.branch_id=@b AND e.operation_id=@id AND e.observation<>'NoEffect'
+                AND e.created_at=(SELECT max(x.created_at) FROM sales_drawer_recovery_review x
+                                  WHERE x.branch_id=e.branch_id AND x.operation_id=e.operation_id))
+            """,x=>x.GetBoolean(0),("id",operation.Id)),"Latest exact drawer observation does not establish zero net effect");
         await s.Change("UPDATE sales_drawer_operation SET state='Cancelled',completed_at=now(),cancelled_by=@actor,cancellation_reason=@reason WHERE branch_id=@b AND operation_id=@id AND state='Pending'",("actor",s.Actor),("reason",reason),("id",operation.Id));
         w.AppendAudit("sales.drawer-operation-cancel",operation.Id.ToString("D"),reason,r.SourceId.ToString("D"));
         await Bump(s,sh,"Open");
