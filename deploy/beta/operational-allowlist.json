@@ -1321,5 +1321,83 @@
     "status": "not mounted in first slice; raw outbox and hub disabled"
   },
   "stagingBuildEnabled": true,
-  "stagingRuntimeStatus": "expanded candidate, qualification pending"
+  "stagingRuntimeStatus": "expanded candidate, qualification pending",
+  "platformRoutes": [
+    {
+      "method": "GET",
+      "path": "/health/live"
+    },
+    {
+      "method": "GET",
+      "path": "/health/ready"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/csrf"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/session"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/revoke-all"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform/branches"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform/branches/{branchId:guid}/permissions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/roles/{roleId:guid}"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/users"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/members/{actorId:guid}/role"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/features/{feature}"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices/issue"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices/pair"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices/{deviceId:guid}/revoke"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices/current"
+    }
+  ]
 }

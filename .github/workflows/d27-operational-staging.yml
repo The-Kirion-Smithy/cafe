@@ -109,7 +109,7 @@ jobs:
           curl --cacert "$STAGE_CA" --retry 15 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready
           python3 deploy/beta/stage-smoke.py | tee ../evidence-stage/journey.txt
           wait "$pid" || true
-          echo "Extracted staging package and real restart verified; synthetic first slice only"
+          echo "Extracted staging package and real restart verified; expanded synthetic journey only"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

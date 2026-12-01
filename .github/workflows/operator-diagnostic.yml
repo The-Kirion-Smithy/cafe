@@ -30,7 +30,7 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: cd30013e678a31d273658a0a65b06dbea2ed13a0
+          ref: df19a70b6cc2f09898491dda82c1f1aea92e759b
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,12 +44,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C erp-donor rev-parse HEAD)" = cd30013e678a31d273658a0a65b06dbea2ed13a0
+          test "$(git -C erp-donor rev-parse HEAD)" = df19a70b6cc2f09898491dda82c1f1aea92e759b
           test "$(git -C sales-donor rev-parse HEAD)" = f96c649d57327aef33656a13522bc73662d10b8e
           mkdir evidence-operator
           git -C donor rev-parse HEAD > evidence-operator/w04-sha.txt
           git -C combined rev-parse HEAD > evidence-operator/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f96c649d57327aef33656a13522bc73662d10b8e cd30013e678a31d273658a0a65b06dbea2ed13a0 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-operator/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f96c649d57327aef33656a13522bc73662d10b8e df19a70b6cc2f09898491dda82c1f1aea92e759b 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-operator/donor-trees.txt
           git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-operator/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
           git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined

@@ -78,9 +78,9 @@ public static class OperationalStage
  {
   using var stream=typeof(OperationalStage).Assembly.GetManifestResourceStream("Cafe.OperationalAllowlist.json")??throw new InvalidOperationException("Allowlist absent");
   using var doc=JsonDocument.Parse(stream);
-  var expected=doc.RootElement.GetProperty("routes").EnumerateArray().Select(r=>r.GetProperty("method").GetString()+" "+r.GetProperty("path").GetString()).Order().ToArray();
-  var actual=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().Where(e=>e.RoutePattern.RawText?.StartsWith("/api/v1/business/")==true).SelectMany(e=>(e.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods??[]).Select(m=>m+" "+e.RoutePattern.RawText)).Order().ToArray();
-  if(!expected.SequenceEqual(actual)||((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().Any(e=>e.RoutePattern.RawText?.StartsWith("/api/v1/qualification")==true))throw new InvalidOperationException("Operational staging endpoint allowlist mismatch.");
+  var expected=doc.RootElement.GetProperty("routes").EnumerateArray().Concat(doc.RootElement.GetProperty("platformRoutes").EnumerateArray()).Select(r=>r.GetProperty("method").GetString()+" "+r.GetProperty("path").GetString()).Order().ToArray();
+  var actual=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().SelectMany(e=>(e.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods??[]).Select(m=>m+" "+e.RoutePattern.RawText?.TrimEnd('/'))).Order().ToArray();
+  if(!expected.SequenceEqual(actual)||((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().Any(e=>e.RoutePattern.RawText?.StartsWith("/api/v1/qualification")==true))throw new InvalidOperationException("Operational staging endpoint allowlist mismatch: extra "+string.Join(",",actual.Except(expected))+" missing "+string.Join(",",expected.Except(actual)));
  }
 #endif
 }

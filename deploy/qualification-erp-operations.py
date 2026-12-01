@@ -39,7 +39,7 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     post(manager,"approve-stock-operation",{"sourceId":uid(),"requesterId":buyer_id,"command":false_count})
     def reject_sql(sql,expected):
         import os
-        probe=subprocess.run(["psql","-XqAt","-h","127.0.0.1","-U","cafe","-d","cafe_qualification","-v","ON_ERROR_STOP=1","-c",sql],env=dict(os.environ,PGPASSWORD="synthetic_ci_only"),capture_output=True,text=True)
+        probe=subprocess.run(["psql","-XqAt","-h","127.0.0.1","-U","cafe","-d",os.environ.get("CAFE_ORACLE_DATABASE","cafe_qualification"),"-v","ON_ERROR_STOP=1","-c",sql],env=dict(os.environ,PGPASSWORD="synthetic_ci_only"),capture_output=True,text=True)
         assert probe.returncode!=0 and expected in probe.stderr,probe.stderr
     def invalid_result(cmd,extra=""):
         return f"""BEGIN;
