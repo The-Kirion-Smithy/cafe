@@ -19,11 +19,14 @@ DROP FUNCTION public.historical_mutation_tag();
 ALTER TABLE public.outbox DROP COLUMN historical_xid;
 ALTER TABLE public.audit_entries DROP COLUMN historical_xid;
 ALTER TABLE public.mutation_receipts DROP COLUMN historical_xid;
+DROP TRIGGER historical_receipt_admission ON public.platform_historical_mutation;
+DROP FUNCTION public.historical_receipt_admission();
 DROP FUNCTION public.historical_bind_receipt(uuid,text,uuid,uuid,uuid,text,text,text,text,text);
+DROP FUNCTION public.historical_receipt_row(uuid,text,uuid,uuid,uuid,text,text,text,text,text);
 DROP FUNCTION public.historical_resolution_payload(public.sales_drawer_recovery_resolution,public.sales_drawer_recovery_approval,public.erp_drawer_mapping_evidence);
 DROP TABLE public.platform_historical_mutation;
 DROP FUNCTION public.historical_preview(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,bigint);
-CREATE OR REPLACE FUNCTION sales_require_drawer_finance() RETURNS trigger LANGUAGE plpgsql AS $
+CREATE OR REPLACE FUNCTION sales_require_drawer_finance() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
  IF NEW.finance_required AND NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM erp_journal j JOIN sales_approval a ON a.branch_id=j.branch_id AND a.approval_id=j.approval_id
  WHERE j.branch_id=NEW.branch_id AND j.source_event_id=NEW.operation_id AND j.subject_id=NEW.operation_id
@@ -33,13 +36,13 @@ CREATE OR REPLACE FUNCTION sales_require_drawer_finance() RETURNS trigger LANGUA
  AND (SELECT sum(debit_centavos) FROM erp_journal_line WHERE branch_id=j.branch_id AND journal_id=j.journal_id)=NEW.amount_centavos)
  THEN RAISE EXCEPTION 'Drawer effect requires exact atomic financial journal'; END IF;
  RETURN NULL;
- END; $;
-CREATE OR REPLACE FUNCTION sales_expense_posting_required() RETURNS trigger LANGUAGE plpgsql AS $
+ END; $$;
+CREATE OR REPLACE FUNCTION sales_expense_posting_required() RETURNS trigger LANGUAGE plpgsql AS $$
  BEGIN
  IF NEW.kind='Expense' AND NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=NEW.branch_id AND j.source_event_id=NEW.operation_id AND j.subject_id=NEW.operation_id AND j.posting_type='cash_expense' AND j.approval_id=NEW.approval_id AND j.actor=NEW.actor_id)
  THEN RAISE EXCEPTION 'Applied expense requires atomic approved accounting posting'; END IF;
  RETURN NULL;
- END; $;
+ END; $$;
 DROP TRIGGER historical_financial_reverse ON public.erp_journal_line;
 DROP TRIGGER historical_financial_reverse ON public.erp_journal;
 DROP TRIGGER historical_financial_reverse ON public.sales_drawer_operation;
@@ -57,11 +60,11 @@ DROP TRIGGER historical_approval_no_truncate ON public.sales_drawer_recovery_app
 DROP TRIGGER historical_approval_immutable ON public.sales_drawer_recovery_approval;
 DROP FUNCTION public.historical_approval_immutable();
 DROP TRIGGER aa_historical_authority_fence ON public.sales_drawer_recovery_approval;
-DO $ DECLARE t text; BEGIN
+DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['sales_approval','erp_finance_approval','sales_delivery_recovery_approval','sales_drawer_recovery_approval'] LOOP
  EXECUTE format('DROP TRIGGER historical_approval_collision ON public.%I',t);
  END LOOP;
-END $;
+END $$;
 DROP FUNCTION public.historical_approval_collision();
 DROP TRIGGER historical_review_admission ON public.sales_drawer_recovery_review;
 DROP FUNCTION public.historical_review_admission();

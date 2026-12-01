@@ -17,7 +17,7 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'Historical authority fence absent'; END IF;
 END $$;
 REVOKE ALL ON FUNCTION public.historical_fence_begin() FROM PUBLIC;
-DO $ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='cafe_runtime') THEN GRANT EXECUTE ON FUNCTION public.historical_fence_begin() TO cafe_runtime; END IF; END $;
+DO $$ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='cafe_runtime') THEN GRANT EXECUTE ON FUNCTION public.historical_fence_begin() TO cafe_runtime; END IF; END $$;
 
 CREATE FUNCTION public.historical_fence_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
@@ -416,13 +416,17 @@ CREATE FUNCTION public.historical_approval_immutable() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
 BEGIN
  IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Dedicated approval immutable'; END IF;
+ IF TG_OP='INSERT' THEN
+  IF NEW.consumed_at IS NOT NULL OR NEW.consumed_xid IS NOT NULL OR NEW.created_xid IS DISTINCT FROM pg_current_xact_id() THEN RAISE EXCEPTION 'Invalid dedicated approval creation'; END IF;
+  RETURN NEW;
+ END IF;
  IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL OR NEW.consumed_xid IS DISTINCT FROM pg_current_xact_id()
  OR (to_jsonb(NEW)-ARRAY['consumed_at','consumed_xid']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['consumed_at','consumed_xid'])
  THEN RAISE EXCEPTION 'Invalid dedicated approval transition'; END IF;
  RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION public.historical_approval_immutable() FROM PUBLIC;
-CREATE TRIGGER historical_approval_immutable BEFORE UPDATE OR DELETE ON public.sales_drawer_recovery_approval FOR EACH ROW EXECUTE FUNCTION public.historical_approval_immutable();
+CREATE TRIGGER historical_approval_immutable BEFORE INSERT OR UPDATE OR DELETE ON public.sales_drawer_recovery_approval FOR EACH ROW EXECUTE FUNCTION public.historical_approval_immutable();
 CREATE TRIGGER historical_approval_no_truncate BEFORE TRUNCATE ON public.sales_drawer_recovery_approval FOR EACH STATEMENT EXECUTE FUNCTION public.prevent_audit_mutation();
 
 -- Approval issuance derives time and xid after all authority and period locks.
@@ -710,7 +714,7 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,public AS
 $$;
 REVOKE ALL ON FUNCTION public.historical_resolution_payload(public.sales_drawer_recovery_resolution,public.sales_drawer_recovery_approval,public.erp_drawer_mapping_evidence) FROM PUBLIC;
 
-CREATE FUNCTION public.historical_bind_receipt(b uuid,act text,src uuid,actor uuid,session_id uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS void
+CREATE FUNCTION public.historical_receipt_row(b uuid,act text,src uuid,actor uuid,session_id uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS public.platform_historical_mutation
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE m public.erp_drawer_mapping_evidence%ROWTYPE; a public.sales_drawer_recovery_approval%ROWTYPE; z public.sales_drawer_recovery_resolution%ROWTYPE;
  cmd jsonb; expected jsonb; op uuid; ap uuid; res uuid;
@@ -740,9 +744,25 @@ BEGIN
   END IF;
  END IF;
  IF result::jsonb IS DISTINCT FROM expected THEN RAISE EXCEPTION 'Historical receipt result mismatch'; END IF;
- INSERT INTO public.platform_historical_mutation VALUES(b,act,src,op,ap,res,actor,session_id,resource_id,request_key,raw,digest,result,pg_current_xact_id());
+ RETURN ROW(b,act,src,op,ap,res,actor,session_id,resource_id,request_key,raw,digest,result,pg_current_xact_id())::public.platform_historical_mutation;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_receipt_row(uuid,text,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+CREATE FUNCTION public.historical_bind_receipt(b uuid,act text,src uuid,actor uuid,session_id uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+BEGIN
+ INSERT INTO public.platform_historical_mutation SELECT (public.historical_receipt_row(b,act,src,actor,session_id,resource_id,request_key,raw,digest,result)).*;
 END $$;
 REVOKE ALL ON FUNCTION public.historical_bind_receipt(uuid,text,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+CREATE FUNCTION public.historical_receipt_admission() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE expected public.platform_historical_mutation;
+BEGIN
+ expected:=public.historical_receipt_row(NEW.branch_id,NEW.action,NEW.source_id,NEW.actor_id,NEW.session_id,NEW.resource_id,NEW.key,NEW.command_json,NEW.request_digest,NEW.result_json);
+ IF to_jsonb(NEW) IS DISTINCT FROM to_jsonb(expected) THEN RAISE EXCEPTION 'Invalid historical receipt insertion'; END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_receipt_admission() FROM PUBLIC;
+CREATE TRIGGER historical_receipt_admission BEFORE INSERT ON public.platform_historical_mutation FOR EACH ROW EXECUTE FUNCTION public.historical_receipt_admission();
 
 ALTER TABLE public.mutation_receipts ADD COLUMN historical_xid xid8;
 ALTER TABLE public.audit_entries ADD COLUMN historical_xid xid8;
