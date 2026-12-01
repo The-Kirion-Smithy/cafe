@@ -3,6 +3,35 @@ DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM public.erp_drawer_mapping_evidence) OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_approval) OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_resolution)
  THEN RAISE EXCEPTION 'Historical accounting evidence exists; restore verified backup'; END IF;
 END $$;
+CREATE OR REPLACE FUNCTION sales_require_drawer_finance() RETURNS trigger LANGUAGE plpgsql AS $
+ BEGIN
+ IF NEW.finance_required AND NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM erp_journal j JOIN sales_approval a ON a.branch_id=j.branch_id AND a.approval_id=j.approval_id
+ WHERE j.branch_id=NEW.branch_id AND j.source_event_id=NEW.operation_id AND j.subject_id=NEW.operation_id
+ AND j.posting_type=CASE NEW.kind WHEN 'CashIn' THEN 'drawer_cash_in' WHEN 'CashOut' THEN 'drawer_cash_out' WHEN 'Drop' THEN 'drawer_drop' WHEN 'Expense' THEN 'cash_expense' END
+ AND j.approval_id=NEW.approval_id AND j.actor=NEW.actor_id AND j.approved_by=a.approved_by
+ AND j.created_xid=pg_current_xact_id()
+ AND (SELECT sum(debit_centavos) FROM erp_journal_line WHERE branch_id=j.branch_id AND journal_id=j.journal_id)=NEW.amount_centavos)
+ THEN RAISE EXCEPTION 'Drawer effect requires exact atomic financial journal'; END IF;
+ RETURN NULL;
+ END; $;
+CREATE OR REPLACE FUNCTION sales_expense_posting_required() RETURNS trigger LANGUAGE plpgsql AS $
+ BEGIN
+ IF NEW.kind='Expense' AND NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=NEW.branch_id AND j.source_event_id=NEW.operation_id AND j.subject_id=NEW.operation_id AND j.posting_type='cash_expense' AND j.approval_id=NEW.approval_id AND j.actor=NEW.actor_id)
+ THEN RAISE EXCEPTION 'Applied expense requires atomic approved accounting posting'; END IF;
+ RETURN NULL;
+ END; $;
+DROP TRIGGER historical_financial_reverse ON public.erp_journal_line;
+DROP TRIGGER historical_financial_reverse ON public.erp_journal;
+DROP TRIGGER historical_financial_reverse ON public.sales_drawer_operation;
+DROP TRIGGER historical_financial_reverse ON public.sales_cash_movement;
+DROP TRIGGER historical_financial_reverse ON public.sales_drawer_recovery_resolution;
+DROP FUNCTION public.historical_financial_reverse();
+DROP FUNCTION public.historical_assert_resolution(uuid,uuid);
+DROP FUNCTION public.historical_seal(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint);
+DROP FUNCTION public.historical_post(uuid,uuid,uuid,uuid,uuid,uuid,bigint);
+DROP TRIGGER historical_movement_tag ON public.sales_cash_movement;
+DROP FUNCTION public.historical_movement_tag();
+DROP FUNCTION public.historical_stage(uuid,uuid,uuid,uuid,uuid,bigint);
 DROP FUNCTION public.historical_issue(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text);
 DROP TRIGGER historical_approval_no_truncate ON public.sales_drawer_recovery_approval;
 DROP TRIGGER historical_approval_immutable ON public.sales_drawer_recovery_approval;
