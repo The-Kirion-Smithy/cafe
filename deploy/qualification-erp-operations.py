@@ -110,6 +110,27 @@ def verify(owner,buyer,manager,cashier,db,branch,buyer_id,key,day,supplier,setup
     assert db(f"SELECT count(*) FROM erp_receiving_report WHERE branch_id='{branch}' AND receipt_id IN ('{receipts[0]['receiptId']}','{receipts[1]['receiptId']}')")=="0"
     result=batch(buyer,"purchase-batch-receive",dict(sourceId=uid(),batchId=receipt,orderBatchId=order,lines=receipts))["result"]
     assert result["costCentavos"]==268 and len(result["relatedJournalIds"])==2
+    # D21-U01: one genuine grouped receipt commits two journals with identical
+    # transaction timestamps. Verify canonical presentation order, not a sorted
+    # client-side comparison that could hide an unstable server page.
+    journal_ids=result["relatedJournalIds"]
+    ids=",".join("'"+str(__import__("uuid").UUID(x))+"'" for x in journal_ids)
+    assert db(f"SELECT count(*)::text||'|'||count(DISTINCT created_at)::text FROM erp_journal WHERE branch_id='{branch}' AND journal_id IN ({ids})")=="2|1"
+    report_path=f"/api/v1/qualification/branches/{branch}/sales/report"
+    expected=db(f"SELECT journal_id FROM erp_journal WHERE branch_id='{branch}' ORDER BY created_at DESC,journal_id LIMIT 100").splitlines()
+    expected_shifts=db(f"SELECT shift_id FROM sales_close WHERE branch_id='{branch}' ORDER BY closed_at DESC,shift_id LIMIT 100").splitlines()
+    expected_stock=db(f"SELECT location_id::text||'|'||item_id::text FROM erp_stock_balance WHERE branch_id='{branch}' ORDER BY location_id,item_id LIMIT 200").splitlines()
+    report=owner.call(report_path)
+    assert [x["journalId"] for x in report["journals"]]==expected and len(expected)==len(set(expected))
+    assert set(journal_ids).issubset(expected)
+    assert [x["shiftId"] for x in report["closedShifts"]]==expected_shifts
+    assert [x["locationId"]+"|"+x["itemId"] for x in report["stock"]]==expected_stock
+    assert all(set(x)=={"journalId","sourceId","subjectId","postingType","businessDate","debitCentavos","creditCentavos"} and x["debitCentavos"]==x["creditCentavos"] for x in report["journals"])
+    assert all(set(x)=={"shiftId","businessDate","openingCentavos","expectedCentavos","actualCentavos","approvedBy"} for x in report["closedShifts"])
+    for _ in range(3):assert owner.call(report_path)==report
+    cashier.call(report_path,expect=403)
+    print("D21 stable owner report: genuine same-timestamp grouped journals, exact independent SQL order, full repeated values and scoped refusal PASS")
+
     assert len(next(b for b in get(buyer,"purchase-batches") if b["batchId"]==receipt)["lineIds"])==2
     for o in orders:
         assert db(f"SELECT received_qty::bigint||'|'||received_centavos FROM erp_purchase_order WHERE branch_id='{branch}' AND order_id='{o['orderId']}'")=="1|134"

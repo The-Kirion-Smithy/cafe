@@ -12,7 +12,9 @@ secret=re.compile(r'(?i)(?:Synthetic-CI-(?:owner|user)-2026!|synthetic_ci_only|S
 sensitive=re.compile(r'(?i)(password|credential|pairingcode|secret|token|cookie|authorization|csrf|headers|base64)')
 def clean(x):
     if isinstance(x,dict):
-        return {k:("[REDACTED]" if sensitive.search(k) and not k.lower().endswith(("id","status")) else clean(v)) for k,v in x.items()}
+        # These exact synthetic business-label arrays are not HTTP headers.
+        labels={"closeHeaders":["Business date","Float","Expected","Actual","Variance","Approval actor"],"statementHeaders":["Opening","Charges","Settled","Closing"]}
+        return {k:(v if k in labels and v==labels[k] else "[REDACTED]" if sensitive.search(k) and not k.lower().endswith(("id","status")) else clean(v)) for k,v in x.items()}
     if isinstance(x,list):return [clean(v) for v in x]
     if isinstance(x,str):return secret.sub("[REDACTED]",x)
     return x
