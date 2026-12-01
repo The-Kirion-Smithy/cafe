@@ -4,7 +4,12 @@
 \getenv historical_password CAFE_HISTORICAL_QUALIFICATION_PASSWORD
 \if :{?historical_password}
 \else
-\quit 2
+SELECT 1/0 AS missing_ephemeral_credential;
+\endif
+SELECT length(:'historical_password')>=32 AS historical_password_valid \gset
+\if :historical_password_valid
+\else
+SELECT 1/0 AS invalid_ephemeral_credential;
 \endif
 BEGIN;
 DO $$
@@ -14,9 +19,9 @@ BEGIN
  IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='cafe_historical_qualification') THEN RAISE EXCEPTION 'Fresh disposable role required'; END IF;
 END $$;
 SELECT format('CREATE ROLE cafe_historical_qualification LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'historical_password') \gexec
--- Dedicated disposable cluster only. Prevent object creation/temp/schema shadowing.
-REVOKE CREATE,TEMPORARY ON DATABASE cafe_qualification FROM PUBLIC,cafe_historical_qualification;
-REVOKE CREATE ON SCHEMA public FROM PUBLIC,cafe_historical_qualification;
+-- Prepare disposable PUBLIC ACLs before the 02500 baseline; no PUBLIC privilege changes here.
+REVOKE CREATE,TEMPORARY ON DATABASE cafe_qualification FROM cafe_historical_qualification;
+REVOKE CREATE ON SCHEMA public FROM cafe_historical_qualification;
 GRANT CONNECT ON DATABASE cafe_qualification TO cafe_historical_qualification;
 GRANT USAGE ON SCHEMA public TO cafe_historical_qualification;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM cafe_historical_qualification;
