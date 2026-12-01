@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Cafe.Erp.Tests;
 
-public sealed class HistoricalDrawerCanonicalTests
+public sealed partial class HistoricalDrawerCanonicalTests
 {
     private static Guid U(int n) => Guid.Parse("00000000-0000-4000-8000-" + n.ToString("D12", CultureInfo.InvariantCulture));
     private static string A(char c) => new(c, 64);
