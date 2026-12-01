@@ -30,7 +30,7 @@ modules.Add(new Cafe.Api.Modules.Sales.SalesModule());
 #endif
 // Only internal service registration. Business routes remain disabled until explicit qualification.
 foreach(var module in modules) module.Register(builder.Services);
-#if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_MODULE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
 builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules.Erp.PostgresErpTransactions>();
 #endif
 var app = builder.Build();

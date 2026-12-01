@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;

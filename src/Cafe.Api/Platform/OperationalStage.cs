@@ -66,16 +66,13 @@ public static class OperationalStage
    ) x
    """).ToListAsync();
   if(!expected.SetEquals(effective))throw new InvalidOperationException("Operational staging effective column privileges differ from exact manifest: "+string.Join(",",effective.Except(expected))+"; missing "+string.Join(",",expected.Except(effective)));
-  var lockTables=new[]{"branches","sales_register","sales_catalog","erp_account","erp_period","erp_posting_map","erp_item","erp_location","erp_recipe_version"};
+  var lockTables=new[]{"branches","sales_catalog","erp_account","erp_period","erp_posting_map","erp_item","erp_location","erp_recipe_version","erp_journal","erp_stock_movement","erp_party","erp_receiving_report","branch_members"};
   var locks=await db.Database.SqlQuery<string>($"SELECT c.relname AS \"Value\" FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE c.relnamespace='public'::regnamespace AND t.tgname='stage_lock_only' AND t.tgenabled='O' AND t.tgfoid='public.prevent_audit_mutation()'::regprocedure AND t.tgtype=19").ToListAsync();
   if(!lockTables.ToHashSet().SetEquals(locks))throw new InvalidOperationException("Operational staging lock-only configuration fence absent.");
  }
  public static void Map(RouteGroupBuilder api)
  {
-  var sales=api.MapGroup("/business/branches/{branchId:guid}/sales").RequireAuthorization();
-  OperatorProjections.MapFirstSlice(sales);
-  CartProjections.MapFirstSlice(sales);
-  QualificationRoutes.MapFirstSliceCommands(sales);
+  QualificationRoutes.MapBusiness(api.MapGroup("/business/branches/{branchId:guid}").RequireAuthorization());
  }
  public static void VerifyRoutes(WebApplication app)
  {

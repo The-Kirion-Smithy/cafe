@@ -1,4 +1,4 @@
-name: W04 D27 private operational staging
+name: W04 D28 expanded operational staging
 on:
   push:
     branches: ['forge/cafe-r1-w04-platform']
@@ -113,6 +113,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: d27-operational-staging-${{ github.sha }}
+          name: d28-operational-staging-${{ github.sha }}
           path: evidence-stage/
           if-no-files-found: error

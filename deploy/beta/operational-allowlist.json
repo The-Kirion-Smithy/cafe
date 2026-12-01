@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "authority": "8932865cf1e0093e46c19653fe116c4c920a6e49",
-  "profile": "BETA-R1-operational-staging-first-slice",
+  "profile": "BETA-R1-operational-staging-expanded",
   "runtimeEnabled": false,
   "denyByDefault": true,
   "productionRole": "cafe_runtime",
@@ -270,17 +270,630 @@
       "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
       "readTables": [],
       "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/register-admin",
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "owner",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/report",
+      "feature": "sales",
+      "action": "report.read",
+      "scope": "owner",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/registers/{drawerId:guid}",
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "owner",
+      "source": "src/Cafe.Api/Platform/OperatorProjections.cs",
+      "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approvals",
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-operations",
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-review",
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/CartProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/confirm",
+      "feature": "sales",
+      "action": "confirm",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve_void",
+      "feature": "sales",
+      "action": "approve_void",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/void-intent",
+      "feature": "sales",
+      "action": "void-intent",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/void-complete",
+      "feature": "sales",
+      "action": "void-complete",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/void-unpaid",
+      "feature": "sales",
+      "action": "void-unpaid",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve-exchange-cancel",
+      "feature": "sales",
+      "action": "approve-exchange-cancel",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/exchange-cancel",
+      "feature": "sales",
+      "action": "exchange-cancel",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve-cash-operation",
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-operation-intent",
+      "feature": "sales",
+      "action": "drawer-operation-intent",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-operation-complete",
+      "feature": "sales",
+      "action": "drawer-operation-complete",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-operation-cancel",
+      "feature": "sales",
+      "action": "drawer-operation-cancel",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/mixed-reversal-intent",
+      "feature": "sales",
+      "action": "mixed-reversal-intent",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/mixed-reversal-complete",
+      "feature": "sales",
+      "action": "mixed-reversal-complete",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-rate-publish",
+      "feature": "sales",
+      "action": "delivery-rate-publish",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-rate-disable",
+      "feature": "sales",
+      "action": "delivery-rate-disable",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/confirm-delivery",
+      "feature": "sales",
+      "action": "confirm-delivery",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-assign",
+      "feature": "sales",
+      "action": "delivery-assign",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-recover",
+      "feature": "sales",
+      "action": "delivery-recover",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/physical-recovery-review",
+      "feature": "sales",
+      "action": "physical-recovery-review",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-dispatch",
+      "feature": "sales",
+      "action": "delivery-dispatch",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-deliver",
+      "feature": "sales",
+      "action": "delivery-deliver",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-fail",
+      "feature": "sales",
+      "action": "delivery-fail",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/booking-resource-save",
+      "feature": "sales",
+      "action": "booking-resource-save",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/booking-reserve",
+      "feature": "sales",
+      "action": "booking-reserve",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/booking-revise",
+      "feature": "sales",
+      "action": "booking-revise",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/booking-cancel",
+      "feature": "sales",
+      "action": "booking-cancel",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-rates",
+      "feature": "sales",
+      "action": "delivery-rates.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-assignees",
+      "feature": "sales",
+      "action": "delivery-assign",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-status",
+      "feature": "sales",
+      "action": "orders.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/deliveries",
+      "feature": "sales",
+      "action": "delivery.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/booking-resources",
+      "feature": "sales",
+      "action": "booking-resources.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/bookings",
+      "feature": "sales",
+      "action": "booking.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FulfillmentProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/physical-recovery",
+      "feature": "sales",
+      "action": "physical-recovery-review",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/RecoveryProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/mixed-reversal-approvals",
+      "feature": "sales",
+      "action": "mixed-reversal-intent",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/FinanceCustodyProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/mixed-reversal-pending",
+      "feature": "sales",
+      "action": "mixed-reversal-complete",
+      "scope": "paired-terminal",
+      "source": "src/Cafe.Api/Platform/FinanceCustodyProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/mixed-reversal-candidates",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/FinanceCustodyProjections.cs",
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-mixed-reversal",
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/receive",
+      "feature": "erp",
+      "action": "execute",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-request",
+      "feature": "erp",
+      "action": "purchase_request",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-purchase",
+      "feature": "erp",
+      "action": "approve_purchase",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/purchase-order",
+      "feature": "erp",
+      "action": "purchase_order",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/receiving-report",
+      "feature": "erp",
+      "action": "purchase_receive",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/match-invoice",
+      "feature": "erp",
+      "action": "ap_invoice",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/allocate",
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/QualificationRoutes.cs",
+      "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/employees",
+      "feature": "people",
+      "action": "employee.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/rosters",
+      "feature": "people",
+      "action": "employee.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/my-attendance",
+      "feature": "people",
+      "action": "attendance.self",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/attendance",
+      "feature": "people",
+      "action": "attendance.manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/corrections",
+      "feature": "people",
+      "action": "attendance.approve",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/incidents",
+      "feature": "people",
+      "action": "incident.read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/employee-save",
+      "feature": "people",
+      "action": "employee.manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/roster-save",
+      "feature": "people",
+      "action": "employee.manage",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/clock-in",
+      "feature": "people",
+      "action": "attendance.self",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/clock-out",
+      "feature": "people",
+      "action": "attendance.self",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/correction-request",
+      "feature": "people",
+      "action": "attendance.self",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/correction-decide",
+      "feature": "people",
+      "action": "attendance.approve",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/people/incident-record",
+      "feature": "people",
+      "action": "incident.write",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/documents/registry",
+      "feature": "documents",
+      "action": "read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/documents/prints",
+      "feature": "documents",
+      "action": "read",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/documents/issue",
+      "feature": "documents",
+      "action": "issue",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/documents/void",
+      "feature": "documents",
+      "action": "void",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/documents/reprint",
+      "feature": "documents",
+      "action": "reprint",
+      "scope": "named",
+      "source": "src/Cafe.Api/Platform/PeopleDocuments.cs",
+      "mutation": true
     }
   ],
   "deny": [
     "/api/v1/qualification/**",
     "/api/v1/business/** not explicitly listed",
-    "fixture/bootstrap/setup routes",
     "generic SQL or execute route",
     "offline/replication",
     "native/fiscal activation",
     "drawer-recovery completion",
-    "postrestore activation"
+    "postrestore activation",
+    "fixture/bootstrap routes; only named register setup permitted",
+    "ERP workspace and typed supervised recovery not mounted in this candidate"
   ],
   "catchUp": {
     "hub": "/hubs/platform",
@@ -294,5 +907,5 @@
     "status": "not mounted in first slice; raw outbox and hub disabled"
   },
   "stagingBuildEnabled": true,
-  "stagingRuntimeStatus": "synthetic qualification pending"
+  "stagingRuntimeStatus": "expanded synthetic candidate; execution pending"
 }

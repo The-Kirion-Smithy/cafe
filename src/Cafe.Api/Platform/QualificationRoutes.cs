@@ -30,6 +30,11 @@ public static class QualificationRoutes
  public static void Map(RouteGroupBuilder api)
  {
   var q=api.MapGroup("/qualification/branches/{branchId:guid}").RequireAuthorization();
+  MapBusiness(q);
+ }
+#endif
+ internal static void MapBusiness(RouteGroupBuilder q)
+ {
   PeopleDocuments.Map(q);
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
@@ -95,7 +100,7 @@ public static class QualificationRoutes
    return result;
   },ct)));
 #endif
-#if CAFE_ERP_WORKSPACE
+#if CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
   ErpWorkspace.MapQualification(e);
 #endif
   Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
@@ -107,7 +112,6 @@ public static class QualificationRoutes
   ErpProc<AllocateSettlement>(e,"allocate","settle_document",c=>c.SourceId,c=>c.AllocationId,(x,w,c,t)=>x.AllocateAsync(w,c,t));
 #endif
  }
-#endif
 #if CAFE_SALES_MODULE
  internal static void MapFirstSliceCommands(RouteGroupBuilder s)
  {

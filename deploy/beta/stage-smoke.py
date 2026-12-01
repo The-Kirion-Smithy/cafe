@@ -1,5 +1,5 @@
 """Disposable D27 staging, actual HTTPS named operators and independent DB oracles."""
-import importlib.util, os, ssl, urllib.request, http.cookiejar, subprocess, http.client, json, time, signal, socket, atexit
+import importlib.util, os, ssl, urllib.request, http.cookiejar, subprocess, http.client, json, time, signal, socket, atexit, runpy
 from pathlib import Path
 spec=importlib.util.spec_from_file_location("existing",Path(__file__).resolve().parents[1]/"qualification-http.py")
 q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
@@ -15,22 +15,30 @@ def db(sql):
 owner=Client(); owner.login("ci-owner",os.environ["CAFE_BOOTSTRAP_PASSWORD"])
 branch=owner.call("/api/v1/platform/branches")[0]["branchId"]; p=f"/api/v1/platform/branches/{branch}"; root=f"/api/v1/business/branches/{branch}/sales"
 owner.call(p+"/iam/features/sales","PUT",{"enabled":True},204)
-cashier,actor=q.provision(owner,branch,"ci-cashier",[("sales",a) for a in ["menu.read","shift.read","orders.read","open","confirm-cart","cash-intent","cash-complete","fulfill","blind-view","count","close"]]+[("platform","device.pair")])
+owner.call(p+"/iam/features/erp","PUT",{"enabled":True},204)
+cashier,actor=q.provision(owner,branch,"ci-cashier",[("sales",a) for a in ["menu.read","shift.read","orders.read","open","confirm-cart","cash-intent","cash-complete","fulfill","blind-view","count","close","drawer-operation-intent","drawer-operation-complete","evidence-submit","mixed-reversal-intent","mixed-reversal-complete","delivery-rates.read","confirm-delivery"]]+[("platform","device.pair")])
 kitchen,_=q.provision(owner,branch,"ci-kitchen",[("sales",a) for a in ["kitchen.read","kitchen-ack","prepare","ready"]])
-manager,manager_id=q.provision(owner,branch,"ci-manager",[("sales",a) for a in ["close-review","approve-close","evidence-resolve"]])
+manager,manager_id=q.provision(owner,branch,"ci-manager",[("sales",a) for a in ["close-review","approve-close","evidence-resolve","approve-cash-operation","drawer-operation-cancel","delivery.read","delivery-assign","delivery-dispatch","delivery-deliver","delivery-fail","booking.read","booking-resources.read","booking-reserve","booking-revise","booking-cancel","physical-recovery-review"]]+[("erp","approve_finance"),("erp","approve_purchase")])
 terminal,drawer,location,item,variant,revision=[uid() for _ in range(6)]
-accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","clearing"]}
-# Offline fabricated setup. No runtime setup API or fixture auth.
+accounts={n:uid() for n in ["inventory","receipt","cogs","cash","tender","clearing","ap","vault","expense"]}
+supplier=uid()
+# Offline fabricated financial configuration, not runtime admin authority.
 db(f"""BEGIN;
-INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES('{branch}','{drawer}','{terminal}',true,'Synthetic');
+INSERT INTO erp_party VALUES('{branch}','{supplier}','Synthetic supplier',true,false,true);
 INSERT INTO erp_location VALUES('{branch}','{location}','Synthetic stock',true,0);
 INSERT INTO erp_item VALUES('{branch}','{item}','Synthetic coffee','each',true,0);
 INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES('{branch}','{location}','{item}',10,0,0,1000,0);
 INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled) VALUES('{branch}','{variant}','{revision}','Synthetic coffee',10000,'{location}','{item}',1,true);
 INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES {",".join(f"('{branch}','{v}','{k}',true,'synthetic')" for k,v in accounts.items())};
-INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("tender_clearing","clearing","tender")])};
+INSERT INTO erp_posting_map VALUES {",".join(f"('{branch}','{k}','{accounts[d]}','{accounts[c]}',true)" for k,d,c in [("inventory_receipt","inventory","receipt"),("cost_of_goods","cogs","inventory"),("tender_cash","cash","tender"),("tender_clearing","clearing","tender"),("drawer_cash_in","cash","vault"),("drawer_cash_out","vault","cash"),("drawer_drop","vault","cash"),("cash_expense","expense","cash"),("ap_invoice","receipt","ap"),("ap_payment","ap","cash")])};
 INSERT INTO erp_period VALUES ('{branch}','{uid()}',(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);
 COMMIT;""")
+register={"sourceId":uid(),"key":uid(),"terminalId":terminal,"enabled":True,"label":"Synthetic register"}
+cashier.call(root+"/registers/"+drawer,"PUT",register,403)
+assert owner.call(root+"/registers/"+drawer,"PUT",register)["result"]["enabled"]
+assert owner.call(root+"/registers/"+drawer,"PUT",register)["replayed"]
+assert owner.call(root+"/register-admin")["registers"][0]["terminalId"]==terminal
+
 def sale(c,a,b,expect=200):
     r=c.call(root+"/"+a,"POST",env(b),expect); return r["result"] if r else None
 cashier.call(root+"/registers",expect=403)
@@ -48,6 +56,7 @@ owner.call(f"/api/v1/qualification/branches/{branch}/sales/open","POST",env(open
 owner.call(root+"/drawer-recovery-resolve","POST",env({}),404)
 owner.call(f"/api/v1/platform/outbox/{branch}?after=0",expect=404)
 sale(cashier,"open",opened)
+owner.call(root+"/registers/"+drawer,"PUT",dict(register,sourceId=uid(),key=uid(),enabled=False),409)
 def cur():
     return {k:cashier.call(root+"/current-shift")[k] for k in ["shiftId","terminalId","epoch","version"]}
 def row():
@@ -117,6 +126,46 @@ assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}'"
 assert db(f"SELECT count(*) FROM erp_journal WHERE branch_id='{branch}' AND posting_type IN ('tender_cash','cost_of_goods')")=="2"
 assert db(f"SELECT count(*) FROM (SELECT journal_id FROM erp_journal_line WHERE branch_id='{branch}' GROUP BY journal_id HAVING sum(debit_centavos)<>sum(credit_centavos)) x")=="0"
 assert cashier.call(root+"/current-shift") is None and kitchen.call(root+"/kitchen-queue")==[]
+# Execute exact existing finance and fulfillment oracles on business URLs, not qualification URLs.
+class BusinessClient:
+    def __init__(self,client):self.client=client
+    def __getattr__(self,name):return getattr(self.client,name)
+    def call(self,path,*args,**kwargs):
+        return self.client.call(path.replace("/api/v1/qualification/branches/","/api/v1/business/branches/"),*args,**kwargs)
+base=Path(__file__).resolve().parents[2]
+day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date")
+finance=runpy.run_path(str(base/"tests/Cafe.Sales.Tests/qualification-finance.py"))["finance_oracle"]
+finance(BusinessClient(cashier),BusinessClient(manager),db,branch,actor,drawer,terminal,variant,revision,day)
+fulfillment=runpy.run_path(str(base/"deploy/qualification-fulfillment.py"))["verify"]
+fulfillment(*map(BusinessClient,(owner,cashier,manager,kitchen)),db,branch,manager_id,drawer,terminal,variant,revision)
+buyer,buyer_id=q.provision(owner,branch,"ci-buyer",[("erp",a) for a in ["execute","purchase_request","purchase_order","purchase_receive","ap_invoice","settle_document","procurement_read"]])
+erp_root=root.rsplit("/",1)[0]+"/erp"
+def erp(c,a,b,expect=200):
+    return c.call(erp_root+"/"+a,"POST",q.erp_env(b),expect)
+pr,po,rr,invoice=[uid() for _ in range(4)]
+stock_key={"locationId":location,"itemId":item}
+erp(buyer,"purchase-request",{"requestId":pr,"supplierId":supplier,"key":stock_key,"quantity":4,"approvedCeilingCentavos":400})
+erp(buyer,"approve-purchase",{"requestId":pr,"expectedVersion":0},403)
+erp(manager,"approve-purchase",{"requestId":pr,"expectedVersion":0})
+erp(buyer,"purchase-order",{"orderId":po,"requestId":pr,"expectedRequestVersion":1,"agreedTotalCentavos":400})
+version=int(db(f"SELECT version FROM erp_stock_balance WHERE branch_id='{branch}'"))
+erp(buyer,"receiving-report",{"receiptId":rr,"orderId":po,"quantity":2,"expectedOrderVersion":0,"expectedStockVersion":version,"businessDate":day})
+erp(buyer,"match-invoice",{"invoiceId":invoice,"receiptId":rr,"supplierId":supplier,"supplierReference":"test invoice","amountCentavos":201,"businessDate":day},409)
+erp(buyer,"match-invoice",{"invoiceId":invoice,"receiptId":rr,"supplierId":supplier,"supplierReference":"test invoice","amountCentavos":200,"businessDate":day})
+erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":100,"expectedVersion":0,"actualPaidDate":day})
+erp(buyer,"allocate",{"allocationId":uid(),"documentId":invoice,"partyId":supplier,"kind":1,"amountCentavos":101,"expectedVersion":1,"actualPaidDate":day},409)
+assert db(f"SELECT outstanding_centavos FROM erp_open_document WHERE branch_id='{branch}'")=="100"
+print("Packaged named PR/PO/partial RR/AP allocation and refusal PASS")
+def provision_business(*args,**kwargs):
+    c,a=q.provision(*args,**kwargs)
+    return BusinessClient(c),a
+people=runpy.run_path(str(base/"deploy/qualification-people.py"))["verify"]
+people(*map(BusinessClient,(owner,cashier,manager)),db,branch,actor,rr,provision_business)
+report=owner.call(root+"/report")
+assert len(report["closedShifts"])==3 and all(j["debitCentavos"]==j["creditCentavos"] for j in report["journals"])
+cashier.call(root+"/report",expect=403)
+assert db(f"SELECT count(*) FROM (SELECT journal_id FROM erp_journal_line WHERE branch_id='{branch}' GROUP BY journal_id HAVING sum(debit_centavos)<>sum(credit_centavos)) x")=="0"
+print("Expanded packaged owner report and balanced GL PASS")
 owner.call(p+"/devices/"+device+"/revoke","POST",{},204)
 cashier.call(root+"/registers",expect=403)
 cashier.call(root+"/cash-complete","POST",complete,403)

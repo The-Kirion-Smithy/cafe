@@ -42,7 +42,7 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
     if(prior.Key!=identity.Key || prior.ActorId!=scope.ActorId || prior.Resource!=identity.Resource || prior.SourceId!=identity.SourceId || prior.Digest!=identity.Digest) throw new MutationConflictException();
     if(scope.Feature=="documents")
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
      await PeopleDocuments.RequireEligibleReplay(w,identity,prior,token);
 #else
      throw new UnauthorizedAccessException();

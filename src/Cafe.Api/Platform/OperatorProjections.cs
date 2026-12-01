@@ -86,7 +86,7 @@ public static class OperatorProjections
     """,t),ct));
 
  }
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
  public static void Map(RouteGroupBuilder s)
  {
   MapFirstSlice(s);
@@ -106,7 +106,12 @@ public static class OperatorProjections
   s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
    var scope=await a.RequireAsync(session,branchId,"sales","register.manage",ct);if(scope is null)return Results.Forbid();
+#if CAFE_OPERATIONAL_STAGING
+   var terminal=command.TerminalId;
+   if(drawerId==Guid.Empty||terminal==Guid.Empty)return Results.BadRequest();
+#else
    if(drawerId==Guid.Empty||!Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var terminal)||terminal!=command.TerminalId)return Results.BadRequest();
+#endif
    if(command.Label is not null&&(string.IsNullOrWhiteSpace(command.Label)||command.Label.Trim().Length>100))return Results.BadRequest();
    try{
     var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(command,Json)));

@@ -49,7 +49,27 @@
     "erp_recipe_version",
     "erp_item",
     "erp_location",
-    "erp_finance_approval"
+    "erp_finance_approval",
+    "sales_delivery_rate",
+    "sales_booking_resource",
+    "sales_booking",
+    "erp_purchase_request",
+    "erp_purchase_order",
+    "erp_receiving_report",
+    "erp_open_document",
+    "erp_supplier_invoice",
+    "erp_settlement_allocation",
+    "platform_employee",
+    "platform_roster",
+    "platform_attendance",
+    "platform_attendance_correction",
+    "platform_attendance_decision",
+    "platform_incident",
+    "platform_document",
+    "platform_document_void",
+    "platform_document_print",
+    "erp_party",
+    "sales_drawer_recovery_review"
   ],
   "insert": {
     "sessions": [
@@ -306,6 +326,281 @@
       "account_id",
       "debit_centavos",
       "credit_centavos"
+    ],
+    "sales_register": [
+      "branch_id",
+      "drawer_id",
+      "terminal_id",
+      "enabled",
+      "label"
+    ],
+    "sales_drawer_operation": [
+      "branch_id",
+      "operation_id",
+      "shift_id",
+      "custody_epoch",
+      "actor_id",
+      "terminal_id",
+      "kind",
+      "amount_centavos",
+      "reason",
+      "state",
+      "approval_id",
+      "created_at",
+      "finance_required"
+    ],
+    "sales_reversal": [
+      "branch_id",
+      "reversal_id",
+      "original_tender_id",
+      "amount_centavos",
+      "actor_id",
+      "approved_by",
+      "approval_id",
+      "reason"
+    ],
+    "sales_mixed_intent": [
+      "branch_id",
+      "approval_id",
+      "sale_id",
+      "shift_id",
+      "custody_epoch",
+      "actor_id",
+      "terminal_id",
+      "command_json",
+      "state",
+      "created_at"
+    ],
+    "sales_tender_reversal_evidence": [
+      "branch_id",
+      "evidence_id",
+      "approval_id",
+      "sale_id",
+      "tender_id",
+      "original_journal_id",
+      "kind",
+      "amount_centavos",
+      "cash_exchange_id",
+      "external_reference",
+      "actor_id",
+      "created_at"
+    ],
+    "sales_mixed_approval_context": [
+      "branch_id",
+      "approval_id",
+      "requester_id",
+      "sale_id",
+      "command_json"
+    ],
+    "erp_finance_approval": [
+      "branch_id",
+      "approval_id",
+      "action",
+      "requester_id",
+      "approved_by",
+      "approved_session_id",
+      "digest",
+      "expires_at",
+      "created_at"
+    ],
+    "sales_delivery_rate": [
+      "branch_id",
+      "revision_id",
+      "description",
+      "fee_centavos",
+      "enabled"
+    ],
+    "sales_delivery": [
+      "branch_id",
+      "sale_id",
+      "rate_revision_id",
+      "fee_centavos",
+      "recipient",
+      "contact",
+      "address",
+      "state",
+      "version"
+    ],
+    "sales_booking_resource": [
+      "branch_id",
+      "resource_id",
+      "name",
+      "kind",
+      "capacity",
+      "enabled",
+      "version"
+    ],
+    "sales_booking": [
+      "branch_id",
+      "booking_id",
+      "resource_id",
+      "kind",
+      "customer_name",
+      "contact",
+      "starts_at",
+      "ends_at",
+      "headcount",
+      "location",
+      "notes",
+      "state",
+      "version"
+    ],
+    "erp_purchase_request": [
+      "branch_id",
+      "request_id",
+      "supplier_id",
+      "location_id",
+      "item_id",
+      "quantity",
+      "ceiling_centavos",
+      "requested_by",
+      "state",
+      "version",
+      "source_id",
+      "created_at"
+    ],
+    "erp_purchase_order": [
+      "branch_id",
+      "order_id",
+      "request_id",
+      "supplier_id",
+      "location_id",
+      "item_id",
+      "ordered_qty",
+      "total_centavos",
+      "received_qty",
+      "received_centavos",
+      "version",
+      "source_id",
+      "actor",
+      "created_at"
+    ],
+    "erp_receiving_report": [
+      "branch_id",
+      "receipt_id",
+      "order_id",
+      "supplier_id",
+      "quantity",
+      "cost_centavos",
+      "movement_id",
+      "source_id",
+      "actor",
+      "business_date",
+      "created_at"
+    ],
+    "erp_open_document": [
+      "branch_id",
+      "document_id",
+      "party_id",
+      "kind",
+      "principal_centavos",
+      "outstanding_centavos",
+      "version",
+      "source_id",
+      "journal_id",
+      "business_date",
+      "created_at"
+    ],
+    "erp_supplier_invoice": [
+      "branch_id",
+      "invoice_id",
+      "receipt_id",
+      "supplier_id",
+      "normalized_reference"
+    ],
+    "erp_settlement_allocation": [
+      "branch_id",
+      "allocation_id",
+      "document_id",
+      "party_id",
+      "kind",
+      "amount_centavos",
+      "source_id",
+      "journal_id",
+      "actor",
+      "actual_paid_date",
+      "recorded_at"
+    ],
+    "platform_employee": [
+      "branch_id",
+      "employee_id",
+      "actor_id",
+      "employee_code",
+      "display_name",
+      "active",
+      "version"
+    ],
+    "platform_roster": [
+      "branch_id",
+      "roster_id",
+      "employee_id",
+      "starts_at",
+      "ends_at",
+      "cancelled",
+      "version"
+    ],
+    "platform_attendance": [
+      "branch_id",
+      "attendance_id",
+      "employee_id",
+      "clock_in",
+      "clock_out",
+      "version"
+    ],
+    "platform_attendance_correction": [
+      "branch_id",
+      "correction_id",
+      "attendance_id",
+      "requested_by",
+      "proposed_in",
+      "proposed_out",
+      "reason",
+      "created_at"
+    ],
+    "platform_attendance_decision": [
+      "branch_id",
+      "correction_id",
+      "attendance_id",
+      "approved_by",
+      "approved",
+      "reason",
+      "decided_at"
+    ],
+    "platform_incident": [
+      "branch_id",
+      "incident_id",
+      "employee_id",
+      "reported_by",
+      "category",
+      "description",
+      "created_at"
+    ],
+    "platform_document": [
+      "branch_id",
+      "document_id",
+      "kind",
+      "source_id",
+      "series",
+      "number",
+      "snapshot_json",
+      "issued_by",
+      "issued_at"
+    ],
+    "platform_document_void": [
+      "branch_id",
+      "document_id",
+      "actor",
+      "reason",
+      "created_at"
+    ],
+    "platform_document_print": [
+      "branch_id",
+      "print_id",
+      "document_id",
+      "actor",
+      "reason",
+      "sha256",
+      "created_at"
     ]
   },
   "update": {
@@ -344,7 +639,10 @@
     ],
     "sales_exchange": [
       "state",
-      "completed_at"
+      "completed_at",
+      "cancelled_by",
+      "cancellation_approval_id",
+      "cancellation_reason"
     ],
     "sales_tender": [
       "state",
@@ -371,9 +669,6 @@
       "consumed",
       "released"
     ],
-    "sales_register": [
-      "drawer_id"
-    ],
     "sales_catalog": [
       "variant_id"
     ],
@@ -394,6 +689,97 @@
     ],
     "erp_recipe_version": [
       "version_id"
+    ],
+    "sales_register": [
+      "enabled",
+      "label"
+    ],
+    "sales_drawer_operation": [
+      "state",
+      "completed_at",
+      "cancelled_by",
+      "cancellation_reason"
+    ],
+    "sales_mixed_intent": [
+      "state",
+      "completed_at"
+    ],
+    "erp_finance_approval": [
+      "consumed_at"
+    ],
+    "sales_delivery_rate": [
+      "enabled"
+    ],
+    "sales_delivery": [
+      "state",
+      "version",
+      "assignee_id",
+      "reason"
+    ],
+    "sales_booking_resource": [
+      "name",
+      "capacity",
+      "enabled",
+      "version"
+    ],
+    "sales_booking": [
+      "resource_id",
+      "customer_name",
+      "contact",
+      "starts_at",
+      "ends_at",
+      "headcount",
+      "location",
+      "notes",
+      "state",
+      "version"
+    ],
+    "erp_purchase_request": [
+      "state",
+      "approved_by",
+      "approval_source",
+      "approved_at",
+      "version"
+    ],
+    "erp_purchase_order": [
+      "received_qty",
+      "received_centavos",
+      "version"
+    ],
+    "erp_open_document": [
+      "outstanding_centavos",
+      "version"
+    ],
+    "platform_employee": [
+      "employee_code",
+      "display_name",
+      "active",
+      "version"
+    ],
+    "platform_roster": [
+      "starts_at",
+      "ends_at",
+      "cancelled",
+      "version"
+    ],
+    "platform_attendance": [
+      "clock_out",
+      "version"
+    ],
+    "erp_journal": [
+      "journal_id"
+    ],
+    "erp_stock_movement": [
+      "movement_id"
+    ],
+    "erp_party": [
+      "party_id"
+    ],
+    "erp_receiving_report": [
+      "receipt_id"
+    ],
+    "branch_members": [
+      "ActorId"
     ]
   },
   "delete": [
