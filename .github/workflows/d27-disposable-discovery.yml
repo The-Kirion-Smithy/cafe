@@ -47,27 +47,27 @@ jobs:
           test "$(git -C erp-donor rev-parse HEAD)" = cd30013e678a31d273658a0a65b06dbea2ed13a0
           test "$(git -C sales-donor rev-parse HEAD)" = eac0db903004d155ecc44fde91d9455ba45105f7
           mkdir evidence-discovery
-          git -C donor rev-parse HEAD > evidence-operator/w04-sha.txt
-          git -C combined rev-parse HEAD > evidence-operator/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b eac0db903004d155ecc44fde91d9455ba45105f7 cd30013e678a31d273658a0a65b06dbea2ed13a0 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-operator/donor-trees.txt
-          git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-operator/w03-sha.txt
+          git -C donor rev-parse HEAD > evidence-discovery/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-discovery/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b eac0db903004d155ecc44fde91d9455ba45105f7 cd30013e678a31d273658a0a65b06dbea2ed13a0 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-discovery/donor-trees.txt
+          git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-discovery/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
           git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
-          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-operator/overlay.txt
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-discovery/overlay.txt
           while IFS= read -r p; do
             test -f "donor/$p"
             mkdir -p "combined/$(dirname "$p")"
             cp "donor/$p" "combined/$p"
-            sha256sum "combined/$p" >> evidence-operator/overlay-hashes.txt
-          done < evidence-operator/overlay.txt
-          git -C erp-donor rev-parse HEAD > evidence-operator/w02-sha.txt
+            sha256sum "combined/$p" >> evidence-discovery/overlay-hashes.txt
+          done < evidence-discovery/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-discovery/w02-sha.txt
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
           cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
-          find combined/src/Cafe.Api/Modules/Erp combined/tests/Cafe.Erp.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
-          git -C sales-donor rev-parse HEAD > evidence-operator/w01-sha.txt
+          find combined/src/Cafe.Api/Modules/Erp combined/tests/Cafe.Erp.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-discovery/erp-source-hashes.txt
+          git -C sales-donor rev-parse HEAD > evidence-discovery/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
           cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
-          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/sales-source-hashes.txt
+          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-discovery/sales-source-hashes.txt
           cd combined
           export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
           export PGPASSWORD=synthetic_ci_only

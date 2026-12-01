@@ -1,0 +1,106 @@
+name: W04 D27 private operational staging
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_beta_stage
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: cd30013e678a31d273658a0a65b06dbea2ed13a0
+          path: erp-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: eac0db903004d155ecc44fde91d9455ba45105f7
+          path: sales-donor
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Overlay W04-owned runtime files on disposable R11 checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C erp-donor rev-parse HEAD)" = cd30013e678a31d273658a0a65b06dbea2ed13a0
+          test "$(git -C sales-donor rev-parse HEAD)" = eac0db903004d155ecc44fde91d9455ba45105f7
+          mkdir evidence-stage
+          git -C donor rev-parse HEAD > evidence-stage/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-stage/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b eac0db903004d155ecc44fde91d9455ba45105f7 cd30013e678a31d273658a0a65b06dbea2ed13a0 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-stage/donor-trees.txt
+          git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-stage/w03-sha.txt
+          rm -rf combined/web combined/tests/browser combined/clients
+          git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-stage/overlay.txt
+          while IFS= read -r p; do
+            test -f "donor/$p"
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-stage/overlay-hashes.txt
+          done < evidence-stage/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-stage/w02-sha.txt
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
+          find combined/src/Cafe.Api/Modules/Erp combined/tests/Cafe.Erp.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-stage/erp-source-hashes.txt
+          git -C sales-donor rev-parse HEAD > evidence-stage/w01-sha.txt
+          cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
+          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-stage/sales-source-hashes.txt
+          cd combined
+          export PGHOST=127.0.0.1 PGUSER=cafe PGDATABASE=cafe_beta_stage PGPASSWORD=synthetic_ci_only
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_beta_stage;Username=cafe;Password=synthetic_ci_only'
+          export CAFE_BOOTSTRAP_USERNAME=ci-owner CAFE_BOOTSTRAP_PASSWORD='Synthetic-CI-owner-2026!' CAFE_BOOTSTRAP_DISPLAY_NAME='Synthetic owner' CAFE_BOOTSTRAP_BRANCH='Synthetic staging'
+          dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -o "$RUNNER_TEMP/stage-maintenance"
+          dotnet "$RUNNER_TEMP/stage-maintenance/Cafe.Api.dll" --migrate
+          dotnet "$RUNNER_TEMP/stage-maintenance/Cafe.Api.dll" --bootstrap-owner
+          unset CAFE_BOOTSTRAP_USERNAME CAFE_BOOTSTRAP_DISPLAY_NAME CAFE_BOOTSTRAP_BRANCH
+          dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperationalStaging=true -o "$RUNNER_TEMP/stage-server"
+          export STAGE_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$STAGE_PASSWORD"
+          psql -X -v ON_ERROR_STOP=1 -f deploy/beta/stage-role.sql
+          PGPASSWORD="$STAGE_PASSWORD" PGUSER=cafe_beta_stage_runtime psql -X -v ON_ERROR_STOP=1 -f deploy/beta/stage-role-verify.sql | tee ../evidence-stage/privileges.txt
+          export ASPNETCORE_ENVIRONMENT=OperationalStaging CAFE_OPERATIONAL_STAGING_ACK=synthetic-only
+          export ASPNETCORE_Kestrel__Certificates__Default__Path="$RUNNER_TEMP/stage.pfx"
+          export ASPNETCORE_Kestrel__Certificates__Default__Password="$(openssl rand -hex 24)"
+          echo "::add-mask::$ASPNETCORE_Kestrel__Certificates__Default__Password"
+          dotnet dev-certs https -ep "$ASPNETCORE_Kestrel__Certificates__Default__Path" -p "$ASPNETCORE_Kestrel__Certificates__Default__Password"
+          openssl pkcs12 -in "$ASPNETCORE_Kestrel__Certificates__Default__Path" -clcerts -nokeys -passin env:ASPNETCORE_Kestrel__Certificates__Default__Password -out "$RUNNER_TEMP/stage.pem"
+          export STAGE_CA="$RUNNER_TEMP/stage.pem"
+          export ConnectionStrings__Cafe="Host=127.0.0.1;Database=cafe_beta_stage;Username=cafe_beta_stage_runtime;Password=$STAGE_PASSWORD"
+          dotnet "$RUNNER_TEMP/stage-server/Cafe.Api.dll" > ../evidence-stage/host.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl --cacert "$STAGE_CA" --retry 15 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready
+          python3 deploy/beta/stage-smoke.py | tee ../evidence-stage/journey.txt
+          kill "$pid"
+          wait "$pid" || true
+          tar -C "$RUNNER_TEMP/stage-server" -czf ../evidence-stage/server.tar.gz .
+          sha256sum ../evidence-stage/server.tar.gz > ../evidence-stage/package-sha256.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: d27-operational-staging-${{ github.sha }}
+          path: evidence-stage/
+          if-no-files-found: error
