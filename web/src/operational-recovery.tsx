@@ -1,0 +1,75 @@
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {ApiError,iam,request,reason} from './iam';
+import {execute,id,type Operation,type Receipt,type Row} from './qualification-api';
+
+// One durable unresolved command per named actor + branch on this HTTPS origin.
+// Web Locks serialize the entire read/persist/send/receipt sequence across tabs.
+type Saved={schema:1;actor:string;branch:string;terminal:string|null;op:Operation};
+const paired=new Set(['open','confirm','confirm-cart','cash-intent','cash-complete','evidence-submit','fulfill','blind-view','count','close','void-intent','void-complete','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','mixed-reversal-intent','mixed-reversal-complete','confirm-delivery']);
+const physical=new Set(['cash-complete','void-complete','drawer-operation-complete','mixed-reversal-complete','evidence-submit','fulfill','delivery-deliver']);
+function checked(value:unknown,actor:string,branch:string):Saved|null{
+ if(value===undefined)return null;
+ const r=value as Saved;
+ if(!r||r.schema!==1||r.actor!==actor||r.branch!==branch||!r.op||!['sales','erp','people','documents'].includes(r.op.module)||!['POST','PUT'].includes(r.op.method)||!/^[-a-z0-9.]+(?:\/[a-f0-9-]{36})?$/.test(r.op.path)||!r.op.body||typeof r.op.body!=='object')throw Error('Unresolved command storage is invalid. Supervisor reconciliation required.');
+ if(r.terminal!==null)id(r.terminal);
+ return r;
+}
+async function database():Promise<IDBDatabase>{
+ if(!navigator.locks||!window.indexedDB)throw Error('Durable recovery unavailable. Transactions disabled.');
+ return new Promise((resolve,reject)=>{const r=indexedDB.open('cafe-operational-recovery',1);r.onupgradeneeded=()=>r.result.createObjectStore('pending');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('Recovery storage blocked'));});
+}
+async function readSaved(key:string,actor:string,branch:string):Promise<Saved|null>{
+ const db=await database();
+ try{return await new Promise((resolve,reject)=>{const tx=db.transaction('pending','readonly');const r=tx.objectStore('pending').get(key);tx.oncomplete=()=>{try{resolve(checked(r.result,actor,branch));}catch(e){reject(e);}};tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);});}finally{db.close();}
+}
+async function writeSaved(key:string,value:Saved|null){
+ const db=await database();
+ try{await new Promise<void>((resolve,reject)=>{const tx=db.transaction('pending','readwrite',{durability:'strict'});if(value===null)tx.objectStore('pending').delete(key);else tx.objectStore('pending').put(value,key);tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);tx.onerror=()=>reject(tx.error);});}finally{db.close();}
+}
+async function terminalFor(branch:string,op:Operation):Promise<string|null>{
+ if(op.module!=='sales'||!paired.has(op.path))return null;
+ const response=await request<{terminalId:string}>('/platform/branches/'+encodeURIComponent(branch)+'/devices/current');
+ const terminal=id(response.terminalId);
+ const body=op.body as Row, command=body.command as Row|undefined,custody=command?.custody as Row|undefined;
+ if(id(op.path==='open'?command?.terminalId:custody?.terminalId)!==terminal)throw Error('Current device does not match command custody.');
+ return terminal;
+}
+export function useOperationalRecovery(actor:string,branch:string,enabled:boolean,onError:(e:unknown)=>void){
+ const key='v1/'+actor+'/'+branch;
+ const [pending,setPending]=useState<Saved|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[conflict,setConflict]=useState(false);
+ const active=useRef(false),live=useRef(true);
+ const load=useCallback(async()=>{if(!enabled||active.current)return;try{const saved=await readSaved(key,actor,branch);if(live.current&&!active.current){setPending(saved);setReady(true);}}catch{if(live.current){setReady(false);setProblem('Recovery storage unavailable or invalid. No command may be sent.');}}},[key,actor,branch,enabled]);
+ useEffect(()=>{live.current=true;if(enabled){void load();const timer=window.setInterval(()=>void load(),2500);window.addEventListener('focus',load);return()=>{live.current=false;clearInterval(timer);window.removeEventListener('focus',load);};}return()=>{live.current=false;};},[enabled,load]);
+ async function submit(op:Operation,retry=false):Promise<Receipt|null>{
+  if(!enabled||!ready||active.current||conflict||(!retry&&pending))return null;
+  active.current=true;setBusy(true);setProblem('');
+  let result:Receipt|null=null;
+  try{await navigator.locks.request('cafe-operational/'+key,{mode:'exclusive',ifAvailable:true},async lock=>{
+   if(!lock)throw Error('Another tab is handling a command. Refresh before continuing.');
+   const existing=await readSaved(key,actor,branch);
+   if((retry&&!existing)||(!retry&&existing)||existing&&JSON.stringify(existing.op)!==JSON.stringify(op)){if(live.current)setPending(existing);throw Error('Retained command changed. Review the current recovery record.');}
+   const session=await iam.session();if(session.actorId!==actor)throw Error('Named operator changed. Sign in as the original operator.');
+   const terminal=await terminalFor(branch,op);
+   if(existing&&existing.terminal!==terminal)throw Error('Original terminal custody changed. Supervisor reconciliation required.');
+   const saved:Saved=existing??{schema:1,actor,branch,terminal,op:JSON.parse(JSON.stringify(op)) as Operation};
+   if(!existing)await writeSaved(key,saved);
+   if(live.current)setPending(saved);
+   try{
+    const receipt=await execute(branch,saved.op);
+    await writeSaved(key,null);
+    if(live.current)setPending(null);
+    result=receipt;
+   }catch(e){
+    // Authorization refusals after any send never discard the envelope. A first
+    // definitive validation/conflict refusal without a physical effect may clear.
+    const refused=!existing&&e instanceof ApiError&&[400,409].includes(e.status)&&!(saved.op.module==='sales'&&physical.has(saved.op.path));
+    if(refused){await writeSaved(key,null);if(live.current){setPending(null);setConflict(true);}}
+    throw e;
+   }
+  });}catch(e){if(live.current){setProblem(e instanceof ApiError?reason(e):e instanceof Error?e.message:'Unknown outcome. Review retained command.');if(e instanceof ApiError&&(e.status===401||e.status===403))onError(e);}}
+  finally{active.current=false;if(live.current){setBusy(false);void load();}}
+  return result;
+ }
+ const notice=<>{problem&&<div className="notice" role="alert">{problem}</div>}{!ready&&<div className="notice">Checking durable command recovery. New writes blocked.</div>}{conflict&&<div className="notice"><strong>Refresh and review the refused command before proceeding.</strong><button className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>Retained operation: {pending.op.module}/{pending.op.path}. Recheck only the identical server request; never repeat cash exchange, payout, delivery or other physical action. If access or custody changed, obtain supervised reconciliation.</p><button className="secondary" disabled={busy||!ready} onClick={()=>void submit(pending.op,true).then(r=>{if(r)window.location.reload();})}>Recheck exact request</button></div>}</>;
+ return{submit,blocked:!ready||busy||!!pending||conflict,notice};
+}
