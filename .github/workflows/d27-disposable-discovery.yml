@@ -99,7 +99,7 @@ jobs:
           docker run --rm --network host -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD postgres:17 pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/after.sql
           # New pg_dump versions generate a random restrict token.
           sed -i '/^\\restrict /d;/^\\unrestrict /d' ../evidence-discovery/{before,after}.sql
-          diff -u ../evidence-discovery/before.sql ../evidence-discovery/after.sql > ../evidence-discovery/schema-diff.txt
+          diff -u ../evidence-discovery/before.sql ../evidence-discovery/after.sql > ../evidence-discovery/schema-diff.txt || { cat ../evidence-discovery/schema-diff.txt; exit 1; }
           echo 'Clean Up, real-login denials, clean Down and migration registry parity PASS; discovery only' | tee ../evidence-discovery/result.txt
       - name: Capture final database state
         if: always()

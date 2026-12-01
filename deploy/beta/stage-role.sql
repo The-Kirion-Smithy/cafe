@@ -137,5 +137,7 @@ CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_credit_request FOR EA
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_credit_policy FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_procurement_batch FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.erp_stock_command FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
+GRANT UPDATE (evidence_id) ON public.sales_tender_reversal_evidence TO cafe_beta_stage_runtime;
+CREATE TRIGGER stage_lock_only BEFORE UPDATE ON public.sales_tender_reversal_evidence FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_mutation();
 COMMIT;
 \unset stage_password

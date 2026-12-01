@@ -943,6 +943,9 @@
     ],
     "erp_stock_command": [
       "request_id"
+    ],
+    "sales_tender_reversal_evidence": [
+      "evidence_id"
     ]
   },
   "delete": [
