@@ -66,11 +66,14 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
   await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
   try
   {
+   var historicalSchema=await HistoricalAuthorityFence.AcquireAsync(db,ct);
+   if(HistoricalAuthorityFence.Dedicated(scope)&&!historicalSchema)throw new UnauthorizedAccessException("Historical accounting schema unavailable");
    // Row lock is held through commit. A concurrent serializable snapshot may abort; retry only with fresh context and same identity.
    var locked = await db.Database.SqlQuery<Guid>($"SELECT \"Id\" AS \"Value\" FROM branches WHERE \"Id\" = {scope.BranchId} FOR UPDATE").ToListAsync(ct);
    if (locked.Count != 1) throw new UnauthorizedAccessException();
    var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
    if (actual != scope) throw new UnauthorizedAccessException();
+   if(HistoricalAuthorityFence.Dedicated(scope))await HistoricalAuthorityFence.RequireNamedAsync(db,scope,ct);
    // Recheck source-read authority before receipt lookup, including idempotent replay.
    if(scope.Feature=="documents" && await access.RequireAsync(scope.SessionId,scope.BranchId,"erp","procurement_read",ct) is null) throw new UnauthorizedAccessException();
    if(device is not null)await device.RecheckAsync(db,scope,ct);

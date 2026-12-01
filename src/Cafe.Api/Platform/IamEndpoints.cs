@@ -29,6 +29,7 @@ public static class IamEndpoints
   var username=config["CAFE_BOOTSTRAP_USERNAME"]; var password=config["CAFE_BOOTSTRAP_PASSWORD"]; var display=config["CAFE_BOOTSTRAP_DISPLAY_NAME"]; var branchName=config["CAFE_BOOTSTRAP_BRANCH"];
   if(!ValidUsername(username)||!ValidPassword(password)||!ValidName(display)||!ValidName(branchName)) throw new InvalidOperationException("Valid bootstrap environment required");
   await using var tx=await db.Database.BeginTransactionAsync(ct);
+  await HistoricalAuthorityFence.AcquireAsync(db,ct);
   await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(730401)",ct);
   if(await db.Users.AnyAsync(ct)) throw new InvalidOperationException("Bootstrap already completed");
   var actor=Guid.NewGuid();var branch=Guid.NewGuid();var owner=new NamedUser(actor,Normalize(username),display!,"",true);
@@ -64,6 +65,7 @@ public static class IamEndpoints
  {
   var actor=Actor(c);var session=SessionId(c);
   await using var tx=await db.Database.BeginTransactionAsync(ct);
+  await HistoricalAuthorityFence.AcquireAsync(db,ct);
   await db.Sessions.Where(s=>s.ActorId==actor&&(all||s.Id==session)).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
   var branches=await db.Members.Where(m=>m.ActorId==actor&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
   foreach(var branch in branches)db.Audits.Add(new(Guid.NewGuid(),actor,branch,"iam",all?"revoke-all":"logout","session",session.ToString(),"Session revocation",c.TraceIdentifier,DateTimeOffset.UtcNow));
@@ -78,6 +80,7 @@ public static class IamEndpoints
  {
   if(!await Owner(db,c,branch,ct)) return Results.Forbid();
   await using var tx=await db.Database.BeginTransactionAsync(ct);
+  await HistoricalAuthorityFence.AcquireAsync(db,ct);
   var locked=await db.Database.SqlQuery<Guid>($"SELECT \"Id\" AS \"Value\" FROM branches WHERE \"Id\"={branch} FOR UPDATE").ToListAsync(ct);
   if(locked.Count!=1||!await Owner(db,c,branch,ct)) return Results.Forbid();
   var error=await change();if(error is not null)return error;

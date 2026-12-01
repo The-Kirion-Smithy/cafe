@@ -10,7 +10,7 @@ public sealed class DeviceFence
  {
   if(DeviceId is not Guid id)return;
   if(!await IamPolicy.HasGrantAsync(db,scope.ActorId,scope.BranchId,"platform","device.pair",ct))throw new UnauthorizedAccessException();
-  if(!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_device d JOIN sales_register r USING(branch_id,terminal_id) WHERE d.branch_id={scope.BranchId} AND d.device_id={id} AND d.actor_id={scope.ActorId} AND d.credential_digest={Digest} AND d.paired_at>now()-interval '30 days' AND d.revoked_at IS NULL AND r.enabled) AS \"Value\"").SingleAsync(ct))throw new UnauthorizedAccessException();
+  if(!await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_device d JOIN sales_register r USING(branch_id,terminal_id) WHERE d.branch_id={scope.BranchId} AND d.device_id={id} AND d.actor_id={scope.ActorId} AND d.credential_digest={Digest} AND d.paired_at>clock_timestamp()-interval '30 days' AND d.revoked_at IS NULL AND r.enabled) AS \"Value\"").SingleAsync(ct))throw new UnauthorizedAccessException();
  }
 }
 public static class DeviceCustody
@@ -34,7 +34,7 @@ public static class DeviceCustody
   {
    if(!ValidToken(token)||!await IamPolicy.HasGrantAsync(db,scope.ActorId,scope.BranchId,"platform","device.pair",ct))return null;
    var digest=SessionTokens.Digest(token);
-   var id=await db.Database.SqlQuery<Guid?>($"SELECT d.device_id AS \"Value\" FROM platform_device d JOIN sales_register r USING(branch_id,terminal_id) WHERE d.branch_id={scope.BranchId} AND d.actor_id={scope.ActorId} AND d.credential_digest={digest} AND d.paired_at>now()-interval '30 days' AND d.revoked_at IS NULL AND r.enabled").SingleOrDefaultAsync(ct);
+   var id=await db.Database.SqlQuery<Guid?>($"SELECT d.device_id AS \"Value\" FROM platform_device d JOIN sales_register r USING(branch_id,terminal_id) WHERE d.branch_id={scope.BranchId} AND d.actor_id={scope.ActorId} AND d.credential_digest={digest} AND d.paired_at>clock_timestamp()-interval '30 days' AND d.revoked_at IS NULL AND r.enabled").SingleOrDefaultAsync(ct);
    if(id is null)return null;
    var terminal=await db.Database.SqlQuery<Guid>($"SELECT terminal_id AS \"Value\" FROM platform_device WHERE branch_id={scope.BranchId} AND device_id={id.Value}").SingleAsync(ct);
    var fence=h.RequestServices.GetRequiredService<DeviceFence>();fence.DeviceId=id;fence.Digest=digest;

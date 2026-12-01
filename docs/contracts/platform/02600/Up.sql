@@ -17,6 +17,7 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'Historical authority fence absent'; END IF;
 END $$;
 REVOKE ALL ON FUNCTION public.historical_fence_begin() FROM PUBLIC;
+DO $ BEGIN IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname='cafe_runtime') THEN GRANT EXECUTE ON FUNCTION public.historical_fence_begin() TO cafe_runtime; END IF; END $;
 
 CREATE FUNCTION public.historical_fence_change() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
@@ -31,7 +32,7 @@ BEGIN
  FOREACH t IN ARRAY ARRAY['sessions','named_users','branch_members','branch_roles',
   'role_assignments','role_permissions','branch_features','platform_device',
   'erp_posting_map','erp_period','erp_account','platform_recovery_hold',
-  'sales_approval','erp_finance_approval','sales_delivery_recovery_approval']
+  'sales_approval','erp_finance_approval','sales_delivery_recovery_approval','sales_register','sales_drawer_recovery_review']
  LOOP
   EXECUTE format('CREATE TRIGGER aa_historical_authority_fence BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON public.%I FOR EACH STATEMENT EXECUTE FUNCTION public.historical_fence_change()',t);
  END LOOP;
@@ -177,6 +178,7 @@ DECLARE d public.sales_drawer_operation%ROWTYPE; sh public.sales_shift%ROWTYPE; 
  ctx public.sales_approval_context%ROWTYPE; m public.erp_drawer_mapping_evidence%ROWTYPE; map public.erp_posting_map%ROWTYPE;
  drawer public.erp_posting_map%ROWTYPE; t timestamptz; account_count integer;
 BEGIN
+ IF b IS NULL OR a IS NULL OR s IS NULL OR op IS NULL OR approval IS NULL OR context_version IS NULL OR approval_digest IS NULL OR intent_digest IS NULL OR intent_preimage IS NULL OR approval_preimage IS NULL THEN RAISE EXCEPTION 'Null capture argument'; END IF;
  PERFORM public.historical_fence_begin();
  PERFORM 1 FROM public.branches WHERE "Id"=b FOR UPDATE;
  IF NOT FOUND THEN RAISE EXCEPTION 'Branch absent'; END IF;
@@ -231,7 +233,7 @@ REVOKE ALL ON FUNCTION public.historical_capture(uuid,uuid,uuid,uuid,uuid,bigint
 CREATE TABLE public.sales_drawer_recovery_approval(
  branch_id uuid NOT NULL,approval_id uuid NOT NULL,operation_id uuid NOT NULL,mapping_evidence_id uuid NOT NULL,
  review_id uuid NOT NULL,resolution_id uuid NOT NULL,executor_id uuid NOT NULL,approver_id uuid NOT NULL,
- approver_session_id uuid NOT NULL,expected_shift_version bigint NOT NULL CHECK(expected_shift_version>=0 AND expected_shift_version<9223372036854775807),
+ approver_session_id uuid NOT NULL,expected_shift_version bigint NOT NULL CHECK(expected_shift_version>=2 AND expected_shift_version<9223372036854775807),
  period_id uuid NOT NULL,period_version bigint NOT NULL CHECK(period_version>=0),
  plan_digest text NOT NULL CHECK(plan_digest~'^[A-F0-9]{64}$'),command_digest text NOT NULL CHECK(command_digest~'^[A-F0-9]{64}$'),
  created_at timestamptz NOT NULL,expires_at timestamptz NOT NULL,created_xid xid8 NOT NULL,
@@ -300,18 +302,20 @@ BEGIN
  GET DIAGNOSTICS n=ROW_COUNT;
  IF n<>2 THEN RAISE EXCEPTION 'Historical accounts inactive'; END IF;
  t:=clock_timestamp();
- IF a.operation_id<>op OR a.review_id<>review OR a.resolution_id<>resolution OR a.executor_id<>executor OR a.expected_shift_version<>expected_r
+ IF b IS NULL OR ap_id IS NULL OR op IS NULL OR review IS NULL OR resolution IS NULL OR executor IS NULL OR session_id IS NULL OR expected_r IS NULL OR plan IS NULL OR command IS NULL OR a.operation_id<>op OR a.review_id<>review OR a.resolution_id<>resolution OR a.executor_id<>executor OR a.expected_shift_version<>expected_r
  OR a.mapping_evidence_id<>m.mapping_evidence_id OR a.consumed_at IS NOT NULL OR t>=a.expires_at OR t<a.created_at
  OR a.plan_digest<>plan OR a.command_digest<>command OR public.historical_hash(public.historical_plan(m,r,a))<>plan OR public.historical_hash(public.historical_command(a))<>command
  OR d.state<>'Pending' OR sh.state<>'Open' OR sh.version<>expected_r OR expected_r<m.v1
+ OR d.approval_id<>m.original_approval_id OR d.actor_id<>m.original_actor_id OR d.terminal_id<>m.terminal_id OR d.shift_id<>m.shift_id OR d.custody_epoch<>m.custody_epoch OR d.kind<>m.kind OR d.amount_centavos<>m.amount_centavos OR d.reason<>m.reason
+ OR sh.drawer_id<>m.drawer_id OR sh.terminal_id<>m.terminal_id OR sh.cashier_id<>m.original_actor_id OR sh.custody_epoch<>m.custody_epoch OR sh.business_date<>m.original_business_date
  OR r.operation_id<>op OR r.shift_version<>expected_r OR r.shift_id<>m.shift_id OR r.drawer_id<>m.drawer_id OR r.terminal_id<>m.terminal_id OR r.custody_epoch<>m.custody_epoch
  OR r.original_actor_id<>m.original_actor_id OR r.original_business_date<>m.original_business_date OR r.intent_digest<>m.pending_intent_digest
- OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END OR r.observed_effect_at IS NULL
+ OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
  OR m.original_actor_id IN(r.observer_id,a.approver_id,executor) OR r.observer_id IN(a.approver_id,executor) OR a.approver_id=executor
  OR NOT public.historical_named_session(b,r.observer_id,observer_session,'drawer-recovery-review',t)
  OR NOT public.historical_named_session(b,a.approver_id,a.approver_session_id,'drawer-recovery-approve',t)
  OR NOT public.historical_named_session(b,executor,session_id,'drawer-recovery-resolve',t)
- OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.operation_id=op AND x.review_id<>review AND (x.observation='Discrepancy' OR (x.observation IN ('Unknown','NoEffect') AND x.created_at>=r.created_at)))
+ OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.operation_id=op AND x.review_id<>review AND (x.observation='Discrepancy' OR (x.created_at>=r.created_at)))
  OR EXISTS(SELECT 1 FROM public.sales_cash_movement x WHERE x.branch_id=b AND x.source_id=op)
  OR EXISTS(SELECT 1 FROM public.erp_journal x WHERE x.branch_id=b AND (x.source_event_id=op OR x.subject_id=op))
  THEN RAISE EXCEPTION 'Historical recovery consume refused'; END IF;
@@ -351,3 +355,98 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER historical_consumption_anchor AFTER UPDATE ON public.sales_drawer_recovery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.historical_consumption_anchor();
 REVOKE ALL ON FUNCTION public.historical_original_tag(),public.historical_capture_anchor(),public.historical_consumption_anchor() FROM PUBLIC;
+
+-- Strict prospective review admission independently of the legacy RF01 fixture
+-- grant path. Existing pre-02600 evidence-only review is left unchanged.
+CREATE FUNCTION public.historical_review_admission() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE p public.platform_recovery_proof%ROWTYPE;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM public.erp_drawer_mapping_evidence m WHERE m.branch_id=NEW.branch_id AND m.operation_id=NEW.operation_id) THEN RETURN NULL; END IF;
+ SELECT * INTO STRICT p FROM public.platform_recovery_proof x WHERE x.branch_id=NEW.branch_id AND x.action='drawer-recovery-review' AND x.source_id=NEW.review_id AND x.actor_id=NEW.observer_id AND x.created_xid=pg_current_xact_id();
+ IF NOT public.historical_named_session(NEW.branch_id,NEW.observer_id,p.session_id,'drawer-recovery-review',clock_timestamp()) THEN RAISE EXCEPTION 'Prospective review requires explicit named grant'; END IF;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_review_admission() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER historical_review_admission AFTER INSERT ON public.sales_drawer_recovery_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.historical_review_admission();
+
+-- Same family ID cannot be inserted in another approval namespace in either
+-- ordering. Statement-level authority fence precedes row admission.
+CREATE FUNCTION public.historical_approval_collision() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+BEGIN
+ IF TG_TABLE_NAME='sales_drawer_recovery_approval' THEN
+ IF EXISTS(SELECT 1 FROM public.sales_approval x WHERE x.branch_id=NEW.branch_id AND x.approval_id=NEW.approval_id)
+ OR EXISTS(SELECT 1 FROM public.erp_finance_approval x WHERE x.branch_id=NEW.branch_id AND x.approval_id=NEW.approval_id)
+ OR EXISTS(SELECT 1 FROM public.sales_delivery_recovery_approval x WHERE x.branch_id=NEW.branch_id AND x.approval_id=NEW.approval_id) THEN RAISE EXCEPTION 'Cross-family approval identity'; END IF;
+ ELSE
+ IF EXISTS(SELECT 1 FROM public.sales_drawer_recovery_approval x WHERE x.branch_id=NEW.branch_id AND x.approval_id=NEW.approval_id) THEN RAISE EXCEPTION 'Cross-family approval identity'; END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_approval_collision() FROM PUBLIC;
+DO $$ DECLARE t text; BEGIN
+ FOREACH t IN ARRAY ARRAY['sales_approval','erp_finance_approval','sales_delivery_recovery_approval','sales_drawer_recovery_approval'] LOOP
+ EXECUTE format('CREATE TRIGGER historical_approval_collision BEFORE INSERT ON public.%I FOR EACH ROW EXECUTE FUNCTION public.historical_approval_collision()',t);
+ END LOOP;
+END $$;
+CREATE TRIGGER aa_historical_authority_fence BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON public.sales_drawer_recovery_approval FOR EACH STATEMENT EXECUTE FUNCTION public.historical_fence_change();
+
+CREATE FUNCTION public.historical_approval_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+BEGIN
+ IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Dedicated approval immutable'; END IF;
+ IF OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL OR NEW.consumed_xid IS DISTINCT FROM pg_current_xact_id()
+ OR (to_jsonb(NEW)-ARRAY['consumed_at','consumed_xid']) IS DISTINCT FROM (to_jsonb(OLD)-ARRAY['consumed_at','consumed_xid'])
+ THEN RAISE EXCEPTION 'Invalid dedicated approval transition'; END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_approval_immutable() FROM PUBLIC;
+CREATE TRIGGER historical_approval_immutable BEFORE UPDATE OR DELETE ON public.sales_drawer_recovery_approval FOR EACH ROW EXECUTE FUNCTION public.historical_approval_immutable();
+CREATE TRIGGER historical_approval_no_truncate BEFORE TRUNCATE ON public.sales_drawer_recovery_approval FOR EACH STATEMENT EXECUTE FUNCTION public.prevent_audit_mutation();
+
+-- Approval issuance derives time and xid after all authority and period locks.
+-- No cash, movement or journal is created at this phase.
+CREATE FUNCTION public.historical_issue(b uuid,ap_id uuid,op uuid,review uuid,resolution uuid,executor uuid,approver uuid,session_id uuid,expected_r bigint,period uuid,period_version bigint,plan text,command text)
+RETURNS TABLE(created_at timestamptz,expires_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE a public.sales_drawer_recovery_approval%ROWTYPE; m public.erp_drawer_mapping_evidence%ROWTYPE;
+ r public.sales_drawer_recovery_review%ROWTYPE; d public.sales_drawer_operation%ROWTYPE; sh public.sales_shift%ROWTYPE;
+ observer_session uuid; t timestamptz; n integer;
+BEGIN
+ IF b IS NULL OR ap_id IS NULL OR op IS NULL OR review IS NULL OR resolution IS NULL OR executor IS NULL OR approver IS NULL OR session_id IS NULL OR expected_r IS NULL OR period IS NULL OR period_version IS NULL OR plan IS NULL OR command IS NULL THEN RAISE EXCEPTION 'Null historical approval argument'; END IF;
+ PERFORM public.historical_fence_begin();
+ PERFORM 1 FROM public.branches WHERE "Id"=b FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Branch absent'; END IF;
+ SELECT * INTO STRICT d FROM public.sales_drawer_operation x WHERE x.branch_id=b AND x.operation_id=op FOR UPDATE;
+ SELECT * INTO STRICT sh FROM public.sales_shift x WHERE x.branch_id=b AND x.shift_id=d.shift_id FOR UPDATE;
+ SELECT * INTO STRICT m FROM public.erp_drawer_mapping_evidence x WHERE x.branch_id=b AND x.operation_id=op FOR SHARE;
+ SELECT * INTO STRICT r FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.review_id=review FOR SHARE;
+ SELECT p.session_id INTO STRICT observer_session FROM public.platform_recovery_proof p WHERE p.branch_id=b AND p.action='drawer-recovery-review' AND p.source_id=review AND p.actor_id=r.observer_id AND p.resource=op::text;
+ PERFORM 1 FROM public.erp_period x WHERE x.branch_id=b AND x.period_id=period AND x.version=period_version AND NOT x.locked AND m.original_business_date BETWEEN x.start_date AND x.end_date FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Original accounting period invalid'; END IF;
+ PERFORM 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id IN(m.debit_account_id,m.credit_account_id) AND x.active ORDER BY x.account_id FOR SHARE;
+ GET DIAGNOSTICS n=ROW_COUNT;
+ IF n<>2 THEN RAISE EXCEPTION 'Historical accounts inactive'; END IF;
+ t:=clock_timestamp();
+ IF d.state<>'Pending' OR sh.state<>'Open' OR sh.version<>expected_r OR expected_r<m.v1 OR expected_r=9223372036854775807
+ OR r.operation_id<>op OR r.shift_version<>expected_r OR r.intent_digest<>m.pending_intent_digest OR r.observation<>'Applied'
+ OR r.observed_centavos IS DISTINCT FROM m.amount_centavos OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END
+ OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
+ OR m.original_actor_id IN(r.observer_id,approver,executor) OR r.observer_id IN(approver,executor) OR approver=executor
+ OR NOT public.historical_named_session(b,r.observer_id,observer_session,'drawer-recovery-review',t)
+ OR NOT public.historical_named_session(b,approver,session_id,'drawer-recovery-approve',t)
+ OR NOT public.historical_named_grant(b,executor,'drawer-recovery-resolve')
+ OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.operation_id=op AND x.review_id<>review AND (x.observation='Discrepancy' OR x.created_at>=r.created_at))
+ OR EXISTS(SELECT 1 FROM public.sales_cash_movement x WHERE x.branch_id=b AND x.source_id=op)
+ OR EXISTS(SELECT 1 FROM public.erp_journal x WHERE x.branch_id=b AND (x.source_event_id=op OR x.subject_id=op))
+ THEN RAISE EXCEPTION 'Historical recovery issue refused'; END IF;
+ a.branch_id:=b;a.approval_id:=ap_id;a.operation_id:=op;a.mapping_evidence_id:=m.mapping_evidence_id;a.review_id:=review;a.resolution_id:=resolution;
+ a.executor_id:=executor;a.approver_id:=approver;a.approver_session_id:=session_id;a.expected_shift_version:=expected_r;
+ a.period_id:=period;a.period_version:=period_version;a.plan_digest:=plan;a.command_digest:=command;
+ a.created_at:=t;a.expires_at:=t+interval '600 seconds';a.created_xid:=pg_current_xact_id();
+ IF public.historical_hash(public.historical_plan(m,r,a))<>plan OR public.historical_hash(public.historical_command(a))<>command THEN RAISE EXCEPTION 'Canonical approval digest mismatch'; END IF;
+ INSERT INTO public.sales_drawer_recovery_approval SELECT (a).*;
+ RETURN QUERY SELECT a.created_at,a.expires_at;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_issue(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text) FROM PUBLIC;
