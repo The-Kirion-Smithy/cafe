@@ -757,7 +757,7 @@ CREATE FUNCTION public.historical_receipt_admission() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE expected public.platform_historical_mutation;
 BEGIN
- expected:=public.historical_receipt_row(NEW.branch_id,NEW.action,NEW.source_id,NEW.actor_id,NEW.session_id,NEW.resource_id,NEW.key,NEW.command_json,NEW.request_digest,NEW.result_json);
+ expected:=public.historical_receipt_row(NEW.branch_id,NEW.action,NEW.source_id,NEW.actor_id,NEW.session_id,NEW.resource,NEW.key,NEW.command_json,NEW.request_digest,NEW.result_json);
  IF to_jsonb(NEW) IS DISTINCT FROM to_jsonb(expected) THEN RAISE EXCEPTION 'Invalid historical receipt insertion'; END IF;
  RETURN NEW;
 END $$;
