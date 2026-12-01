@@ -6,6 +6,7 @@ import {execute,id,type Operation,type Receipt,type Row} from './qualification-a
 // Web Locks serialize the entire read/persist/send/receipt sequence across tabs.
 type Saved={schema:1;actor:string;branch:string;terminal:string|null;deviceId:string|null;op:Operation};
 const paired=new Set(['open','confirm','confirm-cart','cash-intent','cash-complete','evidence-submit','fulfill','blind-view','count','close','void-intent','void-complete','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','mixed-reversal-intent','mixed-reversal-complete','confirm-delivery']);
+const physicalIntent=new Set(['cash-intent','void-intent','drawer-operation-intent','mixed-reversal-intent']);
 const physical=new Set(['cash-complete','void-complete','drawer-operation-complete','mixed-reversal-complete','evidence-submit','fulfill','delivery-deliver']);
 function checked(value:unknown,actor:string,branch:string):Saved|null{
  if(value===undefined)return null;
@@ -48,13 +49,14 @@ async function custodyFor(branch:string,op:Operation):Promise<{terminal:string|n
 export function useOperationalRecovery(actor:string,branch:string,enabled:boolean,onError:(e:unknown)=>void,onReceipt:(op:Operation,receipt:Receipt)=>void){
  const key='v1/'+actor+'/'+branch;
  const [pending,setPending]=useState<Saved|null>(null),[ready,setReady]=useState(false),[busy,setBusy]=useState(false),[problem,setProblem]=useState(''),[conflict,setConflict]=useState(false);
- const active=useRef(false),live=useRef(true);
- const load=useCallback(async()=>{if(!enabled||active.current)return;try{const saved=await readSaved(key,actor,branch);if(live.current&&!active.current){setPending(saved);setReady(true);}}catch{if(live.current){setReady(false);setProblem('Recovery storage unavailable or invalid. No command may be sent.');}}},[key,actor,branch,enabled]);
+ const active=useRef(false),live=useRef(true),readGeneration=useRef(0);
+ const [custodyHold,setCustodyHold]=useState(false);
+ const load=useCallback(async()=>{if(!enabled||active.current)return;const generation=++readGeneration.current;try{const saved=await readSaved(key,actor,branch);if(live.current&&!active.current&&generation===readGeneration.current){setPending(saved);setReady(true);}}catch{if(live.current&&!active.current&&generation===readGeneration.current){setReady(false);setProblem('Recovery storage unavailable or invalid. No command may be sent. Do not perform any physical effect.');}}},[key,actor,branch,enabled]);
  useEffect(()=>{live.current=true;if(enabled){void load();const timer=window.setInterval(()=>void load(),2500);window.addEventListener('focus',load);return()=>{live.current=false;clearInterval(timer);window.removeEventListener('focus',load);};}return()=>{live.current=false;};},[enabled,load]);
  async function submit(op:Operation,retry=false):Promise<Receipt|null>{
-  if(!enabled||!ready||active.current||conflict||(!retry&&pending))return null;
-  active.current=true;setBusy(true);setProblem('');
-  let result:Receipt|null=null;
+  if(!enabled||!ready||active.current||conflict||(!retry&&(pending||custodyHold)))return null;
+  active.current=true;++readGeneration.current;setBusy(true);setProblem('');
+  let result:Receipt|null=null;let physicalRetained=false;
   try{await withSessionLock(async()=>{
    const existing=await readSaved(key,actor,branch);
    if((retry&&!existing)||(!retry&&existing)||existing&&JSON.stringify(existing.op)!==JSON.stringify(op)){if(live.current)setPending(existing);throw Error('Retained command changed. Review the current recovery record.');}
@@ -62,17 +64,22 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
    checked(retained,actor,branch);
    // A physical effect may already have happened before the completion button.
    // Preserve its exact identity even if the session/device preflight fails.
-   if(!existing&&physicalCommand(op)){await writeSaved(key,retained);if(live.current)setPending(retained);}
+   if(existing&&physicalCommand(op))physicalRetained=true;
+   if(!existing&&physicalCommand(op)){await writeSaved(key,retained);physicalRetained=true;if(live.current)setPending(retained);}
    const session=await iam.session();if(session.actorId!==actor)throw Error('Named operator changed. Sign in as the original operator.');
    const custody=await custodyFor(branch,retained.op);
    if(existing&&(existing.terminal!==custody.terminal||pairedCommand(op)&&(!existing.deviceId||existing.deviceId!==custody.deviceId)))throw Error('Original verified device custody cannot be re-established. Supervisor reconciliation required.');
+   // Never authorize a fresh physical intent or a paired physical completion without
+   // the authoritative device identifier. A completion envelope already retained
+   // without that identity stays held for supervisor reconciliation.
+   if(!existing&&op.module==='sales'&&(physicalIntent.has(op.path)||physicalCommand(op)&&pairedCommand(op))&&!custody.deviceId)throw Error('Verified device identity unavailable. Do not perform or repeat physical effects; supervisor reconciliation required.');
    const saved:Saved=existing??{...retained,...custody};
    if(!existing)await writeSaved(key,saved);
    if(live.current)setPending(saved);
    try{
     const receipt=await execute(branch,saved.op);
     await writeSaved(key,null);
-    if(live.current)setPending(null);
+    if(live.current){setPending(null);setCustodyHold(false);}
     result=receipt;
     onReceipt(saved.op,receipt);
    }catch(e){
@@ -82,10 +89,10 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
     if(refused){await writeSaved(key,null);if(live.current){setPending(null);setConflict(true);}}
     throw e;
    }
-  });}catch(e){if(live.current){setProblem(e instanceof ApiError?reason(e):e instanceof Error?e.message:'Unknown outcome. Review retained command.');if(e instanceof ApiError&&(e.status===401||e.status===403))onError(e);}}
+  });}catch(e){if(live.current){if(physicalCommand(op)&&!physicalRetained){setCustodyHold(true);setProblem('Unresolved physical custody: recovery could not be persisted. No new command may be sent. Do not perform or repeat any physical effect. Obtain supervisor reconciliation.');}else setProblem(e instanceof ApiError?reason(e):e instanceof Error?e.message:'Unknown outcome. Review retained command.');if(e instanceof ApiError&&(e.status===401||e.status===403))onError(e);}}
   finally{active.current=false;if(live.current){setBusy(false);void load();}}
   return result;
  }
- const notice=<>{problem&&<div className="notice" role="alert">{problem}</div>}{!ready&&<div className="notice">Checking durable command recovery. New writes blocked.</div>}{conflict&&<div className="notice"><strong>Refresh and review the refused command before proceeding.</strong><button className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>Retained operation: {pending.op.module}/{pending.op.path}. Recheck only the identical server request; never repeat cash exchange, payout, delivery or other physical action. If access or custody changed, obtain supervised reconciliation.</p><button className="secondary" disabled={busy||!ready} onClick={()=>void submit(pending.op,true)}>Recheck exact request</button></div>}</>;
- return{submit,blocked:!ready||busy||!!pending||conflict,notice};
+ const notice=<>{problem&&<div className="notice" role="alert">{problem}</div>}{!ready&&<div className="notice">Checking durable command recovery. New writes blocked.</div>}{custodyHold&&<div className="notice" role="alert"><strong>Unresolved physical custody — new writes blocked.</strong><p>Storage or session locking failed before the completion could be retained. This hold is local to this workspace; after restart the server pending intent must still be independently reconciled. Do not repeat the effect.</p></div>}{conflict&&<div className="notice"><strong>Refresh and review the refused command before proceeding.</strong><button className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>Retained operation: {pending.op.module}/{pending.op.path}. Recheck only the identical server request; never repeat cash exchange, payout, delivery or other physical action. If access or custody changed, obtain supervised reconciliation.</p><button className="secondary" disabled={busy||!ready} onClick={()=>void submit(pending.op,true)}>Recheck exact request</button></div>}</>;
+ return{submit,blocked:!ready||busy||!!pending||conflict||custodyHold,notice};
 }

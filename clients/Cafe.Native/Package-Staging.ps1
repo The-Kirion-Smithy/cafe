@@ -23,6 +23,8 @@ if($Platform -eq 'Android'){
   if(!(Test-Path -LiteralPath $env:CAFE_STAGE_KEYSTORE -PathType Leaf) -or !(Test-Path -LiteralPath $env:CAFE_STAGE_APKSIGNER -PathType Leaf)){throw 'Approved signing tool or keystore unavailable.'}
   if($env:CAFE_STAGE_CERT_SHA256 -notmatch '^[a-fA-F0-9]{64}$'){throw 'Expected signing certificate SHA-256 is invalid.'}
 }
+$workload=if($Platform -eq 'Windows'){'maui-windows'}else{'maui-android'}
+& (Join-Path $PSScriptRoot 'Assert-NativeToolchain.ps1') -Workload $workload
 New-Item -ItemType Directory -Path $out | Out-Null
 $publish=Join-Path $out 'publish'
 $tfm=if($Platform -eq 'Windows'){'net10.0-windows10.0.19041.0'}else{'net10.0-android'}
@@ -32,8 +34,8 @@ if($Platform -eq 'Windows'){
 }else{
   $arguments+=@('-p:AndroidPackageFormats=apk','-p:AndroidKeyStore=true',"-p:AndroidSigningKeyStore=$env:CAFE_STAGE_KEYSTORE","-p:AndroidSigningKeyAlias=$env:CAFE_STAGE_KEY_ALIAS",'-p:AndroidSigningKeyPass=env:CAFE_STAGE_KEY_PASS','-p:AndroidSigningStorePass=env:CAFE_STAGE_STORE_PASS')
 }
-& dotnet @arguments
-if($LASTEXITCODE -ne 0){throw 'Native publish failed.'}
+Push-Location $PSScriptRoot
+try { & dotnet @arguments; if($LASTEXITCODE -ne 0){throw 'Native publish failed.'} } finally { Pop-Location }
 $basename="cafe-stage-$Platform-$Version-$BuildNumber-$($head.Substring(0,12))"
 if($Platform -eq 'Windows'){
   if(!(Test-Path -LiteralPath (Join-Path $publish 'Cafe.Native.exe') -PathType Leaf)){throw 'Expected Windows executable unavailable.'}
@@ -52,4 +54,4 @@ if($Platform -eq 'Windows'){
   $kind='Android staging-signed APK; installation not verified'
 }
 $hash=(Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
-[ordered]@{sourceSha=$head;platform=$Platform;version=$Version;buildNumber=$BuildNumber;package=[IO.Path]::GetFileName($package);sha256=$hash;classification=$kind;installationVerified=$false;operationalAcceptance=$false} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'package-evidence.json')
+[ordered]@{sourceSha=$head;sdk='10.0.404';workloadSet='10.0.404';platform=$Platform;version=$Version;buildNumber=$BuildNumber;package=[IO.Path]::GetFileName($package);sha256=$hash;classification=$kind;installationVerified=$false;operationalAcceptance=$false} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'package-evidence.json')
