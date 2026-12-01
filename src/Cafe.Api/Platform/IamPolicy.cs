@@ -12,7 +12,7 @@ public static class IamPolicy
  new("documents","read"),new("documents","issue"),new("documents","void"),new("documents","reprint"),
 #endif
 #if CAFE_SALES_RECOVERY_V2
- new("sales","delivery-custody-review"),new("sales","delivery-custody-approve"),new("sales","delivery-custody-resolve"),new("sales","drawer-recovery-review"),
+ new("sales","delivery-custody-review"),new("sales","delivery-custody-approve"),new("sales","delivery-custody-resolve"),new("sales","drawer-recovery-review"),new("sales","drawer-recovery-approve"),new("sales","drawer-recovery-resolve"),
 #endif
 #if CAFE_SALES_RECOVERY
  new("sales","delivery-recover"),new("sales","physical-recovery-review"),
@@ -50,6 +50,12 @@ public static class IamPolicy
  {
   // Direct grants exist for synthetic/internal module fixtures. HTTP sessions require a persisted named user.
   var user=await db.Users.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==actor,ct);
+  if(feature=="sales" && action is ("drawer-recovery-approve" or "drawer-recovery-resolve"))
+  {
+   if(user is null || !Catalog.Contains(new(feature,action)) || !await HistoricalAuthorityFence.InstalledAsync(db,ct))return false;
+   return await (from a in db.RoleAssignments from p in db.RolePermissions
+    where a.ActorId==actor && a.BranchId==branch && p.BranchId==branch && p.RoleId==a.RoleId && p.Feature==feature && p.Action==action select p).AnyAsync(ct);
+  }
   if(user is null) return await db.Grants.AnyAsync(g=>g.ActorId==actor && g.BranchId==branch && g.Feature==feature && g.Action==action,ct);
   if(!Catalog.Contains(new(feature,action))) return false;
   if(user.IsOwner) return true;

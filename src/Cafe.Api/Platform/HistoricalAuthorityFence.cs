@@ -10,10 +10,13 @@ internal static class HistoricalAuthorityFence
  internal static bool Dedicated(BranchScope scope) =>
   scope.Feature=="sales" && scope.Action is ("drawer-recovery-approve" or "drawer-recovery-resolve");
 
+ internal static Task<bool> InstalledAsync(CafeDbContext db,CancellationToken ct)
+  => db.Database.SqlQuery<bool>($"SELECT (to_regclass('public.platform_historical_fence') IS NOT NULL) AS \"Value\"").SingleAsync(ct);
+
  internal static async Task<bool> AcquireAsync(CafeDbContext db,CancellationToken ct)
  {
   if(db.Database.CurrentTransaction is null)throw new InvalidOperationException("Authority fence requires transaction");
-  var installed=await db.Database.SqlQuery<bool>($"SELECT (to_regclass('public.platform_historical_fence') IS NOT NULL) AS \"Value\"").SingleAsync(ct);
+  var installed=await InstalledAsync(db,ct);
   if(!installed)return false;
   // Do not swallow missing-function, permission or serialization errors.
   await db.Database.ExecuteSqlRawAsync("SELECT public.historical_fence_begin()",ct);

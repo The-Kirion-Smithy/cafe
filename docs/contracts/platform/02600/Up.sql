@@ -291,8 +291,8 @@ REVOKE ALL ON FUNCTION public.historical_plan(public.erp_drawer_mapping_evidence
 
 -- Approval consumption is one guarded transition; only the server-side caller
 -- receives this function capability, never the ordinary cafe_runtime role.
-CREATE FUNCTION public.historical_consume(b uuid,ap_id uuid,op uuid,review uuid,resolution uuid,executor uuid,session_id uuid,expected_r bigint,plan text,command text)
-RETURNS TABLE(consumed_at timestamptz,consumed_xid xid8)
+CREATE FUNCTION public.historical_validate(b uuid,ap_id uuid,op uuid,review uuid,resolution uuid,executor uuid,session_id uuid,expected_r bigint,plan text,command text)
+RETURNS timestamptz
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 DECLARE a public.sales_drawer_recovery_approval%ROWTYPE; m public.erp_drawer_mapping_evidence%ROWTYPE;
  r public.sales_drawer_recovery_review%ROWTYPE; d public.sales_drawer_operation%ROWTYPE; sh public.sales_shift%ROWTYPE;
@@ -330,6 +330,15 @@ BEGIN
  OR EXISTS(SELECT 1 FROM public.sales_cash_movement x WHERE x.branch_id=b AND x.source_id=op)
  OR EXISTS(SELECT 1 FROM public.erp_journal x WHERE x.branch_id=b AND (x.source_event_id=op OR x.subject_id=op))
  THEN RAISE EXCEPTION 'Historical recovery consume refused'; END IF;
+ RETURN t;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_validate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,text,text) FROM PUBLIC;
+CREATE FUNCTION public.historical_consume(b uuid,ap_id uuid,op uuid,review uuid,resolution uuid,executor uuid,session_id uuid,expected_r bigint,plan text,command text)
+RETURNS TABLE(consumed_at timestamptz,consumed_xid xid8)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE t timestamptz;
+BEGIN
+ t:=public.historical_validate(b,ap_id,op,review,resolution,executor,session_id,expected_r,plan,command);
  UPDATE public.sales_drawer_recovery_approval x SET consumed_at=t,consumed_xid=pg_current_xact_id() WHERE x.branch_id=b AND x.approval_id=ap_id AND x.consumed_at IS NULL;
  IF NOT FOUND THEN RAISE EXCEPTION 'Approval already consumed'; END IF;
  RETURN QUERY SELECT t,pg_current_xact_id();
@@ -637,3 +646,186 @@ CREATE OR REPLACE FUNCTION sales_expense_posting_required() RETURNS trigger LANG
  THEN RAISE EXCEPTION 'Applied expense requires atomic approved accounting posting'; END IF;
  RETURN NULL;
  END; $$;
+
+-- Historical preview reads a typed persisted mapping, never the current map.
+CREATE FUNCTION public.historical_preview(b uuid,actor uuid,session_id uuid,act text,op uuid,review uuid,resolution uuid,executor uuid,expected_r bigint)
+RETURNS TABLE(mapping_evidence_id uuid,mapping_digest text,original_approval_id uuid,original_approval_digest text,pending_intent_digest text,shift_id uuid,drawer_id uuid,terminal_id uuid,original_actor_id uuid,custody_epoch bigint,original_business_date date,kind text,reason text,amount_centavos bigint,direction text,review_digest text,period_id uuid,period_version bigint,debit_account_id uuid,credit_account_id uuid,drawer_control_id uuid,plan_digest text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE m public.erp_drawer_mapping_evidence%ROWTYPE; r public.sales_drawer_recovery_review%ROWTYPE; d public.sales_drawer_operation%ROWTYPE;
+ sh public.sales_shift%ROWTYPE; p public.erp_period%ROWTYPE; a public.sales_drawer_recovery_approval%ROWTYPE; observer_session uuid; t timestamptz; n integer;
+BEGIN
+ IF act IS NULL OR act NOT IN ('drawer-recovery-review','drawer-recovery-approve','drawer-recovery-resolve') OR actor IS NULL OR session_id IS NULL OR resolution IS NULL OR executor IS NULL OR expected_r IS NULL THEN RAISE EXCEPTION 'Invalid historical preview identity'; END IF;
+ PERFORM public.historical_fence_begin();
+ PERFORM 1 FROM public.branches WHERE "Id"=b FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Branch absent'; END IF;
+ SELECT * INTO STRICT d FROM public.sales_drawer_operation x WHERE x.branch_id=b AND x.operation_id=op FOR UPDATE;
+ SELECT * INTO STRICT sh FROM public.sales_shift x WHERE x.branch_id=b AND x.shift_id=d.shift_id FOR UPDATE;
+ SELECT * INTO STRICT m FROM public.erp_drawer_mapping_evidence x WHERE x.branch_id=b AND x.operation_id=op FOR SHARE;
+ SELECT * INTO STRICT r FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.review_id=review FOR SHARE;
+ SELECT q.session_id INTO STRICT observer_session FROM public.platform_recovery_proof q WHERE q.branch_id=b AND q.action='drawer-recovery-review' AND q.source_id=review AND q.actor_id=r.observer_id AND q.resource=op::text;
+ SELECT * INTO STRICT p FROM public.erp_period x WHERE x.branch_id=b AND NOT x.locked AND m.original_business_date BETWEEN x.start_date AND x.end_date FOR UPDATE;
+ PERFORM 1 FROM public.erp_account x WHERE x.branch_id=b AND x.account_id IN(m.debit_account_id,m.credit_account_id) AND x.active ORDER BY x.account_id FOR SHARE;
+ GET DIAGNOSTICS n=ROW_COUNT;
+ t:=clock_timestamp();
+ IF n<>2 OR expected_r<m.v1 OR expected_r=9223372036854775807 OR d.state<>'Pending' OR sh.state<>'Open' OR sh.version<>expected_r
+ OR r.operation_id<>op OR r.shift_version<>expected_r OR r.intent_digest<>m.pending_intent_digest OR r.observation<>'Applied' OR r.observed_centavos IS DISTINCT FROM m.amount_centavos
+ OR r.observed_direction IS DISTINCT FROM CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END OR r.observed_effect_at IS NULL OR r.observed_effect_at<d.created_at OR r.observed_effect_at>r.created_at OR r.observed_effect_at>t
+ OR m.original_actor_id IN(actor,executor,r.observer_id) OR r.observer_id=executor
+ OR (act='drawer-recovery-review' AND actor<>r.observer_id) OR (act='drawer-recovery-approve' AND actor IN(executor,r.observer_id)) OR (act='drawer-recovery-resolve' AND actor<>executor)
+ OR NOT public.historical_named_session(b,actor,session_id,act,t)
+ OR NOT public.historical_named_session(b,r.observer_id,observer_session,'drawer-recovery-review',t)
+ OR NOT public.historical_named_grant(b,executor,'drawer-recovery-resolve')
+ OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_review x WHERE x.branch_id=b AND x.operation_id=op AND x.review_id<>review AND (x.observation='Discrepancy' OR x.created_at>=r.created_at))
+ OR EXISTS(SELECT 1 FROM public.sales_cash_movement x WHERE x.branch_id=b AND x.source_id=op)
+ OR EXISTS(SELECT 1 FROM public.erp_journal x WHERE x.branch_id=b AND (x.source_event_id=op OR x.subject_id=op))
+ THEN RAISE EXCEPTION 'Historical preview refused'; END IF;
+ a.resolution_id:=resolution;a.expected_shift_version:=expected_r;a.period_id:=p.period_id;a.period_version:=p.version;a.executor_id:=executor;
+ RETURN QUERY SELECT m.mapping_evidence_id,m.mapping_digest,m.original_approval_id,m.original_approval_digest,m.pending_intent_digest,m.shift_id,m.drawer_id,m.terminal_id,m.original_actor_id,m.custody_epoch,m.original_business_date,m.kind,m.reason,m.amount_centavos,CASE WHEN m.kind='CashIn' THEN 'In' ELSE 'Out' END,r.evidence_digest,p.period_id,p.version,m.debit_account_id,m.credit_account_id,m.drawer_control_id,public.historical_hash(public.historical_plan(m,r,a));
+END $$;
+REVOKE ALL ON FUNCTION public.historical_preview(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,bigint) FROM PUBLIC;
+
+-- Dedicated receipt classification is disjoint from existing RF01. A receipt
+-- cannot be admitted merely because an arbitrary generic mutation succeeded.
+CREATE TABLE public.platform_historical_mutation(
+ branch_id uuid NOT NULL,action text NOT NULL CHECK(action IN ('drawer-operation-intent','drawer-recovery-approve','drawer-recovery-resolve')),
+ source_id uuid NOT NULL,operation_id uuid NOT NULL,approval_id uuid,resolution_id uuid,
+ actor_id uuid NOT NULL,session_id uuid NOT NULL,resource text NOT NULL,key text NOT NULL,
+ command_json text NOT NULL CHECK(jsonb_typeof(command_json::jsonb)='object'),
+ request_digest text NOT NULL CHECK(request_digest~'^[A-F0-9]{64}$'),
+ result_json text NOT NULL CHECK(jsonb_typeof(result_json::jsonb)='object'),created_xid xid8 NOT NULL,
+ PRIMARY KEY(branch_id,action,source_id),UNIQUE(branch_id,action,key),
+ FOREIGN KEY(branch_id,operation_id) REFERENCES public.erp_drawer_mapping_evidence(branch_id,operation_id),
+ FOREIGN KEY(branch_id,operation_id,approval_id,resolution_id) REFERENCES public.sales_drawer_recovery_approval(branch_id,operation_id,approval_id,resolution_id),
+ FOREIGN KEY(branch_id,actor_id) REFERENCES public.branch_members,
+ FOREIGN KEY(session_id,actor_id) REFERENCES public.sessions("Id","ActorId"),
+ CHECK((action='drawer-operation-intent' AND approval_id IS NULL AND resolution_id IS NULL) OR (action<>'drawer-operation-intent' AND approval_id IS NOT NULL AND resolution_id IS NOT NULL)));
+CREATE UNIQUE INDEX historical_one_capture_receipt ON public.platform_historical_mutation(branch_id,operation_id) WHERE action='drawer-operation-intent';
+CREATE UNIQUE INDEX historical_one_resolution_receipt ON public.platform_historical_mutation(branch_id,operation_id) WHERE action='drawer-recovery-resolve';
+CREATE TRIGGER historical_mutation_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON public.platform_historical_mutation FOR EACH STATEMENT EXECUTE FUNCTION public.prevent_audit_mutation();
+REVOKE ALL ON public.platform_historical_mutation FROM PUBLIC;
+
+CREATE FUNCTION public.historical_resolution_payload(z public.sales_drawer_recovery_resolution,a public.sales_drawer_recovery_approval,m public.erp_drawer_mapping_evidence)
+RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,public AS $$
+ SELECT jsonb_build_object('operationId',z.operation_id,'resolutionId',z.resolution_id,'approvalId',z.approval_id,'reviewId',a.review_id,'movementId',z.movement_id,'journalId',z.journal_id,'shiftId',m.shift_id,'executorId',z.executor_id,'resultingShiftVersion',z.resulting_shift_version);
+$$;
+REVOKE ALL ON FUNCTION public.historical_resolution_payload(public.sales_drawer_recovery_resolution,public.sales_drawer_recovery_approval,public.erp_drawer_mapping_evidence) FROM PUBLIC;
+
+CREATE FUNCTION public.historical_bind_receipt(b uuid,act text,src uuid,actor uuid,session_id uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE m public.erp_drawer_mapping_evidence%ROWTYPE; a public.sales_drawer_recovery_approval%ROWTYPE; z public.sales_drawer_recovery_resolution%ROWTYPE;
+ cmd jsonb; expected jsonb; op uuid; ap uuid; res uuid;
+BEGIN
+ IF act IS NULL OR act NOT IN ('drawer-operation-intent','drawer-recovery-approve','drawer-recovery-resolve') OR src IS NULL OR actor IS NULL OR session_id IS NULL OR resource_id IS NULL OR request_key IS NULL OR raw IS NULL OR digest IS NULL OR result IS NULL OR public.rf01_hash(raw)<>digest THEN RAISE EXCEPTION 'Exact receipt command bytes required'; END IF;
+ cmd:=raw::jsonb;op:=(cmd->>'operationId')::uuid;
+ SELECT * INTO STRICT m FROM public.erp_drawer_mapping_evidence x WHERE x.branch_id=b AND x.operation_id=op;
+ IF act='drawer-operation-intent' THEN
+  IF actor<>m.original_actor_id OR session_id<>m.initiating_session_id OR resource_id<>m.shift_id::text OR m.created_xid IS DISTINCT FROM pg_current_xact_id()
+  OR cmd IS DISTINCT FROM jsonb_build_object('custody',jsonb_build_object('shiftId',m.shift_id,'terminalId',m.terminal_id,'epoch',m.custody_epoch,'version',m.v0),'operationId',op,'kind',m.kind,'amountCentavos',m.amount_centavos,'approvalId',m.original_approval_id,'reason',cmd->>'reason')
+  OR trim(cmd->>'reason') IS DISTINCT FROM m.reason
+  THEN RAISE EXCEPTION 'Exact prospective intent receipt required'; END IF;
+  expected:=jsonb_build_object('operationId',op,'shiftVersion',m.v1,'kind',m.kind,'amountCentavos',m.amount_centavos,'state','Pending','journalId',NULL);
+ ELSE
+  ap:=(cmd->>'approvalId')::uuid;res:=(cmd->>'resolutionId')::uuid;
+  SELECT * INTO STRICT a FROM public.sales_drawer_recovery_approval x WHERE x.branch_id=b AND x.approval_id=ap;
+  IF a.operation_id<>op OR a.resolution_id<>res OR resource_id<>op::text OR NOT public.historical_named_session(b,actor,session_id,act,clock_timestamp())
+  OR cmd IS DISTINCT FROM jsonb_build_object('operationId',op,'reviewId',a.review_id,'resolutionId',a.resolution_id,'approvalId',a.approval_id,'executorId',a.executor_id,'expectedShiftVersion',a.expected_shift_version,'planDigest',a.plan_digest,'commandDigest',a.command_digest)
+  THEN RAISE EXCEPTION 'Dedicated receipt identity mismatch'; END IF;
+  IF act='drawer-recovery-approve' THEN
+   IF src<>ap OR actor<>a.approver_id OR session_id<>a.approver_session_id OR a.created_xid IS DISTINCT FROM pg_current_xact_id() OR a.consumed_xid IS NOT NULL THEN RAISE EXCEPTION 'Exact issue receipt required'; END IF;
+   expected:=jsonb_build_object('approvalId',ap,'operationId',op,'resolutionId',res,'planDigest',a.plan_digest,'commandDigest',a.command_digest);
+  ELSE
+   SELECT * INTO STRICT z FROM public.sales_drawer_recovery_resolution x WHERE x.branch_id=b AND x.resolution_id=res;
+   IF src<>res OR actor<>z.executor_id OR session_id<>z.executor_session_id OR z.created_xid IS DISTINCT FROM pg_current_xact_id() THEN RAISE EXCEPTION 'Exact terminal receipt required'; END IF;
+   expected:=public.historical_resolution_payload(z,a,m);
+  END IF;
+ END IF;
+ IF result::jsonb IS DISTINCT FROM expected THEN RAISE EXCEPTION 'Historical receipt result mismatch'; END IF;
+ INSERT INTO public.platform_historical_mutation VALUES(b,act,src,op,ap,res,actor,session_id,resource_id,request_key,raw,digest,result,pg_current_xact_id());
+END $$;
+REVOKE ALL ON FUNCTION public.historical_bind_receipt(uuid,text,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;
+
+ALTER TABLE public.mutation_receipts ADD COLUMN historical_xid xid8;
+ALTER TABLE public.audit_entries ADD COLUMN historical_xid xid8;
+ALTER TABLE public.outbox ADD COLUMN historical_xid xid8;
+CREATE FUNCTION public.historical_mutation_tag() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+BEGIN
+ NEW.historical_xid:=NULL;
+ IF TG_TABLE_NAME='mutation_receipts' THEN
+ IF NEW."Operation" IN ('sales.drawer-operation-intent.drawer-operation-intent','sales.drawer-recovery-approve.drawer-recovery-approve','sales.drawer-recovery-resolve.drawer-recovery-resolve') THEN NEW.historical_xid:=pg_current_xact_id(); END IF;
+ ELSIF TG_TABLE_NAME='audit_entries' THEN
+ IF NEW."Feature"='sales' AND NEW."Action" IN ('drawer-operation-intent','drawer-recovery-approve','drawer-recovery-resolve') THEN NEW.historical_xid:=pg_current_xact_id(); END IF;
+ ELSE
+ IF NEW."Type"='sales.drawer-recovery-resolved' THEN NEW.historical_xid:=pg_current_xact_id(); END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_mutation_tag() FROM PUBLIC;
+CREATE TRIGGER historical_mutation_tag BEFORE INSERT ON public.mutation_receipts FOR EACH ROW EXECUTE FUNCTION public.historical_mutation_tag();
+CREATE TRIGGER historical_mutation_tag BEFORE INSERT ON public.audit_entries FOR EACH ROW EXECUTE FUNCTION public.historical_mutation_tag();
+CREATE TRIGGER historical_mutation_tag BEFORE INSERT ON public.outbox FOR EACH ROW EXECUTE FUNCTION public.historical_mutation_tag();
+
+CREATE FUNCTION public.historical_assert_receipt(b uuid,act text,src uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE p public.platform_historical_mutation%ROWTYPE;
+BEGIN
+ SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=b AND x.action=act AND x.source_id=src;
+ IF p.created_xid IS DISTINCT FROM pg_current_xact_id() OR public.rf01_hash(p.command_json)<>p.request_digest
+ OR (SELECT count(*) FROM public.mutation_receipts x WHERE x."BranchId"=b AND x."Operation"='sales.'||act||'.'||act AND x.historical_xid=p.created_xid)<>1
+ OR NOT EXISTS(SELECT 1 FROM public.mutation_receipts x WHERE x."BranchId"=b AND x."Operation"='sales.'||act||'.'||act AND x."ActorId"=p.actor_id AND x."SourceId"=src AND x."Resource"=p.resource AND x."Key"=p.key AND x."Digest"=p.request_digest AND x."Result"=p.result_json AND x.historical_xid=p.created_xid)
+ OR (SELECT count(*) FROM public.audit_entries x WHERE x."BranchId"=b AND x."Feature"='sales' AND x."Action"=act AND x.historical_xid=p.created_xid)<>2
+ OR NOT EXISTS(SELECT 1 FROM public.audit_entries x WHERE x."BranchId"=b AND x."ActorId"=p.actor_id AND x."Feature"='sales' AND x."Action"=act AND x."Entity"='mutation' AND x."EntityId"=p.resource AND x."Reason"=p.request_digest AND x."Correlation"=p.key AND x.historical_xid=p.created_xid)
+ OR NOT EXISTS(SELECT 1 FROM public.audit_entries x WHERE x."BranchId"=b AND x."ActorId"=p.actor_id AND x."Feature"='sales' AND x."Action"=act AND x."Entity"='sales.'||act AND x."EntityId"=p.resource AND x."Reason"='Authoritative transition' AND x."Correlation"=src::text AND x.historical_xid=p.created_xid)
+ THEN RAISE EXCEPTION 'Historical generic receipt/audit lineage mismatch'; END IF;
+ IF act='drawer-recovery-resolve' THEN
+  IF (SELECT count(*) FROM public.outbox x WHERE x."BranchId"=b AND x."Type"='sales.drawer-recovery-resolved' AND x.historical_xid=p.created_xid)<>1
+  OR NOT EXISTS(SELECT 1 FROM public.outbox x WHERE x."BranchId"=b AND x."Type"='sales.drawer-recovery-resolved' AND x."Payload"::jsonb=p.result_json::jsonb AND x.historical_xid=p.created_xid)
+  THEN RAISE EXCEPTION 'Historical resolution requires exact outbox'; END IF;
+ ELSE
+  IF EXISTS(SELECT 1 FROM public.outbox x WHERE x."BranchId"=b AND x.historical_xid=p.created_xid) THEN RAISE EXCEPTION 'Nonterminal historical phase has outbox effect'; END IF;
+ END IF;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_assert_receipt(uuid,text,uuid) FROM PUBLIC;
+
+CREATE FUNCTION public.historical_mutation_reverse() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE p public.platform_historical_mutation%ROWTYPE;
+BEGIN
+ IF TG_TABLE_NAME='platform_historical_mutation' THEN
+  p:=NEW;
+ ELSIF TG_TABLE_NAME='erp_drawer_mapping_evidence' THEN
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW.branch_id AND x.operation_id=NEW.operation_id AND x.action='drawer-operation-intent';
+ ELSIF TG_TABLE_NAME='sales_drawer_recovery_approval' THEN
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW.branch_id AND x.action='drawer-recovery-approve' AND x.source_id=NEW.approval_id;
+ ELSIF TG_TABLE_NAME='sales_drawer_recovery_resolution' THEN
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW.branch_id AND x.action='drawer-recovery-resolve' AND x.source_id=NEW.resolution_id;
+ ELSIF TG_TABLE_NAME='mutation_receipts' THEN
+  IF NEW.historical_xid IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW."BranchId" AND x.source_id=NEW."SourceId" AND NEW."Operation"='sales.'||x.action||'.'||x.action AND x.actor_id=NEW."ActorId" AND x.key=NEW."Key" AND x.resource=NEW."Resource" AND x.request_digest=NEW."Digest" AND x.result_json=NEW."Result";
+ ELSIF TG_TABLE_NAME='audit_entries' THEN
+  IF NEW.historical_xid IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW."BranchId" AND x.action=NEW."Action" AND x.actor_id=NEW."ActorId" AND x.resource=NEW."EntityId"
+   AND ((NEW."Entity"='mutation' AND x.key=NEW."Correlation" AND x.request_digest=NEW."Reason") OR (NEW."Entity"='sales.'||x.action AND x.source_id::text=NEW."Correlation" AND NEW."Reason"='Authoritative transition'));
+ ELSE
+  IF NEW.historical_xid IS NULL THEN RETURN NULL; END IF;
+  SELECT * INTO STRICT p FROM public.platform_historical_mutation x WHERE x.branch_id=NEW."BranchId" AND x.action='drawer-recovery-resolve' AND x.source_id::text=NEW."Payload"::jsonb->>'resolutionId' AND x.result_json::jsonb=NEW."Payload"::jsonb;
+ END IF;
+ PERFORM public.historical_assert_receipt(p.branch_id,p.action,p.source_id);
+ IF p.action='drawer-operation-intent' AND NOT EXISTS(SELECT 1 FROM public.erp_drawer_mapping_evidence m WHERE m.branch_id=p.branch_id AND m.operation_id=p.operation_id AND m.created_xid=p.created_xid) THEN RAISE EXCEPTION 'Orphan capture receipt'; END IF;
+ IF p.action='drawer-recovery-approve' AND NOT EXISTS(SELECT 1 FROM public.sales_drawer_recovery_approval a WHERE a.branch_id=p.branch_id AND a.approval_id=p.approval_id AND a.created_xid=p.created_xid) THEN RAISE EXCEPTION 'Orphan issue receipt'; END IF;
+ IF p.action='drawer-recovery-resolve' THEN PERFORM public.historical_assert_resolution(p.branch_id,p.operation_id); END IF;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION public.historical_mutation_reverse() FROM PUBLIC;
+DO $$ DECLARE t text; BEGIN
+ FOREACH t IN ARRAY ARRAY['platform_historical_mutation','erp_drawer_mapping_evidence','sales_drawer_recovery_approval','sales_drawer_recovery_resolution','mutation_receipts','audit_entries','outbox'] LOOP
+ EXECUTE format('CREATE CONSTRAINT TRIGGER historical_mutation_reverse AFTER INSERT ON public.%I DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.historical_mutation_reverse()',t);
+ END LOOP;
+END $$;
+
+CREATE FUNCTION public.historical_replay(b uuid,act text,src uuid,actor uuid,session_id uuid,resource_id text,request_key text,raw text,digest text,result text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+ SELECT public.historical_named_session(b,actor,session_id,act,clock_timestamp())
+ AND EXISTS(SELECT 1 FROM public.platform_historical_mutation x JOIN public.mutation_receipts r ON r."BranchId"=x.branch_id AND r."SourceId"=x.source_id AND r."Operation"='sales.'||x.action||'.'||x.action AND r.historical_xid=x.created_xid
+ WHERE x.branch_id=b AND x.action=act AND x.source_id=src AND x.actor_id=actor AND x.resource=resource_id AND x.key=request_key AND x.command_json=raw AND x.request_digest=digest AND x.result_json=result);
+$$;
+REVOKE ALL ON FUNCTION public.historical_replay(uuid,text,uuid,uuid,uuid,text,text,text,text,text) FROM PUBLIC;

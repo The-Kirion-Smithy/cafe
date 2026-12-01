@@ -26,9 +26,15 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
    throw new ArgumentException("Invalid mutation identity");
   var op = scope.Feature + "." + scope.Action + "." + identity.Operation;
   var recovery=scope.Feature=="sales" && scope.Action is ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review");
-  if(recovery && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))
+  var dedicated=HistoricalAuthorityFence.Dedicated(scope);
+  if((recovery||dedicated) && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))
    throw new ArgumentException("Canonical recovery command required");
   return ExecuteAsync(scope,async(w,token)=>{
+   var installed=await HistoricalAuthorityFence.InstalledAsync(db,token);
+   var capture=installed && scope.Feature=="sales" && scope.Action=="drawer-operation-intent";
+   if(capture && (identity.RecoveryCommandJson is null || SessionTokens.Digest(identity.RecoveryCommandJson)!=identity.Digest))throw new ArgumentException("Exact original intent command required");
+   if(installed && scope.Feature=="sales" && scope.Action=="drawer-recovery-review" && Guid.TryParse(identity.Resource,out var drawerOperation) && await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM erp_drawer_mapping_evidence WHERE branch_id={scope.BranchId} AND operation_id={drawerOperation}) AS \"Value\"").SingleAsync(token))await HistoricalAuthorityFence.RequireNamedAsync(db,scope,token);
+   if((capture||dedicated)&&identity.Operation!=scope.Action)throw new ArgumentException("Exact historical mutation classification required");
    var matches = await db.Receipts.AsNoTracking().Where(r=>r.BranchId==scope.BranchId && r.Operation==op && (r.Key==identity.Key || r.SourceId==identity.SourceId)).ToListAsync(token);
    if(matches.Count>1) throw new MutationConflictException();
    if(matches.Count==1)
@@ -45,6 +51,8 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
     }
     if(recovery && !await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_proof WHERE branch_id={scope.BranchId} AND action={scope.Action} AND source_id={identity.SourceId} AND actor_id={scope.ActorId} AND command_json={identity.RecoveryCommandJson} AND command_digest={identity.Digest} AND result_json={prior.Result}) AS \"Value\"").SingleAsync(token))
      throw new UnauthorizedAccessException("Historical recovery receipt not eligible for replay");
+    if(dedicated && !await db.Database.SqlQuery<bool>($"SELECT public.historical_replay({scope.BranchId},{scope.Action},{identity.SourceId},{scope.ActorId},{scope.SessionId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{prior.Result}) AS \"Value\"").SingleAsync(token))
+     throw new UnauthorizedAccessException("Dedicated historical receipt not eligible for replay");
     return new MutationOutcome(prior.Result,true);
    }
    var result=await operation(w,token);
@@ -55,6 +63,8 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
     if(w.RecoveryEvidenceJson is null)throw new InvalidOperationException("Recovery evidence binding required");
     await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_proof(branch_id,action,source_id,actor_id,session_id,resource,key,command_json,command_digest,evidence_json,intent_json,result_json) VALUES({scope.BranchId},{scope.Action},{identity.SourceId},{scope.ActorId},{scope.SessionId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{w.RecoveryEvidenceJson},{w.RecoveryIntentJson},{result})",token);
    }
+   if(capture||dedicated)
+    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT public.historical_bind_receipt({scope.BranchId},{scope.Action},{identity.SourceId},{scope.ActorId},{scope.SessionId},{identity.Resource},{identity.Key},{identity.RecoveryCommandJson},{identity.Digest},{result})",token);
    db.Receipts.Add(new(scope.BranchId,op,identity.Key,identity.Digest,result,scope.ActorId,identity.Resource,identity.SourceId));
    w.AppendAudit("mutation",identity.Resource,identity.Digest,identity.Key);
    return new MutationOutcome(result,false);
@@ -82,7 +92,7 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
    await db.SaveChangesAsync(ct);
    // Evaluate deferred recovery lineage before COMMIT, so a refusal rolls back
    // on a still-active transaction and retains the original PostgreSQL error.
-   if(scope.Feature=="sales" && scope.Action is ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review"))
+   if(HistoricalAuthorityFence.Dedicated(scope) || (scope.Feature=="sales" && (scope.Action is ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review") || historicalSchema && scope.Action=="drawer-operation-intent")))
     await db.Database.ExecuteSqlRawAsync("SET CONSTRAINTS ALL IMMEDIATE",ct);
    await tx.CommitAsync(ct);
    return result;

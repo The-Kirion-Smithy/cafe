@@ -3,6 +3,26 @@ DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM public.erp_drawer_mapping_evidence) OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_approval) OR EXISTS(SELECT 1 FROM public.sales_drawer_recovery_resolution)
  THEN RAISE EXCEPTION 'Historical accounting evidence exists; restore verified backup'; END IF;
 END $$;
+
+DROP FUNCTION public.historical_replay(uuid,text,uuid,uuid,uuid,text,text,text,text,text);
+DO $$ DECLARE t text; BEGIN
+ FOREACH t IN ARRAY ARRAY['platform_historical_mutation','erp_drawer_mapping_evidence','sales_drawer_recovery_approval','sales_drawer_recovery_resolution','mutation_receipts','audit_entries','outbox'] LOOP
+ EXECUTE format('DROP TRIGGER historical_mutation_reverse ON public.%I',t);
+ END LOOP;
+END $$;
+DROP FUNCTION public.historical_mutation_reverse();
+DROP FUNCTION public.historical_assert_receipt(uuid,text,uuid);
+DROP TRIGGER historical_mutation_tag ON public.outbox;
+DROP TRIGGER historical_mutation_tag ON public.audit_entries;
+DROP TRIGGER historical_mutation_tag ON public.mutation_receipts;
+DROP FUNCTION public.historical_mutation_tag();
+ALTER TABLE public.outbox DROP COLUMN historical_xid;
+ALTER TABLE public.audit_entries DROP COLUMN historical_xid;
+ALTER TABLE public.mutation_receipts DROP COLUMN historical_xid;
+DROP FUNCTION public.historical_bind_receipt(uuid,text,uuid,uuid,uuid,text,text,text,text,text);
+DROP FUNCTION public.historical_resolution_payload(public.sales_drawer_recovery_resolution,public.sales_drawer_recovery_approval,public.erp_drawer_mapping_evidence);
+DROP TABLE public.platform_historical_mutation;
+DROP FUNCTION public.historical_preview(uuid,uuid,uuid,text,uuid,uuid,uuid,uuid,bigint);
 CREATE OR REPLACE FUNCTION sales_require_drawer_finance() RETURNS trigger LANGUAGE plpgsql AS $
  BEGIN
  IF NEW.finance_required AND NEW.state='Applied' AND NOT EXISTS(SELECT 1 FROM erp_journal j JOIN sales_approval a ON a.branch_id=j.branch_id AND a.approval_id=j.approval_id
@@ -51,6 +71,7 @@ DROP TRIGGER historical_capture_anchor ON public.sales_drawer_operation;
 DROP TRIGGER historical_capture_anchor ON public.erp_drawer_mapping_evidence;
 DROP FUNCTION public.historical_capture_anchor();
 DROP FUNCTION public.historical_consume(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,text,text);
+DROP FUNCTION public.historical_validate(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,text,text);
 DROP FUNCTION public.historical_command(public.sales_drawer_recovery_approval);
 DROP FUNCTION public.historical_plan(public.erp_drawer_mapping_evidence,public.sales_drawer_recovery_review,public.sales_drawer_recovery_approval);
 DROP TABLE public.sales_drawer_recovery_resolution;
