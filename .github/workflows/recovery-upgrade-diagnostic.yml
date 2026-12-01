@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [completed, pending]
+        case: [completed, pending, legacy-continuation, fresh-canonical]
     services:
       postgres:
         image: postgres:17
@@ -90,6 +90,22 @@ jobs:
           export CAFE_QUALIFICATION_PID=$!
           curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
           python3 deploy/qualification-recovery-upgrade.py verify "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/result.txt
+          if [[ "$RF_UPGRADE_CASE" == legacy-continuation || "$RF_UPGRADE_CASE" == fresh-canonical ]]; then
+            python3 deploy/qualification-recovery-continuation.py execute "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/continuation.txt
+          fi
+          if [[ "$RF_UPGRADE_CASE" == fresh-canonical ]]; then
+            kill "$CAFE_QUALIFICATION_PID"
+            wait "$CAFE_QUALIFICATION_PID" || true
+            PGDATABASE=cafe_qualification bash deploy/verify-fresh-recovery-upgrade-ci.sh "$PWD/../evidence-rf-upgrade" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/fresh-restore.txt
+            dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=false -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/recovery-ordinary"
+            mkdir -m 700 "$RUNNER_TEMP/recovery-keys"
+            export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/recovery-keys"
+            unset CAFE_WEB_ROOT CAFE_QUALIFICATION_ACK CAFE_QUALIFICATION_BUSINESS CAFE_QUALIFICATION_WEB_ROOT
+            ulimit -c 0
+            if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-rf-upgrade/restored-startup.log 2>&1; then exit 1; fi
+            grep -q 'Production database recovery hold refused startup after privilege and schema verification.' ../evidence-rf-upgrade/restored-startup.log
+            echo "Fresh canonical upgraded populated restore ordinary startup refused under hold PASS" | tee -a ../evidence-rf-upgrade/fresh-restore.txt
+          fi
           rm "$RF_UPGRADE_STATE"
       - name: Capture synthetic successor host log
         if: always()

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 def uid():return str(uuid4())
 phase,case,statefile=sys.argv[1:]
-assert case in ("completed","pending")
+assert case in ("completed","pending","legacy-continuation","fresh-canonical")
 state=Path(statefile)
 if phase=="instrument":
     # Instrument the pinned legacy TEST only, not the legacy runtime or migration.
@@ -25,10 +25,17 @@ if phase=="instrument":
     marker='    post(manager,"delivery-custody-approve",approval,payload=env(approval,aid))'
     assert s.count(marker)==1
     s=s.replace(marker,marker+'''
-    if os.environ["RF_UPGRADE_CASE"]=="pending":
+    if os.environ["RF_UPGRADE_CASE"] in ("pending","fresh-canonical"):
         assert db(f"SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id='{branch}' AND approval_id='{aid}' AND consumed_at IS NULL AND expires_at>now()")=="1"
         print("Real 02400 pending dispatch review and independent live approval captured")
         return''')
+    stop='    post(manager,"delivery-recover",'
+    assert s.count(stop)==1
+    s=s.replace(stop,'''    if os.environ["RF_UPGRADE_CASE"]=="legacy-continuation":
+        assert db(f"SELECT state||'|'||version::text FROM sales_delivery WHERE branch_id='{branch}' AND sale_id='{sale}'")=="Failed|4"
+        print("Real 02400 terminal Failed retained before any continuation")
+        return
+'''+stop)
     path.write_text(s)
     sys.exit(0)
 http=runpy.run_path("deploy/qualification-http.py")
@@ -61,8 +68,8 @@ def sql_refused(sql,msg):
 if phase=="snapshot":
     assert len(registry())==24 and registry()[-1].startswith("20261130002400")
     assert db("SELECT to_regclass('platform_recovery_proof') IS NULL")=="t"
-    assert len(records)==(4 if case=="completed" else 2)
-    expected=[1,1,1,1] if case=="completed" else [1,1,0,0]
+    assert len(records)=={"completed":4,"pending":2,"legacy-continuation":3,"fresh-canonical":2}[case]
+    expected={"completed":[1,1,1,1],"pending":[1,1,0,0],"legacy-continuation":[1,1,1,0],"fresh-canonical":[1,1,0,0]}[case]
     assert list(counts().values())==expected,counts()
     assert int(db(f"""SELECT count(*) FROM mutation_receipts WHERE "BranchId"='{branch}' AND recovery_xid IS NOT NULL"""))==len(records)
     old.update(hashes=stamp(),counts=counts(),registry=registry())
@@ -92,7 +99,7 @@ elif phase=="verify":
     for t,col,msg in (("sales_delivery_recovery_review","review_id","Recovery evidence immutable"),("sales_delivery_recovery_approval","approval_id","Recovery approval immutable"),("sales_delivery_recovery_resolution","resolution_id","Recovery resolution immutable"),("sales_drawer_recovery_review","review_id","Recovery evidence immutable")):
         if old["counts"][t]:
             sql_refused(f"DELETE FROM {t} WHERE branch_id='{branch}'",msg)
-    if case=="pending":
+    if case in ("pending","fresh-canonical"):
         approval=next(r["payload"]["command"] for r in records if r["action"]=="delivery-custody-approve")
         cmd=approval["command"]
         aid=approval["approvalId"]
@@ -108,13 +115,16 @@ elif phase=="verify":
         assert db(f"SELECT state FROM sales_delivery WHERE branch_id='{branch}' AND sale_id='{cmd['saleId']}'")=="Dispatched"
         assert db(f"SELECT count(*) FROM sales_delivery_recovery_approval WHERE branch_id='{branch}' AND approval_id='{aid}' AND consumed_at IS NULL")=="1"
         print("Still-current legacy review/approval cannot authorize fresh approval or resolution; no consumption or delivery change")
-    else:
+    elif case=="completed":
         drawer=next(r["payload"]["command"] for r in records if r["action"]=="drawer-recovery-review")
         op=drawer["operationId"]
         assert db(f"SELECT state FROM sales_drawer_operation WHERE branch_id='{branch}' AND operation_id='{op}'")=="Pending"
         assert db(f"SELECT count(*) FROM sales_cash_movement WHERE branch_id='{branch}' AND source_id='{op}'")=="0"
         assert db(f"SELECT count(*) FROM erp_journal WHERE branch_id='{branch}' AND source_event_id='{op}'")=="0"
         print("Historical completed dispatch and pending drawer preserved; no drawer completion or accounting posting")
+    if case=="legacy-continuation":
+        cmd=next(r["payload"]["command"] for r in records if r["action"]=="delivery-custody-resolve")
+        assert db(f"SELECT state||'|'||version::text FROM sales_delivery WHERE branch_id='{branch}' AND sale_id='{cmd['saleId']}'")=="Failed|4"
     assert stamp()==old["hashes"] and db("SELECT count(*) FROM platform_recovery_proof")=="0"
     print("RF upgrade PASS",case,": populated 02400 -> 02500, exact legacy refusal, immutable evidence, no fabricated proof or finance effects")
 else:raise AssertionError(phase)
