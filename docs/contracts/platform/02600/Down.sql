@@ -94,6 +94,7 @@ DROP FUNCTION public.historical_plan(public.erp_drawer_mapping_evidence,public.s
 DROP TABLE public.sales_drawer_recovery_resolution;
 DROP TABLE public.sales_drawer_recovery_approval;
 DROP FUNCTION public.historical_capture(uuid,uuid,uuid,uuid,uuid,bigint,text,text,text,text);
+DROP FUNCTION public.historical_preflight_capture(uuid,uuid,uuid,uuid,bigint,text);
 DROP TRIGGER zz_historical_original_tag ON public.sales_drawer_operation;
 DROP TRIGGER zz_historical_original_tag ON public.sales_approval;
 DROP FUNCTION public.historical_original_tag();
