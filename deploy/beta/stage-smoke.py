@@ -1,5 +1,5 @@
 """Disposable D27 staging, actual HTTPS named operators and independent DB oracles."""
-import importlib.util, os, ssl, urllib.request, http.cookiejar, subprocess
+import importlib.util, os, ssl, urllib.request, http.cookiejar, subprocess, http.client, json, time, signal, socket, atexit
 from pathlib import Path
 spec=importlib.util.spec_from_file_location("existing",Path(__file__).resolve().parents[1]/"qualification-http.py")
 q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
@@ -60,9 +60,43 @@ assert intent["changeCentavos"]==2000
 sale(cashier,"count",{"custody":cur(),"actualCentavos":30000},409)
 assert row()["pendingExchange"]["exchangeId"]==exchange and kitchen.call(root+"/kitchen-queue")==[]
 complete=env({"custody":cur(),"saleId":order,"saleVersion":row()["version"],"exchangeId":exchange})
-first=cashier.call(root+"/cash-complete","POST",complete)
+# Transmit the exact HTTP request, never read its response. Observe the independent
+# committed receipt, discard the connection, restart the actual server, then replay.
+conn=http.client.HTTPSConnection("localhost",5443,context=ssl.create_default_context(cafile=os.environ["STAGE_CA"]),timeout=10)
+headers={"Content-Type":"application/json","X-CSRF-TOKEN":cashier.token,"Cookie":"; ".join(f"{c.name}={c.value}" for c in cashier.jar)}
+conn.request("POST",root+"/cash-complete",body=json.dumps(complete).encode(),headers=headers)
+key=complete["request"]["key"]
+for _ in range(60):
+    if db(f"""SELECT count(*) FROM mutation_receipts WHERE "BranchId"='{branch}' AND "Key"='{key}' AND "Operation"='sales.cash-complete.cash-complete'""")=="1":break
+    time.sleep(.25)
+else:raise AssertionError("Lost-response request did not commit")
+conn.close()
+os.kill(int(os.environ["STAGE_SERVER_PID"]),signal.SIGTERM)
+for _ in range(80):
+    try:
+        with socket.create_connection(("127.0.0.1",5443),timeout=.2):pass
+    except OSError:break
+    time.sleep(.25)
+else:raise AssertionError("Old server did not stop")
+server_env=dict(os.environ);server_env.pop("CAFE_BOOTSTRAP_PASSWORD",None)
+with open(os.environ["STAGE_HOST_LOG"],"a") as log:
+    restarted=subprocess.Popen(["dotnet",os.environ["STAGE_SERVER_DLL"]],stdout=log,stderr=subprocess.STDOUT,env=server_env)
+def stop():
+    if restarted.poll() is None:
+        restarted.terminate()
+        restarted.wait(timeout=10)
+atexit.register(stop)
+for _ in range(80):
+    if restarted.poll() is not None:raise AssertionError("Restarted server exited")
+    try:
+        with urllib.request.urlopen("https://localhost:5443/health/ready",context=ssl.create_default_context(cafile=os.environ["STAGE_CA"]),timeout=1) as res:
+            if res.status==200:break
+    except OSError:time.sleep(.25)
+else:raise AssertionError("Restarted server not ready")
 second=cashier.call(root+"/cash-complete","POST",complete)
-assert not first["replayed"] and second["replayed"] and first["result"]==second["result"]
+third=cashier.call(root+"/cash-complete","POST",complete)
+assert second["replayed"] and third["replayed"] and second["result"]==third["result"]
+print("Committed response discarded; same named session, paired device and exact receipt replay after actual server restart PASS")
 assert row()["paidCentavos"]==20000
 ticket=kitchen.call(root+"/kitchen-queue")[0]
 sale(kitchen,"kitchen-ack",{"saleId":order,"version":row()["version"],"outboxId":ticket["outboxId"]})

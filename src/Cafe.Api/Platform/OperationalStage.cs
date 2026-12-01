@@ -1,5 +1,6 @@
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.DataProtection;
 using Npgsql;
 using System.Text.Json;
 using Microsoft.AspNetCore.Routing;
@@ -13,6 +14,9 @@ public static class OperationalStage
   if(!builder.Environment.IsEnvironment("OperationalStaging")||builder.Configuration["CAFE_OPERATIONAL_STAGING_ACK"]!="synthetic-only"||c.Host is not ("127.0.0.1" or "localhost")||c.Database!="cafe_beta_stage"||c.Username!="cafe_beta_stage_runtime"||string.IsNullOrWhiteSpace(c.Password)||args.Contains("--migrate")||args.Contains("--bootstrap-owner")||builder.Configuration["CAFE_HOST_MODE"]!=null||builder.Configuration["CAFE_QUALIFICATION_TERMINAL"]!=null||builder.Configuration["CAFE_BOOTSTRAP_USERNAME"]!=null)
    throw new InvalidOperationException("Operational staging requires separate loopback nonowner synthetic database; no maintenance or qualification mode.");
   if(string.IsNullOrWhiteSpace(builder.Configuration["Kestrel:Certificates:Default:Path"]))throw new InvalidOperationException("Staging HTTPS certificate required");
+  var keys=builder.Configuration["CAFE_STAGE_KEYS"];
+  if(string.IsNullOrWhiteSpace(keys)||!Path.IsPathFullyQualified(keys)||!Directory.Exists(keys))throw new InvalidOperationException("Existing absolute staging key directory required");
+  builder.Services.AddDataProtection().SetApplicationName("Cafe.Api.OperationalStaging").PersistKeysToFileSystem(new DirectoryInfo(keys));
   builder.WebHost.UseUrls("https://localhost:5443");
 #else
   if(builder.Environment.IsEnvironment("OperationalStaging")||builder.Configuration["CAFE_OPERATIONAL_STAGING_ACK"]!=null)throw new InvalidOperationException("Ordinary/qualification binary cannot run operational staging.");

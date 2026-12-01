@@ -81,7 +81,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f "$packet/QualificationDatabasePrepare.sql"
           psql -X -Atc 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY 1' > ../evidence-discovery/migrations-before.txt
           test "$(wc -l < ../evidence-discovery/migrations-before.txt)" = 25
-          pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/before.sql
+          docker run --rm --network host -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD postgres:17 pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/before.sql
           psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -a -f "$packet/Up.sql" 2>&1 | tee ../evidence-discovery/up.log
           psql -X -Atc "SELECT proname,pg_get_function_identity_arguments(oid) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname LIKE 'historical_%' ORDER BY 1" > ../evidence-discovery/functions.txt
           export CAFE_HISTORICAL_QUALIFICATION_PASSWORD="$(openssl rand -hex 32)"
@@ -92,7 +92,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -a -f "$packet/Down.sql" 2>&1 | tee ../evidence-discovery/down.log
           psql -X -Atc 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY 1' > ../evidence-discovery/migrations-after.txt
           diff -u ../evidence-discovery/migrations-before.txt ../evidence-discovery/migrations-after.txt
-          pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/after.sql
+          docker run --rm --network host -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD postgres:17 pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/after.sql
           # New pg_dump versions generate a random restrict token.
           sed -i '/^\\restrict /d;/^\\unrestrict /d' ../evidence-discovery/{before,after}.sql
           diff -u ../evidence-discovery/before.sql ../evidence-discovery/after.sql > ../evidence-discovery/schema-diff.txt
