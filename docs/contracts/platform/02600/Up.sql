@@ -94,7 +94,7 @@ CREATE TABLE public.erp_drawer_mapping_evidence(
  shift_id uuid NOT NULL,drawer_id uuid NOT NULL,terminal_id uuid NOT NULL,original_actor_id uuid NOT NULL,
  initiating_session_id uuid NOT NULL, original_approver_id uuid NOT NULL, original_approver_session_id uuid NOT NULL,
  custody_epoch bigint NOT NULL CHECK(custody_epoch>0),
- v0 bigint NOT NULL CHECK(v0>=0 AND v0<9223372036854775807), v1 bigint NOT NULL CHECK(v1=v0+1),
+ v0 bigint NOT NULL CHECK(v0>=1 AND v0<9223372036854775807), v1 bigint NOT NULL CHECK(v1=v0+1),
  original_business_date date NOT NULL,kind text NOT NULL CHECK(kind IN ('CashIn','CashOut','Drop','Expense')),
  amount_centavos bigint NOT NULL CHECK(amount_centavos>0),reason text NOT NULL CHECK(length(trim(reason)) BETWEEN 1 AND 500),
  posting_type text NOT NULL CHECK(posting_type=CASE kind WHEN 'CashIn' THEN 'drawer_cash_in' WHEN 'CashOut' THEN 'drawer_cash_out' WHEN 'Drop' THEN 'drawer_drop' WHEN 'Expense' THEN 'cash_expense' END),
@@ -186,7 +186,7 @@ BEGIN
  SELECT * INTO STRICT ctx FROM public.sales_approval_context x WHERE x.branch_id=b AND x.approval_id=approval;
  IF d.historical_intent_xid IS DISTINCT FROM pg_current_xact_id() OR ap.historical_consumed_xid IS DISTINCT FROM pg_current_xact_id()
  OR d.state<>'Pending' OR NOT d.finance_required OR d.actor_id<>a OR d.approval_id<>approval
- OR sh.state<>'Open' OR sh.version<>context_version OR sh.cashier_id<>a
+ OR context_version<1 OR sh.state<>'Open' OR sh.version<>context_version OR sh.cashier_id<>a
  OR ap.action<>'cash-operation' OR ap.sale_id IS NOT NULL OR ap.shift_id<>d.shift_id OR ap.requested_by<>a
  OR ap.approved_by=a OR ap.consumed_at IS NULL OR ap.consumed_at>ap.expires_at
  OR ctx.shift_version<>context_version OR ctx.operation_id IS DISTINCT FROM op OR ctx.kind IS DISTINCT FROM d.kind

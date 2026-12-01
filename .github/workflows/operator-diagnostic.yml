@@ -30,11 +30,11 @@ jobs:
           path: combined
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: bd8361058d1cf719e11ea695911914f8cdeaa7e8
+          ref: 7e11b41999fa422c03d6f4f70f98ce272fc1f449
           path: erp-donor
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: f44cbd759992088bd81e44b516c71c462f4b2741
+          ref: eac0db903004d155ecc44fde91d9455ba45105f7
           path: sales-donor
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -43,10 +43,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C erp-donor rev-parse HEAD)" = 7e11b41999fa422c03d6f4f70f98ce272fc1f449
+          test "$(git -C sales-donor rev-parse HEAD)" = eac0db903004d155ecc44fde91d9455ba45105f7
           mkdir evidence-operator
           git -C donor rev-parse HEAD > evidence-operator/w04-sha.txt
           git -C combined rev-parse HEAD > evidence-operator/r11-sha.txt
-          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-operator/donor-trees.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b eac0db903004d155ecc44fde91d9455ba45105f7 7e11b41999fa422c03d6f4f70f98ce272fc1f449 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-operator/donor-trees.txt
           git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-operator/w03-sha.txt
           rm -rf combined/web combined/tests/browser combined/clients
           git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
@@ -60,7 +63,7 @@ jobs:
           git -C erp-donor rev-parse HEAD > evidence-operator/w02-sha.txt
           cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
           cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
-          find combined/src/Cafe.Api/Modules/Erp -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
+          find combined/src/Cafe.Api/Modules/Erp combined/tests/Cafe.Erp.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-operator/erp-source-hashes.txt
           git -C sales-donor rev-parse HEAD > evidence-operator/w01-sha.txt
           cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
           cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
@@ -71,9 +74,9 @@ jobs:
           dotnet test tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=platform.trx' --results-directory "$PWD/../evidence-operator"
           python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/platform.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=5 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           dotnet test tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=erp.trx' --results-directory "$PWD/../evidence-operator"
-          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=43 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
+          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/erp.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=60 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           dotnet test tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all --logger 'trx;LogFileName=sales.trx' --results-directory "$PWD/../evidence-operator"
-          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=36 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
+          python3 -c 'import xml.etree.ElementTree as E; c=E.parse("../evidence-operator/sales.trx").find(".//{*}Counters"); assert int(c.attrib["executed"])>=52 and int(c.attrib["failed"])==0 and int(c.attrib.get("notExecuted",0))==0'
           export CAFE_QUALIFICATION_BUSINESS=true
           source deploy/start-qualification.sh
           python3 deploy/qualification-http.py --expect-modules | tee ../evidence-operator/result.txt
