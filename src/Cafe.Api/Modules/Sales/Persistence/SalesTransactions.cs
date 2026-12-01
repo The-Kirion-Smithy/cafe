@@ -50,7 +50,7 @@ public sealed record SaleView(Guid SaleId,long Version,string State,long TotalCe
 public sealed record ExchangeView(Guid ExchangeId,long ShiftVersion,long ReceivedCentavos,long ChangeCentavos,long AppliedCentavos);
 public sealed record ApprovalView(Guid ApprovalId,string Action);
 
-public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access,IErpFinance finance)
+public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTransactions erp,IBranchAccess access,IErpFinance finance,IErpHistoricalDrawerFinance? historical=null)
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
@@ -108,7 +108,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         if(scope.Feature!="sales"||scope.Action!=action)throw new UnauthorizedAccessException();
         Id(scope.ActorId);Id(scope.BranchId);Id(scope.SessionId);Id(resource);Id(r.SourceId);
         var identity=new MutationIdentity(action,r.Key,r.SourceId,resource.ToString("D"),Digest(command));
-        if(action is "delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review")
+        if(action is "delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review" or "drawer-operation-intent" or "drawer-recovery-approve" or "drawer-recovery-resolve")
             identity=identity with{RecoveryCommandJson=JsonSerializer.Serialize(command,Json)};
         return tx.ExecuteMutationAsync(scope,identity,async(w,t)=>{
             object result;
@@ -435,9 +435,27 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     },ct);
     public Task<MutationOutcome> BeginDrawerOperationAsync(BranchScope scope,SalesRequest r,BeginDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"drawer-operation-intent",c.Custody.ShiftId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
-        await CheckTransfer(s,sh,kind,c.AmountCentavos);await PreflightDrawer(s,sh,kind);
-        await CheckApproval(s,sh,null,c.ApprovalId,"cash-operation",DrawerDigest(sh,Id(c.OperationId),kind,c.AmountCentavos,reason),true);
+        await CheckTransfer(s,sh,kind,c.AmountCentavos);
+        // Ordinary 02500 is independent. Installed prospective capture must never
+        // silently fall back to ordinary intent without immutable mapping evidence.
+        var capture=await HistoricalCaptureInstalled(s);
+        if(capture)
+        {
+            _=HistoricalAdapter();
+            await s.One("SELECT public.historical_preflight_capture(@b,@actor,@session,@shift,@version,@kind)",_=>true,("actor",s.Actor),("session",s.Session),("shift",sh.Id),("version",sh.Version),("kind",kind));
+        }
+        else await PreflightDrawer(s,sh,kind);
+        var original=DrawerIntentEncoding.OriginalApproval(sh.Id,sh.Epoch,sh.Version,sh.Cashier,sh.Terminal,Id(c.OperationId),kind,c.AmountCentavos,reason);
+        await CheckApproval(s,sh,null,c.ApprovalId,"cash-operation",original.Digest,true);
         await s.Change("INSERT INTO sales_drawer_operation(branch_id,operation_id,shift_id,custody_epoch,actor_id,terminal_id,kind,amount_centavos,reason,state,approval_id,created_at,finance_required) VALUES(@b,@id,@shift,@epoch,@actor,@terminal,@kind,@amount,@reason,'Pending',@approval,now(),true)",("id",c.OperationId),("shift",sh.Id),("epoch",sh.Epoch),("actor",s.Actor),("terminal",sh.Terminal),("kind",kind),("amount",c.AmountCentavos),("reason",reason),("approval",c.ApprovalId));
+        if(capture)
+        {
+            var pending=DrawerIntentEncoding.Pending(c.OperationId,sh.Id,sh.Epoch,s.Actor,sh.Terminal,kind,c.AmountCentavos,reason,c.ApprovalId);
+            var attested=await HistoricalAdapter().CaptureMappingAsync(w,new(c.OperationId,c.ApprovalId,sh.Version,original.Digest,pending.Digest,pending.Preimage,original.Preimage),t);
+            Id(attested.MappingEvidenceId);
+            Must(attested.CanonicalVersion==HistoricalDrawerCanonical.Version,"Invalid mapping attestation version");
+            HistoricalDrawerRecoveryRules.RequireExactDigest(attested.MappingDigest,attested.MappingDigest);
+        }
         await Bump(s,sh,"Open");
         return new DrawerOperationView(c.OperationId,checked(sh.Version+1),kind,c.AmountCentavos,"Pending");
     },ct);
