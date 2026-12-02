@@ -272,21 +272,21 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await expect(cashierPage.getByText('Access denied')).toBeVisible();
     await cashierPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq02-cashier-admin-denied.png'), fullPage: true });
 
-    // Real IAM contract path (/api/v1/platform/branches/{branch}/iam/roles) & real populated Second Branch isolation
+    // Real IAM contract path (/api/v1/platform/branches/{branch}/iam) & real populated Second Branch isolation
     const isolationProbes = await cashierPage.evaluate(async ({ branchId, secondBranchId }) => {
-      const r1 = await fetch(`/api/v1/platform/branches/${branchId}/iam/roles`);
+      const r1 = await fetch(`/api/v1/platform/branches/${branchId}/iam`);
       const r2 = await fetch(`/api/v1/business/${secondBranchId}/sales/shifts/current`);
-      const r3 = await fetch(`/api/v1/platform/branches/${secondBranchId}/iam/roles`);
+      const r3 = await fetch(`/api/v1/platform/branches/${secondBranchId}/iam`);
       return {
-        ownBranchIamRolesStatus: r1.status,
+        ownBranchIamStatus: r1.status,
         secondBranchSalesStatus: r2.status,
-        secondBranchIamRolesStatus: r3.status,
+        secondBranchIamStatus: r3.status,
       };
     }, { branchId: BRANCH_ID, secondBranchId: SECOND_BRANCH_ID });
 
-    expect(isolationProbes.ownBranchIamRolesStatus).toBe(403);
+    expect(isolationProbes.ownBranchIamStatus).toBe(403);
     expect(isolationProbes.secondBranchSalesStatus).toBe(403);
-    expect(isolationProbes.secondBranchIamRolesStatus).toBe(403);
+    expect(isolationProbes.secondBranchIamStatus).toBe(403);
 
     // 5. Negative authorization: Kitchen in independent context
     const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
