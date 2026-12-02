@@ -783,4 +783,86 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await mobileCtx.close();
     await desktopCtx.close();
   });
+
+  test('VQ08 [Static-Assisted Pure UI + Nonempty Accounting Oracle]: End-to-End Procurement, Receiving, AP Invoice & Supplier Settlement', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
+    await attachStaticOperationalBundle(ownerCtx);
+    const ownerPage = await openPage(ownerCtx);
+
+    await ownerPage.goto(`${BASE_URL}/#/erp`);
+    await expect(ownerPage.getByRole('heading', { name: 'Purchasing and receiving' })).toBeVisible();
+
+    // 1. Create Supplier party via UI
+    await ownerPage.getByLabel('Party name').fill('Synthetic Roaster Co');
+    const supplierBox = ownerPage.getByLabel('Supplier', { exact: true });
+    if (!(await supplierBox.isChecked())) {
+      await supplierBox.check();
+    }
+    await ownerPage.getByRole('button', { name: 'Save party' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Synthetic Roaster Co' }).first()).toBeVisible({ timeout: 10_000 });
+
+    // 2. Select Synthetic Oat Milk, 4 units @ ₱8.00 (800 centavos) & execute full PR -> Approve -> PO -> Receive -> Match Invoice -> Settle
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Oat Milk');
+    await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+    await ownerPage.getByLabel('Quantity', { exact: true }).fill('4');
+    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('8.00');
+
+    await selectOptionContaining(ownerPage, 'Supplier', 'Synthetic Roaster Co');
+    await ownerPage.getByRole('button', { name: 'Create purchase request' }).click();
+    await selectOptionContaining(ownerPage, 'Purchase request', 'requested · 4');
+
+    await ownerPage.getByRole('button', { name: 'Approve request' }).click();
+    await selectOptionContaining(ownerPage, 'Purchase request', 'approved · 4');
+
+    await ownerPage.getByRole('button', { name: 'Issue purchase order' }).click();
+    await selectOptionContaining(ownerPage, 'Purchase order', '0 / 4 received');
+
+    await ownerPage.getByRole('button', { name: 'Receive against purchase order' }).click();
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('Synthetic Oat Milk · 12 available', { timeout: 10_000 });
+
+    await selectOptionContaining(ownerPage, 'Receiving report', '4 units');
+    await ownerPage.getByLabel('Supplier invoice reference').fill('INV-VQ08-001');
+    await ownerPage.getByRole('button', { name: 'Match supplier invoice' }).click();
+
+    await selectOptionContaining(ownerPage, 'Open document', 'AP ·');
+    await ownerPage.getByRole('button', { name: 'Record supplier settlement' }).click();
+    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq08-procurement-ap-settled.png'), fullPage: true });
+
+    // 3. Deterministic PostgreSQL 17.12 stock & accounting journal reconciliation
+    const snap = queryDbSnapshot();
+    const milkBal = snap.stockBalances.find((sb: any) => Number(sb.value_centavos) === 2400);
+    expect(milkBal, 'Expected Synthetic Oat Milk stock balance updated to 12 units / 2400 centavos').toBeTruthy();
+    expect(Number(milkBal.quantity)).toBe(12);
+    expect(Number(milkBal.reserved)).toBe(0);
+
+    const apInvoiceJournals = snap.journals.filter((j: any) => j.posting_type === 'ap_invoice');
+    const apPaymentJournals = snap.journals.filter((j: any) => j.posting_type === 'ap_payment');
+    expect(apInvoiceJournals.length).toBeGreaterThanOrEqual(1);
+    expect(apPaymentJournals.length).toBeGreaterThanOrEqual(1);
+    expect(Number(apInvoiceJournals[0].debit_centavos)).toBe(800);
+    expect(Number(apInvoiceJournals[0].credit_centavos)).toBe(800);
+    expect(Number(apPaymentJournals[0].debit_centavos)).toBe(800);
+    expect(Number(apPaymentJournals[0].credit_centavos)).toBe(800);
+    expect(snap.unbalancedJournalCount).toBe(0);
+
+    fs.writeFileSync(
+      path.join(EVIDENCE_DIR, 'vq08-procurement-accounting-oracle.json'),
+      JSON.stringify({
+        supplier: 'Synthetic Roaster Co',
+        invoiceRef: 'INV-VQ08-001',
+        oatMilkBalance: milkBal,
+        apInvoiceJournal: apInvoiceJournals[0],
+        apPaymentJournal: apPaymentJournals[0],
+        totalJournals: snap.journals.length,
+        unbalancedJournalCount: snap.unbalancedJournalCount,
+      }, null, 2),
+      'utf-8',
+    );
+
+    await ownerCtx.close();
+  });
 });
