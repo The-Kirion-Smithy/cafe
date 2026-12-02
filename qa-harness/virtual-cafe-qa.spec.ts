@@ -256,6 +256,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await createRoleViaUi(ownerPage, 'VQ-Manager', [
       ['sales', 'close-review'],
       ['sales', 'approve-close'],
+      ['erp', 'read'],
+      ['erp', 'approve_purchase'],
       ['erp', 'approve_finance'],
     ]);
 
@@ -815,7 +817,28 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await ownerPage.getByRole('button', { name: 'Create purchase request' }).click();
     await selectOptionContaining(ownerPage, 'Purchase request', 'requested · 4');
 
-    await ownerPage.getByRole('button', { name: 'Approve request' }).click();
+    // 2b. Independent Segregation-of-Duties approval by Shift Manager (requester cannot self-approve)
+    const managerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'manager.json'),
+    });
+    await attachStaticOperationalBundle(managerCtx);
+    const managerPage = await openPage(managerCtx);
+    await managerPage.goto(`${BASE_URL}/#/erp`);
+    await expect(managerPage.getByRole('heading', { name: 'Purchasing and receiving', exact: true })).toBeVisible();
+    await selectOptionContaining(managerPage, 'Purchase request', 'requested · 4');
+    await managerPage.getByRole('button', { name: 'Approve request' }).click();
+    await selectOptionContaining(managerPage, 'Purchase request', 'approved · 4');
+    await managerCtx.close();
+
+    // 2c. Owner reloads ERP workspace and completes PO -> Receiving -> AP Invoice -> Settlement
+    await ownerPage.reload();
+    await expect(ownerPage.getByRole('heading', { name: 'Purchasing and receiving', exact: true })).toBeVisible();
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Oat Milk');
+    await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+    await ownerPage.getByLabel('Quantity', { exact: true }).fill('4');
+    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('8.00');
     await selectOptionContaining(ownerPage, 'Purchase request', 'approved · 4');
 
     await ownerPage.getByRole('button', { name: 'Issue purchase order' }).click();
@@ -832,12 +855,17 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await ownerPage.getByRole('button', { name: 'Record supplier settlement' }).click();
     await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq08-procurement-ap-settled.png'), fullPage: true });
 
-    // 3. Deterministic PostgreSQL 17.12 stock & accounting journal reconciliation
+    // 3. Deterministic PostgreSQL 17.12 stock, payable balance & accounting journal reconciliation
     const snap = queryDbSnapshot();
     const milkBal = snap.stockBalances.find((sb: any) => Number(sb.value_centavos) === 2400);
     expect(milkBal, 'Expected Synthetic Oat Milk stock balance updated to 12 units / 2400 centavos').toBeTruthy();
     expect(Number(milkBal.quantity)).toBe(12);
     expect(Number(milkBal.reserved)).toBe(0);
+
+    const apDocs = (snap.openDocuments || []).filter((d: any) => d.kind === 'AP');
+    expect(apDocs.length).toBeGreaterThanOrEqual(1);
+    expect(Number(apDocs[0].principal_centavos)).toBe(800);
+    expect(Number(apDocs[0].outstanding_centavos)).toBe(0);
 
     const apInvoiceJournals = snap.journals.filter((j: any) => j.posting_type === 'ap_invoice');
     const apPaymentJournals = snap.journals.filter((j: any) => j.posting_type === 'ap_payment');
@@ -853,8 +881,10 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
       path.join(EVIDENCE_DIR, 'vq08-procurement-accounting-oracle.json'),
       JSON.stringify({
         supplier: 'Synthetic Roaster Co',
+        approver: 'vq-manager',
         invoiceRef: 'INV-VQ08-001',
         oatMilkBalance: milkBal,
+        apOpenDocument: apDocs[0],
         apInvoiceJournal: apInvoiceJournals[0],
         apPaymentJournal: apPaymentJournals[0],
         totalJournals: snap.journals.length,
