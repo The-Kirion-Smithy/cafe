@@ -6,6 +6,9 @@
 name: Virtual Cafe Runtime QA (Standalone)
 
 on:
+  push:
+    branches:
+      - 'qa/kurt-virtual-cafe-runtime-r1'
   workflow_dispatch:
     inputs:
       spec:
