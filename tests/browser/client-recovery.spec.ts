@@ -53,6 +53,8 @@ test('lost response survives new tab and exact replay',async({context,page})=>{
  await expect(page.getByRole('button',{name:'Clock in',exact:true})).toBeEnabled();
  await page.getByRole('button',{name:'Clock in',exact:true}).click();
  await expect(page.getByText('Commit status uncertain — new writes blocked.',{exact:true})).toBeVisible();
+ await expect.poll(()=>f.attempts.length).toBe(1);
+ await expect(page.getByRole('button',{name:'Recheck exact request',exact:true})).toBeEnabled();
  expect(f.attempts).toHaveLength(1);
  const other=await context.newPage();await other.goto(origin+'/#/people');
  await expect(other.getByRole('button',{name:'Clock in',exact:true})).toBeDisabled();
