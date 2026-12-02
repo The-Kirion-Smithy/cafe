@@ -105,7 +105,7 @@ function escapeRegex(value: string): string {
 }
 
 async function selectOptionContaining(page: Page, selectLabel: string, substring: string): Promise<string> {
-  const select = page.getByLabel(selectLabel, { exact: true });
+  const select = page.getByRole('combobox', { name: selectLabel, exact: true });
   await expect(select).toBeVisible();
   let matched = '';
   await expect.poll(async () => {
