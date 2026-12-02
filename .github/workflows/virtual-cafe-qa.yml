@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   virtual-cafe-ubuntu:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       R11_SHA: '06c28a610bdc7a7527e5c912e62a72cf3301815b'
