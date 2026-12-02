@@ -794,11 +794,11 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     const ownerPage = await openPage(ownerCtx);
 
     await ownerPage.goto(`${BASE_URL}/#/erp`);
-    await expect(ownerPage.getByRole('heading', { name: 'Purchasing and receiving' })).toBeVisible();
+    await expect(ownerPage.getByRole('heading', { name: 'Purchasing and receiving', exact: true })).toBeVisible();
 
     // 1. Create Supplier party via UI
     await ownerPage.getByLabel('Party name').fill('Synthetic Roaster Co');
-    const supplierBox = ownerPage.getByLabel('Supplier', { exact: true });
+    const supplierBox = ownerPage.getByRole('checkbox', { name: 'Supplier' });
     if (!(await supplierBox.isChecked())) {
       await supplierBox.check();
     }
