@@ -26,6 +26,7 @@ if [[ "${CAFE_QA_REPROVISION:-0}" == "1" || ! -f "${SECRETS_FILE}" ]]; then
 fi
 
 export CAFE_TEST_BRANCH_ID="$(python3 -c "import json; print(json.load(open('${SECRETS_FILE}'))['branchId'])")"
+export CAFE_TEST_SECOND_BRANCH_ID="$(python3 -c "import json; print(json.load(open('${SECRETS_FILE}')).get('secondBranchId', ''))")"
 export CAFE_TEST_MANILA_DATE="$(python3 -c "import json; print(json.load(open('${SECRETS_FILE}'))['manilaBusinessDate'])")"
 export CAFE_TEST_OWNER_USER="$(python3 -c "import json; print(json.load(open('${SECRETS_FILE}'))['ownerUsername'])")"
 export CAFE_TEST_OWNER_PASSWORD="$(python3 -c "import json; print(json.load(open('${SECRETS_FILE}'))['ownerPassword'])")"

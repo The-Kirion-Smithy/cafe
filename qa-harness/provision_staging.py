@@ -143,7 +143,16 @@ def main() -> None:
     run(["dotnet", str(ord_dll), "--bootstrap-owner"], env=boot_env)
 
     branch_id = psql_owner(dba_pw, 'SELECT "Id"::text FROM branches LIMIT 1;')
+    second_branch_id = str(uuid.uuid4())
+    psql_owner(
+        dba_pw,
+        f"""INSERT INTO branches("Id", "Name", "Active") VALUES ('{second_branch_id}', 'Second Cafe Branch', true);""",
+    )
     accounts = {
+        n: str(uuid.uuid4())
+        for n in ["inventory", "receipt", "cogs", "cash", "tender", "clearing", "ap", "vault", "expense", "receivable"]
+    }
+    accounts_b2 = {
         n: str(uuid.uuid4())
         for n in ["inventory", "receipt", "cogs", "cash", "tender", "clearing", "ap", "vault", "expense", "receivable"]
     }
@@ -172,6 +181,16 @@ def main() -> None:
     ) + ";\n"
     seed_sql += (
         f"INSERT INTO erp_period VALUES ('{branch_id}','{uuid.uuid4()}',"
+        f"(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);\n"
+    )
+    seed_sql += "INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES " + ",".join(
+        f"('{second_branch_id}','{v}','{k}',true,'synthetic')" for k, v in accounts_b2.items()
+    ) + ";\n"
+    seed_sql += "INSERT INTO erp_posting_map VALUES " + ",".join(
+        f"('{second_branch_id}','{k}','{accounts_b2[d]}','{accounts_b2[c]}',true)" for k, d, c in mappings
+    ) + ";\n"
+    seed_sql += (
+        f"INSERT INTO erp_period VALUES ('{second_branch_id}','{uuid.uuid4()}',"
         f"(now() AT TIME ZONE 'Asia/Manila')::date-1,(now() AT TIME ZONE 'Asia/Manila')::date+1,false,0);\n"
         "COMMIT;\n"
     )
@@ -237,6 +256,7 @@ def main() -> None:
                 "stageServerDll": str(stage_dll),
                 "hostLog": str(host_log),
                 "branchId": branch_id,
+                "secondBranchId": second_branch_id,
                 "manilaBusinessDate": manila_day,
                 "ownerUsername": "ci-owner",
                 "ownerPassword": owner_pw,

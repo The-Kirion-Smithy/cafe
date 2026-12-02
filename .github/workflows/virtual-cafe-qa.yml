@@ -120,3 +120,12 @@ jobs:
           path: |
             evidence/gha-run-${{ github.run_id }}/
             !evidence/**/.ephemeral-secrets.json
+
+      - name: Enforce QA suite verdict
+        if: always()
+        run: |
+          RC="${{ steps.qa.outputs.exit_code }}"
+          echo "Propagating actual QA suite exit code: ${RC}"
+          if [[ -z "${RC}" || "${RC}" != "0" ]]; then
+            exit "${RC:-1}"
+          fi

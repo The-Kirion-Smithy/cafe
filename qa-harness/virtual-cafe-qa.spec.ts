@@ -1,37 +1,26 @@
 import { test, expect, type BrowserContext, type Page } from '../work/w03-src/web/node_modules/@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const HARNESS_DIR = __dirname;
 const ROOT_DIR = path.resolve(HARNESS_DIR, '..');
 const EVIDENCE_DIR = process.env.CAFE_QA_EVIDENCE_DIR || path.join(ROOT_DIR, 'evidence', 'run-latest');
+const SESSIONS_DIR = path.join(ROOT_DIR, 'runtime', 'sessions');
 const DIST_DIR = process.env.CAFE_DIST_OPERATIONAL_DIR
   || path.resolve(ROOT_DIR, 'work', 'w03-src', 'web', 'dist-operational');
 
 const BASE_URL = 'https://localhost:5443';
 const BRANCH_ID = process.env.CAFE_TEST_BRANCH_ID || '';
+const SECOND_BRANCH_ID = process.env.CAFE_TEST_SECOND_BRANCH_ID || '';
 const MANILA_DATE = process.env.CAFE_TEST_MANILA_DATE || '';
 const OWNER_USER = process.env.CAFE_TEST_OWNER_USER || 'ci-owner';
 const OWNER_PASSWORD = process.env.CAFE_TEST_OWNER_PASSWORD || '';
 const OPERATOR_PASSWORD = process.env.CAFE_TEST_OPERATOR_PASSWORD || '';
 
-const STATE_FILE = path.join(ROOT_DIR, 'runtime', 'journey-state.json');
-
 function ensureDirs() {
   fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
-  fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-}
-
-function readState(): Record<string, any> {
-  if (!fs.existsSync(STATE_FILE)) return {};
-  return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
-}
-
-function writeState(patch: Record<string, any>) {
-  const next = { ...readState(), ...patch };
-  fs.writeFileSync(STATE_FILE, JSON.stringify(next, null, 2), 'utf-8');
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 }
 
 function queryDbSnapshot(): any {
@@ -52,7 +41,7 @@ function controlServer(action: 'start' | 'stop' | 'status'): any {
  * Serves ONLY verified unchanged W03 dist-operational static files (index.html and /assets/*).
  * Zero /api/*, /health/*, or /hubs/* requests are intercepted or altered; 100% traverse real HTTPS
  * to OperationalStaging Cafe.Api.dll -> cafe_beta_stage_runtime -> PostgreSQL 17.12.
- * Never used as proof of production static hosting (VQ01 retains DEP-STATIC-01 as an explicit failure).
+ * Clearly distinguished from direct operational hosting (VQ01 retains DEP-STATIC-01 as an explicit failure).
  */
 async function attachStaticOperationalBundle(context: BrowserContext): Promise<void> {
   await context.route('**/*', async (route) => {
@@ -98,12 +87,37 @@ async function loginViaUi(page: Page, username: string, password: string): Promi
   await expect(page.getByRole('heading', { name: 'Welcome to your workspace.' })).toBeVisible();
   await page.getByLabel('Username').fill(username);
   await page.getByLabel('Password').fill(password);
+  const loginRespPromise = page.waitForResponse(
+    (r) => r.url().includes('/api/v1/auth/login') && r.request().method() === 'POST',
+    { timeout: 15_000 },
+  );
   await page.getByRole('button', { name: 'Sign in' }).click();
+  const loginResp = await loginRespPromise;
+  if (loginResp.status() !== 200) {
+    const body = await loginResp.text().catch(() => '');
+    throw new Error(`UI login failed for ${username}: HTTP ${loginResp.status()} ${body}`);
+  }
   await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible({ timeout: 15_000 });
 }
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function selectOptionContaining(page: Page, selectLabel: string, substring: string): Promise<string> {
+  const select = page.getByLabel(selectLabel, { exact: true });
+  await expect(select).toBeVisible();
+  let matched = '';
+  await expect.poll(async () => {
+    matched = await select.evaluate((el, needle) => {
+      const s = el as HTMLSelectElement;
+      const opt = Array.from(s.options).find((o) => o.value && o.text.includes(needle));
+      return opt ? opt.value : '';
+    }, substring);
+    return matched;
+  }, { message: `Expected option containing "${substring}" in "${selectLabel}"`, timeout: 10_000 }).not.toBe('');
+  await select.selectOption(matched);
+  return matched;
 }
 
 async function createRoleViaUi(page: Page, roleName: string, grants: [string, string][]): Promise<void> {
@@ -130,10 +144,35 @@ async function createUserViaUi(page: Page, username: string, displayName: string
   await expect(page.locator('.rows strong', { hasText: displayName })).toBeVisible();
 }
 
-test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
+async function issueAndPairViaUi(
+  ownerPage: Page,
+  operatorPage: Page,
+  operatorLabelSubstring: string,
+  registerLabelSubstring: string,
+  deviceLabel: string,
+): Promise<string> {
+  await ownerPage.goto(`${BASE_URL}/#/devices`);
+  await expect(ownerPage.getByRole('heading', { name: 'Issue named device' })).toBeVisible();
+  await selectOptionContaining(ownerPage, 'Operator', operatorLabelSubstring);
+  await selectOptionContaining(ownerPage, 'Register', registerLabelSubstring);
+  await ownerPage.getByLabel('Device label').fill(deviceLabel);
+  await ownerPage.getByRole('button', { name: 'Issue pairing code' }).click();
+  const codeEl = ownerPage.locator('code').first();
+  await expect(codeEl).toBeVisible({ timeout: 10_000 });
+  const pairingCode = (await codeEl.innerText()).trim();
+
+  await operatorPage.goto(`${BASE_URL}/#/devices`);
+  await expect(operatorPage.getByLabel('Pairing code')).toBeVisible();
+  await operatorPage.getByLabel('Pairing code').fill(pairingCode);
+  await operatorPage.getByRole('button', { name: 'Pair this browser' }).click();
+  await expect(operatorPage.getByText('Device paired')).toBeVisible({ timeout: 10_000 });
+  return pairingCode;
+}
+
+test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () => {
   test.beforeAll(() => {
     ensureDirs();
-    if (!BRANCH_ID || !OWNER_PASSWORD || !OPERATOR_PASSWORD) {
+    if (!BRANCH_ID || !SECOND_BRANCH_ID || !OWNER_PASSWORD || !OPERATOR_PASSWORD) {
       throw new Error('Missing CAFE_TEST_* environment variables; run via run-virtual-cafe-qa.sh');
     }
   });
@@ -151,11 +190,10 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
       'utf-8',
     );
     await ctx.close();
-    // Genuine retained failure: OperationalStaging does not yet host dist-operational directly.
     expect(status, 'DEP-STATIC-01: OperationalStaging must host dist-operational at / (currently 404)').toBe(200);
   });
 
-  test('VQ02 [Pure UI]: Route & Role Matrix, Unimplemented Route Flags, Negative Auth & Cross-Branch Isolation', async ({ browser }) => {
+  test('VQ02 [Static-Assisted Pure UI]: Route & Role Matrix, Real Contract Negative Auth & Two-Branch Isolation', async ({ browser }) => {
     const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     await attachStaticOperationalBundle(ownerCtx);
     const ownerPage = await openPage(ownerCtx);
@@ -166,9 +204,10 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await ownerPage.goto(`${BASE_URL}/#/nonexistent-route`);
     await expect(ownerPage.getByText('Page not found')).toBeVisible();
 
-    // 2. Owner sign-in via UI
+    // 2. Owner sign-in via UI & persist storageState for subsequent tests (respects rate-limiting safeguards)
     await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
     await expect(ownerPage.locator('footer')).toContainText('Operational client · Online only · Delayed updates');
+    await ownerCtx.storageState({ path: path.join(SESSIONS_DIR, 'owner.json') });
 
     // Flag unimplemented/disabled route in navigation ("First-run setup" -> Unavailable)
     const disabledSetup = ownerPage.locator('.disabled-nav', { hasText: 'First-run setup' });
@@ -222,32 +261,40 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
 
     await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq02-owner-admin-roles-users.png'), fullPage: true });
 
-    // 4. Negative authorization: Cashier A in independent context
+    // 4. Negative authorization & real Two-Branch Isolation: Cashier A in independent context
     const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
     await attachStaticOperationalBundle(cashierCtx);
     const cashierPage = await openPage(cashierCtx);
     await loginViaUi(cashierPage, 'vq-cashier-a', OPERATOR_PASSWORD);
+    await cashierCtx.storageState({ path: path.join(SESSIONS_DIR, 'cashier-a.json') });
 
     await cashierPage.goto(`${BASE_URL}/#/admin`);
     await expect(cashierPage.getByText('Access denied')).toBeVisible();
     await cashierPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq02-cashier-admin-denied.png'), fullPage: true });
 
-    // Direct API negative authorization & cross-branch isolation probes (GET avoids CSRF 400 and tests real 403 authz)
-    const cashierIamProbe = await cashierPage.evaluate(async (branchId) => {
-      const r1 = await fetch(`/api/v1/iam/branches/${branchId}/roles`);
-      const fakeBranch = '00000000-0000-0000-0000-000000000099';
-      const r2 = await fetch(`/api/v1/business/${fakeBranch}/sales/shifts/current`);
-      return { iamRolesGetStatus: r1.status, crossBranchStatus: r2.status };
-    }, BRANCH_ID);
+    // Real IAM contract path (/api/v1/platform/branches/{branch}/iam/roles) & real populated Second Branch isolation
+    const isolationProbes = await cashierPage.evaluate(async ({ branchId, secondBranchId }) => {
+      const r1 = await fetch(`/api/v1/platform/branches/${branchId}/iam/roles`);
+      const r2 = await fetch(`/api/v1/business/${secondBranchId}/sales/shifts/current`);
+      const r3 = await fetch(`/api/v1/platform/branches/${secondBranchId}/iam/roles`);
+      return {
+        ownBranchIamRolesStatus: r1.status,
+        secondBranchSalesStatus: r2.status,
+        secondBranchIamRolesStatus: r3.status,
+      };
+    }, { branchId: BRANCH_ID, secondBranchId: SECOND_BRANCH_ID });
 
-    expect(cashierIamProbe.iamRolesGetStatus).toBe(403);
-    expect([403, 404]).toContain(cashierIamProbe.crossBranchStatus);
+    expect(isolationProbes.ownBranchIamRolesStatus).toBe(403);
+    expect(isolationProbes.secondBranchSalesStatus).toBe(403);
+    expect(isolationProbes.secondBranchIamRolesStatus).toBe(403);
 
     // 5. Negative authorization: Kitchen in independent context
     const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
     await attachStaticOperationalBundle(kitchenCtx);
     const kitchenPage = await openPage(kitchenCtx);
     await loginViaUi(kitchenPage, 'vq-kitchen', OPERATOR_PASSWORD);
+    await kitchenCtx.storageState({ path: path.join(SESSIONS_DIR, 'kitchen.json') });
+
     await kitchenPage.goto(`${BASE_URL}/#/admin`);
     await expect(kitchenPage.getByText('Access denied')).toBeVisible();
     await expect(kitchenPage.locator('.disabled-nav', { hasText: 'Point of sale' })).toBeVisible();
@@ -255,13 +302,15 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     fs.writeFileSync(
       path.join(EVIDENCE_DIR, 'vq02-route-role-matrix.json'),
       JSON.stringify({
+        branchId: BRANCH_ID,
+        secondBranchId: SECOND_BRANCH_ID,
         unauthenticatedStatusReachable: true,
         unknownRouteSafe: true,
         firstRunSetupFlaggedUnavailable: true,
         cashierAdminUiDenied: true,
         kitchenAdminUiDenied: true,
         kitchenPosDisabled: true,
-        cashierIamProbe,
+        isolationProbes,
       }, null, 2),
       'utf-8',
     );
@@ -271,36 +320,75 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await ownerCtx.close();
   });
 
-  test('VQ03 [Pure UI + DB Oracle]: Owner ERP Catalog, Stock Receipt & Balanced Journal Reconciliation', async ({ browser }) => {
-    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+  test('VQ03 [Static-Assisted Pure UI + Nonempty DB Oracle]: Owner ERP Stock Receipt, Catalog, Register & Balanced Journal', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
     await attachStaticOperationalBundle(ownerCtx);
     const ownerPage = await openPage(ownerCtx);
-    await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
 
+    // 1. Provision ERP stock location, item, initial stock receipt (10 units @ ₱1.00 = ₱10.00 = 1000 centavos), and catalog item (₱100.00) via #/erp UI
     await ownerPage.goto(`${BASE_URL}/#/erp`);
-    await expect(ownerPage.getByRole('heading', { name: 'Inventory & finance' })).toBeVisible();
+    await expect(ownerPage.getByRole('heading', { name: 'Locations and ingredients' })).toBeVisible();
 
-    // Check if ERP workspace renders catalog/stock controls and capture screenshot
-    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq03-owner-erp-workspace.png'), fullPage: true });
+    await ownerPage.getByLabel('Location name').fill('Main Bar Stock');
+    await ownerPage.getByRole('button', { name: 'Save location' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Main Bar Stock' }).first()).toBeVisible();
 
-    // Also inspect #/reports and #/owner
-    await ownerPage.goto(`${BASE_URL}/#/reports`);
-    await expect(ownerPage.getByRole('heading', { name: 'Records & reports' })).toBeVisible();
-    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq03-owner-reports.png'), fullPage: true });
+    await ownerPage.getByLabel('Item name').fill('Synthetic Espresso Beans');
+    await ownerPage.getByLabel('Base unit').selectOption('each');
+    await ownerPage.getByRole('button', { name: 'Save item' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Synthetic Espresso Beans' }).first()).toBeVisible();
 
+    await selectOptionContaining(ownerPage, 'Location', 'Main Bar Stock');
+    await selectOptionContaining(ownerPage, 'Inventory item', 'Synthetic Espresso Beans');
+    await ownerPage.getByRole('button', { name: 'Create stock balance' }).click();
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true }).locator('option')).toHaveCount(2);
+
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Espresso Beans');
+    await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+    await ownerPage.getByLabel('Quantity', { exact: true }).fill('10');
+    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('10.00');
+    await ownerPage.getByRole('button', { name: 'Receive stock' }).click();
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('10 available');
+
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Espresso Beans · 10 available');
+    await ownerPage.getByLabel('Product description').fill('Synthetic Coffee');
+    await ownerPage.getByLabel('Unit price (PHP)').fill('100.00');
+    await ownerPage.getByLabel('Stock units per item').fill('1');
+    await ownerPage.getByRole('button', { name: 'Save catalog revision' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Synthetic Coffee' })).toBeVisible();
+    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq03-owner-erp-populated.png'), fullPage: true });
+
+    // 2. Create register via #/owner UI
     await ownerPage.goto(`${BASE_URL}/#/owner`);
-    await expect(ownerPage.getByRole('heading', { name: 'Overview' })).toBeVisible();
-    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq03-owner-overview.png'), fullPage: true });
+    await expect(ownerPage.getByRole('heading', { name: 'Register configuration' })).toBeVisible();
+    await ownerPage.getByLabel('Register label').fill('Cafe Counter 1');
+    await ownerPage.getByRole('button', { name: 'Create register' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Cafe Counter 1' })).toBeVisible();
+    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq03-owner-register-created.png'), fullPage: true });
 
+    // 3. Nonempty deterministic PostgreSQL 17.12 financial & stock reconciliation
     const snap = queryDbSnapshot();
+    expect(snap.stockBalances.length).toBeGreaterThanOrEqual(1);
+    expect(snap.stockBalances[0].quantity).toBe('10.000000');
+    expect(Number(snap.stockBalances[0].value_centavos)).toBe(1000);
+
+    expect(snap.journals.length).toBeGreaterThanOrEqual(1);
+    const receiptJournal = snap.journals.find((j: any) => j.posting_type === 'inventory_receipt');
+    expect(receiptJournal, 'Expected nonempty inventory_receipt journal in PostgreSQL 17.12').toBeTruthy();
+    expect(Number(receiptJournal.debit_centavos)).toBe(1000);
+    expect(Number(receiptJournal.credit_centavos)).toBe(1000);
     expect(snap.unbalancedJournalCount).toBe(0);
+
     fs.writeFileSync(
-      path.join(EVIDENCE_DIR, 'vq03-erp-reports-oracle.json'),
+      path.join(EVIDENCE_DIR, 'vq03-erp-nonempty-reconciliation.json'),
       JSON.stringify({
+        stockBalances: snap.stockBalances,
+        journals: snap.journals,
         unbalancedJournalCount: snap.unbalancedJournalCount,
-        userCount: snap.users.length,
-        stockBalanceCount: snap.stockBalances.length,
-        journalCount: snap.journals.length,
       }, null, 2),
       'utf-8',
     );
@@ -308,23 +396,56 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await ownerCtx.close();
   });
 
-  test('VQ04 [DEP-DEVICE-01 — Retained Genuine Failure]: Device Pairing, Shift Open & Pay-Before-Prep Fail-Closed Check', async ({ browser }) => {
-    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
-    await attachStaticOperationalBundle(ownerCtx);
-    const ownerPage = await openPage(ownerCtx);
-    await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
+  test('VQ04 [DEP-DEVICE-01 — Retained Genuine Failure]: Real UI Device Pairing, Shift Open, Order Confirm, Pay-Before-Prep & Cash Intent Block', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
+    const cashierCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'cashier-a.json'),
+    });
+    const kitchenCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'kitchen.json'),
+    });
+    await Promise.all([
+      attachStaticOperationalBundle(ownerCtx),
+      attachStaticOperationalBundle(cashierCtx),
+      attachStaticOperationalBundle(kitchenCtx),
+    ]);
 
-    // Owner issues device pairing for vq-cashier-a via #/devices UI
-    await ownerPage.goto(`${BASE_URL}/#/devices`);
-    await expect(ownerPage.getByRole('heading', { name: 'Device custody' })).toBeVisible();
-    await ownerPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq04-owner-devices.png'), fullPage: true });
+    const [ownerPage, cashierPage, kitchenPage] = await Promise.all([
+      openPage(ownerCtx),
+      openPage(cashierCtx),
+      openPage(kitchenCtx),
+    ]);
 
-    // Probe GET /api/v1/business/{branch}/devices/current from Cashier A context to verify DEP-DEVICE-01
-    const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
-    await attachStaticOperationalBundle(cashierCtx);
-    const cashierPage = await openPage(cashierCtx);
-    await loginViaUi(cashierPage, 'vq-cashier-a', OPERATOR_PASSWORD);
+    // 1. Real UI device pairing for vq-cashier-a
+    await issueAndPairViaUi(ownerPage, cashierPage, 'Cashier Alpha (vq-cashier-a)', 'Cafe Counter 1', 'Counter Tablet A');
 
+    // 2. Real UI shift open (₱100.00 float) and 2x Synthetic Coffee (₱200.00) order confirmation
+    await cashierPage.goto(`${BASE_URL}/#/pos`);
+    await expect(cashierPage.getByText('No current shift (server confirmed).')).toBeVisible();
+    await cashierPage.getByLabel('Opening cash (PHP)').fill('100.00');
+    await cashierPage.getByRole('button', { name: 'Open shift' }).click();
+    await expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible();
+
+    await cashierPage.locator('button.product', { hasText: 'Synthetic Coffee' }).click();
+    await cashierPage.getByLabel('Quantity', { exact: true }).fill('2');
+    await cashierPage.getByRole('button', { name: 'Add to cart' }).click();
+    await expect(cashierPage.getByText('Estimated cart total:')).toContainText('₱200.00');
+    await cashierPage.getByRole('button', { name: 'Confirm multi-item cart' }).click();
+    await expect(cashierPage.getByText('Confirmed · Total ₱200.00 · Confirmed payment ₱0.00')).toBeVisible();
+
+    // 3. Kitchen verifies pay-before-prep: unpaid confirmed order does NOT enter kitchen queue
+    await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
+    await expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible();
+
+    // 4. Probe raw GET /devices/current and verify persisted state before retained DEP-DEVICE-01 failure
     const deviceCurrentProbe = await cashierPage.evaluate(async (branchId) => {
       const r = await fetch(`/api/v1/business/${branchId}/devices/current`);
       const text = await r.text();
@@ -333,55 +454,75 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
       return { status: r.status, body: json ?? text };
     }, BRANCH_ID);
 
+    const snap = queryDbSnapshot();
+    expect(snap.shifts.length).toBeGreaterThanOrEqual(1);
+    expect(snap.shifts[0].state).toBe('Open');
+    expect(Number(snap.shifts[0].opening_centavos)).toBe(10000);
+    expect(snap.orders.length).toBeGreaterThanOrEqual(1);
+    expect(snap.orders[0].state).toBe('Confirmed');
+    expect(snap.tenders.length).toBe(0);
+    expect(snap.tickets.length).toBe(0);
+
+    await cashierPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq04-pos-order-confirmed-dep-device-01.png'), fullPage: true });
     fs.writeFileSync(
       path.join(EVIDENCE_DIR, 'vq04-dep-device-01.json'),
-      JSON.stringify({ deviceCurrentProbe }, null, 2),
+      JSON.stringify({
+        deviceCurrentProbe,
+        persistedShift: snap.shifts[0],
+        persistedOrder: snap.orders[0],
+        tendersCount: snap.tenders.length,
+        ticketsCount: snap.tickets.length,
+      }, null, 2),
       'utf-8',
     );
 
-    await cashierCtx.close();
-    await ownerCtx.close();
+    await Promise.all([kitchenCtx.close(), cashierCtx.close(), ownerCtx.close()]);
 
-    // Genuine retained failure: GET /devices/current does not return authoritative deviceId for paired POS cash intent
+    // Genuine retained failure: GET /devices/current omits authoritative deviceId
     expect(
       deviceCurrentProbe.body && typeof deviceCurrentProbe.body === 'object' && 'deviceId' in deviceCurrentProbe.body,
-      `DEP-DEVICE-01: /devices/current returned status ${deviceCurrentProbe.status} without authoritative deviceId`,
+      `DEP-DEVICE-01: /devices/current returned HTTP ${deviceCurrentProbe.status} without authoritative deviceId: ${JSON.stringify(deviceCurrentProbe.body)}`,
     ).toBe(true);
   });
 
-  test('VQ05 [Concurrent Users & Idempotency]: Multi-Role Concurrent Contexts & DB Integrity', async ({ browser }) => {
-    const [ownerCtx, managerCtx, kitchenCtx, cashierCtx] = await Promise.all([
-      browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } }),
-      browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } }),
-      browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } }),
-      browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } }),
-    ]);
+  test('VQ05 [Concurrent Business Actions]: Multi-Role Concurrent Operations & Nonempty DB Integrity', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
+    const cashierCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'cashier-a.json'),
+    });
+    const kitchenCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'kitchen.json'),
+    });
+    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
 
     await Promise.all([
       attachStaticOperationalBundle(ownerCtx),
-      attachStaticOperationalBundle(managerCtx),
-      attachStaticOperationalBundle(kitchenCtx),
       attachStaticOperationalBundle(cashierCtx),
+      attachStaticOperationalBundle(kitchenCtx),
+      attachStaticOperationalBundle(managerCtx),
     ]);
 
-    const [ownerPage, managerPage, kitchenPage, cashierPage] = await Promise.all([
+    const [ownerPage, cashierPage, kitchenPage, managerPage] = await Promise.all([
       openPage(ownerCtx),
-      openPage(managerCtx),
-      openPage(kitchenCtx),
       openPage(cashierCtx),
+      openPage(kitchenCtx),
+      openPage(managerCtx),
     ]);
 
-    // Concurrent sign-in across 4 distinct roles
-    await Promise.all([
-      loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD),
-      loginViaUi(managerPage, 'vq-manager', OPERATOR_PASSWORD),
-      loginViaUi(kitchenPage, 'vq-kitchen', OPERATOR_PASSWORD),
-      loginViaUi(cashierPage, 'vq-cashier-a', OPERATOR_PASSWORD),
-    ]);
+    await loginViaUi(managerPage, 'vq-manager', OPERATOR_PASSWORD);
+    await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'manager.json') });
 
-    // Concurrent navigation to respective workspaces
+    // Concurrent business workspace operations across 4 independent roles
     await Promise.all([
-      ownerPage.goto(`${BASE_URL}/#/owner`),
+      ownerPage.goto(`${BASE_URL}/#/reports`),
       managerPage.goto(`${BASE_URL}/#/reports`),
       kitchenPage.goto(`${BASE_URL}/#/kitchen`),
       cashierPage.goto(`${BASE_URL}/#/pos`),
@@ -390,19 +531,23 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await Promise.all([
       expect(ownerPage.locator('.top-status')).toContainText('Owner Operator'),
       expect(managerPage.locator('.top-status')).toContainText('Shift Manager'),
-      expect(kitchenPage.locator('.top-status')).toContainText('Kitchen Lead'),
-      expect(cashierPage.locator('.top-status')).toContainText('Cashier Alpha'),
+      expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible(),
+      expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible(),
     ]);
 
     const snap = queryDbSnapshot();
     expect(snap.activeSessions).toBeGreaterThanOrEqual(4);
+    expect(snap.stockBalances.length).toBeGreaterThanOrEqual(1);
+    expect(snap.journals.length).toBeGreaterThanOrEqual(1);
     expect(snap.unbalancedJournalCount).toBe(0);
 
     fs.writeFileSync(
-      path.join(EVIDENCE_DIR, 'vq05-concurrent-users-oracle.json'),
+      path.join(EVIDENCE_DIR, 'vq05-concurrent-business-oracle.json'),
       JSON.stringify({
         concurrentRolesVerified: ['owner', 'manager', 'kitchen', 'cashier'],
         activeSessions: snap.activeSessions,
+        stockBalanceCount: snap.stockBalances.length,
+        journalCount: snap.journals.length,
         unbalancedJournalCount: snap.unbalancedJournalCount,
       }, null, 2),
       'utf-8',
@@ -411,19 +556,44 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await Promise.all([ownerCtx.close(), managerCtx.close(), kitchenCtx.close(), cashierCtx.close()]);
   });
 
-  test('VQ06 [DEP-SYNC-01 — Retained Genuine Failure]: Live Sync Negotiate & Outbox Mounts Return 404', async ({ browser }) => {
-    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+  test('VQ06 [DEP-SYNC-01 — Retained Genuine Failure]: Authenticated Client Sync Protocol (CSRF + Negotiate & Outbox)', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
     await attachStaticOperationalBundle(ownerCtx);
     const ownerPage = await openPage(ownerCtx);
-    await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
+    await ownerPage.goto(`${BASE_URL}/#/owner`);
+    await expect(ownerPage.getByRole('button', { name: 'Sign out' })).toBeVisible();
 
     const footerText = await ownerPage.locator('footer').innerText();
+    // Execute actual authenticated client protocol: fetch CSRF token first, then POST /hubs/platform/negotiate with X-CSRF-TOKEN + GET outbox
     const syncProbes = await ownerPage.evaluate(async (branchId) => {
-      const negotiate = await fetch('/hubs/platform/negotiate?negotiateVersion=1', { method: 'POST' });
-      const outbox = await fetch(`/api/v1/platform/outbox/${branchId}?after=0`);
+      const csrfResp = await fetch('/api/v1/auth/csrf', { credentials: 'same-origin' });
+      const csrfJson = await csrfResp.json().catch(() => ({}));
+      const token = csrfJson?.token || '';
+
+      const negotiate = await fetch('/hubs/platform/negotiate?negotiateVersion=1', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-CSRF-TOKEN': token, Accept: 'application/json' },
+      });
+      const negotiateBody = await negotiate.text().catch(() => '');
+
+      const outbox = await fetch(`/api/v1/platform/outbox/${branchId}?after=0`, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      const outboxBody = await outbox.text().catch(() => '');
+
       return {
+        csrfStatus: csrfResp.status,
+        csrfPresent: Boolean(token),
         negotiateStatus: negotiate.status,
+        negotiateBody: negotiateBody.slice(0, 300),
         outboxStatus: outbox.status,
+        outboxBody: outboxBody.slice(0, 300),
       };
     }, BRANCH_ID);
 
@@ -435,22 +605,32 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
 
     await ownerCtx.close();
 
-    // Genuine retained failure: sync mounts are not yet registered on OperationalStaging
-    expect(syncProbes.negotiateStatus, 'DEP-SYNC-01: /hubs/platform/negotiate must be mounted (currently 404)').toBe(200);
-    expect(syncProbes.outboxStatus, 'DEP-SYNC-01: /api/v1/platform/outbox must be mounted (currently 404)').toBe(200);
+    // Genuine retained failure: sync mounts are not registered on OperationalStaging (true 404 with valid CSRF)
+    expect(syncProbes.csrfStatus).toBe(200);
+    expect(syncProbes.negotiateStatus, `DEP-SYNC-01: /hubs/platform/negotiate returned HTTP ${syncProbes.negotiateStatus}`).toBe(200);
+    expect(syncProbes.outboxStatus, `DEP-SYNC-01: /api/v1/platform/outbox returned HTTP ${syncProbes.outboxStatus}`).toBe(200);
   });
 
-  test('VQ07 [Pure UI + Real Server Restart]: Desktop & Mobile Responsiveness, Offline Isolation & Server Restart Recovery', async ({ browser }) => {
-    const desktopCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
-    await attachStaticOperationalBundle(desktopCtx);
-    const desktopPage = await openPage(desktopCtx);
-    await loginViaUi(desktopPage, OWNER_USER, OWNER_PASSWORD);
+  test('VQ07 [Static-Assisted Pure UI + Real Server Restart]: Desktop & Mobile Responsiveness, Offline Isolation & Restart Recovery', async ({ browser }) => {
+    const desktopCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1440, height: 900 },
+      storageState: path.join(SESSIONS_DIR, 'owner.json'),
+    });
+    const mobileCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 390, height: 844 },
+      storageState: path.join(SESSIONS_DIR, 'manager.json'),
+    });
+    await Promise.all([
+      attachStaticOperationalBundle(desktopCtx),
+      attachStaticOperationalBundle(mobileCtx),
+    ]);
 
-    // Use a distinct named operator (vq-manager) on mobile to respect server login rate-limiting safeguards
-    const mobileCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
-    await attachStaticOperationalBundle(mobileCtx);
-    const mobilePage = await openPage(mobileCtx);
-    await loginViaUi(mobilePage, 'vq-manager', OPERATOR_PASSWORD);
+    const [desktopPage, mobilePage] = await Promise.all([
+      openPage(desktopCtx),
+      openPage(mobileCtx),
+    ]);
 
     await desktopPage.goto(`${BASE_URL}/#/owner`);
     await mobilePage.goto(`${BASE_URL}/#/owner`);
@@ -460,7 +640,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await expect(mobilePage.locator('button.menu')).toBeVisible();
 
     await desktopPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq07-owner-desktop-1440x900.png'), fullPage: true });
-    await mobilePage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq07-owner-mobile-390x844.png'), fullPage: true });
+    await mobilePage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq07-manager-mobile-390x844.png'), fullPage: true });
 
     // Mobile offline isolation: set mobile offline while desktop remains online
     await mobileCtx.setOffline(true);
@@ -474,7 +654,6 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     });
     expect(mobileOfflineErr).toBe(true);
 
-    // Desktop still reaches live backend while mobile is offline
     const desktopOnlineStatus = await desktopPage.evaluate(async () => (await fetch('/health/ready')).status);
     expect(desktopOnlineStatus).toBe(200);
     await mobileCtx.setOffline(false);
@@ -504,6 +683,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
     await desktopPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq07-owner-recovered-after-restart.png'), fullPage: true });
 
     const finalSnap = queryDbSnapshot();
+    expect(finalSnap.stockBalances.length).toBeGreaterThanOrEqual(1);
+    expect(finalSnap.journals.length).toBeGreaterThanOrEqual(1);
     expect(finalSnap.unbalancedJournalCount).toBe(0);
 
     fs.writeFileSync(
@@ -515,6 +696,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Expanded Coverage)', () => {
         desktopOnlineDuringMobileOffline: desktopOnlineStatus === 200,
         outageDetected: duringOutage === 'unreachable',
         recoveredWithoutRelogin: true,
+        stockBalanceCount: finalSnap.stockBalances.length,
+        journalCount: finalSnap.journals.length,
         unbalancedJournalCount: finalSnap.unbalancedJournalCount,
       }, null, 2),
       'utf-8',
