@@ -147,26 +147,31 @@ async function createUserViaUi(page: Page, username: string, displayName: string
 async function issueAndPairViaUi(
   ownerPage: Page,
   operatorPage: Page,
-  operatorLabelSubstring: string,
-  registerLabelSubstring: string,
+  operatorOptionText: string,
+  terminalOptionText: string,
   deviceLabel: string,
-): Promise<string> {
+): Promise<{ deviceId: string }> {
   await ownerPage.goto(`${BASE_URL}/#/devices`);
   await expect(ownerPage.getByRole('heading', { name: 'Issue named device' })).toBeVisible();
-  await selectOptionContaining(ownerPage, 'Operator', operatorLabelSubstring);
-  await selectOptionContaining(ownerPage, 'Register', registerLabelSubstring);
+  await selectOptionContaining(ownerPage, 'Device operator', operatorOptionText);
+  await selectOptionContaining(ownerPage, 'Enabled terminal', terminalOptionText);
   await ownerPage.getByLabel('Device label').fill(deviceLabel);
-  await ownerPage.getByRole('button', { name: 'Issue pairing code' }).click();
-  const codeEl = ownerPage.locator('code').first();
-  await expect(codeEl).toBeVisible({ timeout: 10_000 });
-  const pairingCode = (await codeEl.innerText()).trim();
+  await ownerPage.getByRole('button', { name: 'Issue pairing credential' }).click();
+
+  const credInput = ownerPage.getByLabel('Issued pairing credential');
+  await expect(credInput).toBeVisible({ timeout: 10_000 });
+  const rawToken = await credInput.inputValue();
+  const deviceId = rawToken.split('.')[0];
+  expect(deviceId).toMatch(/^[0-9a-f-]{36}$/i);
+  await ownerPage.getByRole('button', { name: 'Hide credential' }).click();
 
   await operatorPage.goto(`${BASE_URL}/#/devices`);
-  await expect(operatorPage.getByLabel('Pairing code')).toBeVisible();
-  await operatorPage.getByLabel('Pairing code').fill(pairingCode);
-  await operatorPage.getByRole('button', { name: 'Pair this browser' }).click();
-  await expect(operatorPage.getByText('Device paired')).toBeVisible({ timeout: 10_000 });
-  return pairingCode;
+  await expect(operatorPage.getByRole('heading', { name: 'Pair this browser' })).toBeVisible();
+  await operatorPage.getByLabel('Pairing credential').fill(rawToken);
+  await operatorPage.getByRole('button', { name: 'Pair device' }).click();
+  await expect(operatorPage.getByText('Device pairing confirmed by server.')).toBeVisible({ timeout: 10_000 });
+  await expect(operatorPage.getByText('Terminal access confirmed by server.')).toBeVisible({ timeout: 10_000 });
+  return { deviceId };
 }
 
 test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () => {
@@ -533,33 +538,51 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
       openPage(managerCtx),
     ]);
 
-    // Concurrent business workspace operations across 4 independent roles
+    // Concurrent business workspace operations across 4 independent roles (fully decoupled from VQ04 shift state)
     await Promise.all([
-      ownerPage.goto(`${BASE_URL}/#/reports`),
+      ownerPage.goto(`${BASE_URL}/#/erp`),
       managerPage.goto(`${BASE_URL}/#/reports`),
       kitchenPage.goto(`${BASE_URL}/#/kitchen`),
       cashierPage.goto(`${BASE_URL}/#/pos`),
     ]);
 
+    await expect(ownerPage.getByRole('heading', { name: 'Locations and ingredients' })).toBeVisible();
+
+    // Owner executes a real concurrent ERP stock receipt mutation (5 units @ ₱5.00 = 500 centavos) while Manager/Kitchen/Cashier actively read
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Espresso Beans');
+    await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+    await ownerPage.getByLabel('Quantity', { exact: true }).fill('5');
+    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('5.00');
+    await Promise.all([
+      ownerPage.getByRole('button', { name: 'Receive stock' }).click(),
+      managerPage.reload(),
+      kitchenPage.reload(),
+      cashierPage.reload(),
+    ]);
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('15 available');
+
     await Promise.all([
       expect(ownerPage.locator('.top-status')).toContainText('Owner Operator'),
       expect(managerPage.locator('.top-status')).toContainText('Shift Manager'),
       expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible(),
-      expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible(),
+      expect(cashierPage.locator('.top-status')).toContainText('Cashier Alpha'),
     ]);
 
     const snap = queryDbSnapshot();
     expect(snap.activeSessions).toBeGreaterThanOrEqual(4);
     expect(snap.stockBalances.length).toBeGreaterThanOrEqual(1);
-    expect(snap.journals.length).toBeGreaterThanOrEqual(1);
+    expect(snap.stockBalances[0].quantity).toBe('15.000000');
+    expect(Number(snap.stockBalances[0].value_centavos)).toBe(1500);
+    expect(snap.journals.length).toBeGreaterThanOrEqual(2);
     expect(snap.unbalancedJournalCount).toBe(0);
 
     fs.writeFileSync(
       path.join(EVIDENCE_DIR, 'vq05-concurrent-business-oracle.json'),
       JSON.stringify({
         concurrentRolesVerified: ['owner', 'manager', 'kitchen', 'cashier'],
+        concurrentMutation: 'ERP stock receipt +5 units (+500 centavos) during concurrent multi-role reads',
         activeSessions: snap.activeSessions,
-        stockBalanceCount: snap.stockBalances.length,
+        stockBalances: snap.stockBalances,
         journalCount: snap.journals.length,
         unbalancedJournalCount: snap.unbalancedJournalCount,
       }, null, 2),
