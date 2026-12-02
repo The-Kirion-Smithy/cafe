@@ -146,7 +146,7 @@ def main() -> None:
     second_branch_id = str(uuid.uuid4())
     psql_owner(
         dba_pw,
-        f"""INSERT INTO branches("Id", "Name", "Active") VALUES ('{second_branch_id}', 'Second Cafe Branch', true);""",
+        f"""INSERT INTO branches("Id") VALUES ('{second_branch_id}');""",
     )
     accounts = {
         n: str(uuid.uuid4())
