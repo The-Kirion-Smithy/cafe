@@ -272,29 +272,41 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await expect(cashierPage.getByText('Access denied')).toBeVisible();
     await cashierPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq02-cashier-admin-denied.png'), fullPage: true });
 
-    // Real IAM contract path (/api/v1/platform/branches/{branch}/iam) & real populated Second Branch isolation
-    const isolationProbes = await cashierPage.evaluate(async ({ branchId, secondBranchId }) => {
-      const r1 = await fetch(`/api/v1/platform/branches/${branchId}/iam`);
-      const r2 = await fetch(`/api/v1/business/${secondBranchId}/sales/shifts/current`);
-      const r3 = await fetch(`/api/v1/platform/branches/${secondBranchId}/iam`);
-      return {
-        ownBranchIamStatus: r1.status,
-        secondBranchSalesStatus: r2.status,
-        secondBranchIamStatus: r3.status,
-      };
-    }, { branchId: BRANCH_ID, secondBranchId: SECOND_BRANCH_ID });
-
-    expect(isolationProbes.ownBranchIamStatus).toBe(403);
-    expect(isolationProbes.secondBranchSalesStatus).toBe(403);
-    expect(isolationProbes.secondBranchIamStatus).toBe(403);
-
-    // 5. Negative authorization: Kitchen in independent context
+    // Save kitchen & manager session fixtures BEFORE negative-auth assertions so VQ04/VQ05/VQ07 are fully decoupled from VQ02 assertions
     const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
     await attachStaticOperationalBundle(kitchenCtx);
     const kitchenPage = await openPage(kitchenCtx);
     await loginViaUi(kitchenPage, 'vq-kitchen', OPERATOR_PASSWORD);
     await kitchenCtx.storageState({ path: path.join(SESSIONS_DIR, 'kitchen.json') });
 
+    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+    await attachStaticOperationalBundle(managerCtx);
+    const managerPage = await openPage(managerCtx);
+    await loginViaUi(managerPage, 'vq-manager', OPERATOR_PASSWORD);
+    await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'manager.json') });
+    await managerCtx.close();
+
+    // Real IAM & Sales contract paths + real populated Two-Branch Isolation
+    // Verify Branch 1 sales/menu is HTTP 200 (route exists & authorized), while Branch 2 sales/menu is HTTP 403 (cross-branch denied)
+    const isolationProbes = await cashierPage.evaluate(async ({ branchId, secondBranchId }) => {
+      const r0 = await fetch(`/api/v1/business/branches/${branchId}/sales/menu`);
+      const r1 = await fetch(`/api/v1/platform/branches/${branchId}/iam`);
+      const r2 = await fetch(`/api/v1/business/branches/${secondBranchId}/sales/menu`);
+      const r3 = await fetch(`/api/v1/platform/branches/${secondBranchId}/iam`);
+      return {
+        ownBranchSalesMenuStatus: r0.status,
+        ownBranchIamStatus: r1.status,
+        secondBranchSalesMenuStatus: r2.status,
+        secondBranchIamStatus: r3.status,
+      };
+    }, { branchId: BRANCH_ID, secondBranchId: SECOND_BRANCH_ID });
+
+    expect(isolationProbes.ownBranchSalesMenuStatus).toBe(200);
+    expect(isolationProbes.ownBranchIamStatus).toBe(403);
+    expect(isolationProbes.secondBranchSalesMenuStatus).toBe(403);
+    expect(isolationProbes.secondBranchIamStatus).toBe(403);
+
+    // 5. Negative authorization: Kitchen UI checks
     await kitchenPage.goto(`${BASE_URL}/#/admin`);
     await expect(kitchenPage.getByText('Access denied')).toBeVisible();
     await expect(kitchenPage.locator('.disabled-nav', { hasText: 'Point of sale' })).toBeVisible();
@@ -445,9 +457,9 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
     await expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible();
 
-    // 4. Probe raw GET /devices/current and verify persisted state before retained DEP-DEVICE-01 failure
+    // 4. Probe real /api/v1/platform/branches/{branch}/devices/current payload and verify persisted state before retained DEP-DEVICE-01 failure
     const deviceCurrentProbe = await cashierPage.evaluate(async (branchId) => {
-      const r = await fetch(`/api/v1/business/${branchId}/devices/current`);
+      const r = await fetch(`/api/v1/platform/branches/${branchId}/devices/current`);
       const text = await r.text();
       let json: any = null;
       try { json = JSON.parse(text); } catch {}
@@ -501,7 +513,11 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
       viewport: { width: 1280, height: 800 },
       storageState: path.join(SESSIONS_DIR, 'kitchen.json'),
     });
-    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+    const managerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'manager.json'),
+    });
 
     await Promise.all([
       attachStaticOperationalBundle(ownerCtx),
@@ -516,9 +532,6 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
       openPage(kitchenCtx),
       openPage(managerCtx),
     ]);
-
-    await loginViaUi(managerPage, 'vq-manager', OPERATOR_PASSWORD);
-    await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'manager.json') });
 
     // Concurrent business workspace operations across 4 independent roles
     await Promise.all([
