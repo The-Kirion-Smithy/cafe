@@ -256,7 +256,9 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
     await createRoleViaUi(ownerPage, 'VQ-Manager', [
       ['sales', 'close-review'],
       ['sales', 'approve-close'],
-      ['erp', 'read'],
+      ['erp', 'stock_read'],
+      ['erp', 'party_read'],
+      ['erp', 'procurement_read'],
       ['erp', 'approve_purchase'],
       ['erp', 'approve_finance'],
     ]);
