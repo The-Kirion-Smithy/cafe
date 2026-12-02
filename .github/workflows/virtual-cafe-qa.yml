@@ -1,0 +1,119 @@
+# Standalone Reviewable GitHub Actions Workflow Artifact — CAFE-ERP-R1 Virtual Café Runtime QA
+# NOT published remotely. Reviewable local artifact for standard ubuntu-latest public-repo runners.
+# Preserves exact frozen D38 pins, unchanged restricted nonowner runtime identity (cafe_beta_stage_runtime),
+# disposable PostgreSQL 17.12, and honest retained failures for DEP-STATIC-01, DEP-DEVICE-01, DEP-SYNC-01.
+
+name: Virtual Cafe Runtime QA (Standalone)
+
+on:
+  workflow_dispatch:
+    inputs:
+      spec:
+        description: 'Playwright spec file to execute'
+        required: false
+        default: 'virtual-cafe-qa.spec.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  virtual-cafe-ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      R11_SHA: '06c28a610bdc7a7527e5c912e62a72cf3301815b'
+      W01_SHA: '141895c591c9f3ae448b3993948b643840ac94b9'
+      W02_SHA: 'cced4894a762e29ce43214a714616ce04d6b47f2'
+      W03_SHA: '83b118ff2b78fbbaae6d3e488a68e9cb197faf23'
+      W04_SHA: '05c2481ab455e3e7e9b52861bade7d26470794fa'
+      BASE_SHA: '29f29209d62e284df5dbab92bdec0201df68df9e'
+
+    steps:
+      - name: Checkout QA branch (full history for exact donor pins)
+        uses: actions/checkout@v4
+        with:
+          path: source
+          fetch-depth: 0
+
+      - name: Stage standalone QA harness
+        run: |
+          cp -r source/qa-harness harness
+          chmod +x harness/run-virtual-cafe-qa.sh
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Reconstruct frozen D38 backend union (R11 + W01 + W02 + W04) & W03 frontend
+        run: |
+          git -C source fetch --no-tags origin \
+            "$R11_SHA" "$W01_SHA" "$W02_SHA" "$W03_SHA" "$W04_SHA" "$BASE_SHA"
+          python3 - <<'PY'
+          import os, shutil, subprocess
+          from pathlib import Path
+
+          repo = Path("source").resolve()
+          work = Path("work").resolve()
+          union = work / "union-src"
+          w03 = work / "w03-src"
+          work.mkdir(parents=True, exist_ok=True)
+
+          subprocess.check_call(["git", "clone", "--no-hardlinks", str(repo), str(union)])
+          subprocess.check_call(["git", "-C", str(union), "checkout", "--detach", os.environ["R11_SHA"]])
+
+          base = os.environ["BASE_SHA"]
+          for name, env_key in [("W01", "W01_SHA"), ("W02", "W02_SHA"), ("W04", "W04_SHA")]:
+              sha = os.environ[env_key]
+              files = subprocess.check_output(["git", "-C", str(union), "diff", "--name-only", f"{base}..{sha}"], text=True).splitlines()
+              if files:
+                  subprocess.check_call(["git", "-C", str(union), "checkout", sha, "--"] + files)
+              print(f"Applied {name} ({len(files)} files)")
+
+          subprocess.check_call(["git", "clone", "--no-hardlinks", str(repo), str(w03)])
+          subprocess.check_call(["git", "-C", str(w03), "checkout", "--detach", os.environ["W03_SHA"]])
+          PY
+
+      - name: Build ordinary and OperationalStaging ASP.NET Core binaries
+        run: |
+          dotnet build work/union-src/src/Cafe.Api/Cafe.Api.csproj -c Release -o work/out-ordinary
+          dotnet build work/union-src/src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperationalStaging=true -o work/out-stage
+
+      - name: Build operational React client (dist-operational) & install Playwright Chromium
+        working-directory: work/w03-src/web
+        run: |
+          npm ci
+          npm run build:operational
+          npx playwright install --with-deps chromium
+
+      - name: Execute Virtual Cafe QA against disposable PostgreSQL 17.12
+        id: qa
+        continue-on-error: true
+        env:
+          CAFE_QA_ROOT: ${{ github.workspace }}
+          CAFE_QA_EVIDENCE_DIR: ${{ github.workspace }}/evidence/gha-run-${{ github.run_id }}
+          CAFE_QA_REPROVISION: '1'
+          CAFE_QA_SPEC: ${{ inputs.spec || 'virtual-cafe-qa.spec.ts' }}
+          CAFE_NODE24_BIN: ''
+        run: |
+          set +e
+          harness/run-virtual-cafe-qa.sh
+          RC=$?
+          echo "exit_code=${RC}" >> "$GITHUB_OUTPUT"
+          echo "QA Suite Exit Code: ${RC} (non-zero expected due to retained genuine failures VQ01/VQ04/VQ06)"
+          exit "${RC}"
+
+      - name: Upload sanitized QA evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: virtual-cafe-qa-evidence-${{ github.run_id }}
+          retention-days: 7
+          path: |
+            evidence/gha-run-${{ github.run_id }}/
+            !evidence/**/.ephemeral-secrets.json
