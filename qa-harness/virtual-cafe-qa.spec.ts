@@ -548,18 +548,29 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
 
     await expect(ownerPage.getByRole('heading', { name: 'Locations and ingredients' })).toBeVisible();
 
-    // Owner executes a real concurrent ERP stock receipt mutation (5 units @ ₱5.00 = 500 centavos) while Manager/Kitchen/Cashier actively read
-    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Espresso Beans');
+    // Owner creates an independent stock item & balance (Synthetic Oat Milk) and executes a real concurrent ERP stock receipt
+    // (8 units @ ₱16.00 total = 1600 centavos) while Manager/Kitchen/Cashier actively reload/read
+    await ownerPage.getByLabel('Item name').fill('Synthetic Oat Milk');
+    await ownerPage.getByLabel('Base unit').selectOption('each');
+    await ownerPage.getByRole('button', { name: 'Save item' }).click();
+    await expect(ownerPage.locator('td', { hasText: 'Synthetic Oat Milk' }).first()).toBeVisible();
+
+    await selectOptionContaining(ownerPage, 'Location', 'Main Bar Stock');
+    await selectOptionContaining(ownerPage, 'Inventory item', 'Synthetic Oat Milk');
+    await ownerPage.getByRole('button', { name: 'Create stock balance' }).click();
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true }).locator('option')).toHaveCount(3);
+
+    await selectOptionContaining(ownerPage, 'Stock balance', 'Synthetic Oat Milk');
     await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
-    await ownerPage.getByLabel('Quantity', { exact: true }).fill('5');
-    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('5.00');
+    await ownerPage.getByLabel('Quantity', { exact: true }).fill('8');
+    await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('16.00');
     await Promise.all([
       ownerPage.getByRole('button', { name: 'Receive stock' }).click(),
       managerPage.reload(),
       kitchenPage.reload(),
       cashierPage.reload(),
     ]);
-    await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('15 available');
+    await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('Synthetic Oat Milk · 8 available');
 
     await Promise.all([
       expect(ownerPage.locator('.top-status')).toContainText('Owner Operator'),
@@ -568,23 +579,53 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Runtime QA (Corrective Successor)', () =
       expect(cashierPage.locator('.top-status')).toContainText('Cashier Alpha'),
     ]);
 
+    // Exact reservation-aware reconciliation across BOTH independent stock balances and balanced journals
     const snap = queryDbSnapshot();
     expect(snap.activeSessions).toBeGreaterThanOrEqual(4);
-    expect(snap.stockBalances.length).toBeGreaterThanOrEqual(1);
-    expect(snap.stockBalances[0].quantity).toBe('15.000000');
-    expect(Number(snap.stockBalances[0].value_centavos)).toBe(1500);
-    expect(snap.journals.length).toBeGreaterThanOrEqual(2);
+    expect(snap.stockBalances.length).toBe(2);
+
+    const beansBal = snap.stockBalances.find((sb: any) => Number(sb.value_centavos) === 1000);
+    const milkBal = snap.stockBalances.find((sb: any) => Number(sb.value_centavos) === 1600);
+    expect(beansBal, 'Expected Synthetic Espresso Beans stock balance (1000 centavos)').toBeTruthy();
+    expect(milkBal, 'Expected Synthetic Oat Milk independent stock balance (1600 centavos)').toBeTruthy();
+
+    // Physical, reserved, and available reconciliation
+    const beansPhysical = Number(beansBal.quantity);
+    const beansReserved = Number(beansBal.reserved);
+    const beansAvailable = beansPhysical - beansReserved;
+    expect(beansPhysical).toBe(10);
+    expect(beansReserved).toBe(2);
+    expect(beansAvailable).toBe(8);
+
+    const milkPhysical = Number(milkBal.quantity);
+    const milkReserved = Number(milkBal.reserved);
+    const milkAvailable = milkPhysical - milkReserved;
+    expect(milkPhysical).toBe(8);
+    expect(milkReserved).toBe(0);
+    expect(milkAvailable).toBe(8);
+
+    const receiptJournals = snap.journals.filter((j: any) => j.posting_type === 'inventory_receipt');
+    expect(receiptJournals.length).toBe(2);
+    const totalReceiptDebits = receiptJournals.reduce((acc: number, j: any) => acc + Number(j.debit_centavos), 0);
+    const totalReceiptCredits = receiptJournals.reduce((acc: number, j: any) => acc + Number(j.credit_centavos), 0);
+    expect(totalReceiptDebits).toBe(2600);
+    expect(totalReceiptCredits).toBe(2600);
     expect(snap.unbalancedJournalCount).toBe(0);
 
     fs.writeFileSync(
       path.join(EVIDENCE_DIR, 'vq05-concurrent-business-oracle.json'),
       JSON.stringify({
         concurrentRolesVerified: ['owner', 'manager', 'kitchen', 'cashier'],
-        concurrentMutation: 'ERP stock receipt +5 units (+500 centavos) during concurrent multi-role reads',
+        concurrentMutation: 'Independent Synthetic Oat Milk stock receipt (+8 units, +1600 centavos) during concurrent multi-role reads',
         activeSessions: snap.activeSessions,
-        stockBalances: snap.stockBalances,
-        journalCount: snap.journals.length,
-        unbalancedJournalCount: snap.unbalancedJournalCount,
+        reconciliation: {
+          espressoBeans: { physical: beansPhysical, reserved: beansReserved, available: beansAvailable, valueCentavos: 1000 },
+          oatMilk: { physical: milkPhysical, reserved: milkReserved, available: milkAvailable, valueCentavos: 1600 },
+          inventoryReceiptJournalCount: receiptJournals.length,
+          totalReceiptDebits,
+          totalReceiptCredits,
+          unbalancedJournalCount: snap.unbalancedJournalCount,
+        },
       }, null, 2),
       'utf-8',
     );
