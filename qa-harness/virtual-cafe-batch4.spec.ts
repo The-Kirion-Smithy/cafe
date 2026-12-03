@@ -524,7 +524,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await attachStaticOperationalBundle(ownerCtx);
       const ownerPage = await openPage(ownerCtx);
       await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
-      const csrf = (await ownerCtx.cookies()).find((c) => c.name === 'cafe_csrf')?.value ?? '';
+      const { token: csrf } = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/auth/csrf`)).json();
       const headers = { 'X-CSRF-TOKEN': csrf, 'Content-Type': 'application/json' };
 
       // 1. GET erp/menu
@@ -538,11 +538,11 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const iam = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam`)).json();
       const mgrRole = iam.roles.find((r: any) => r.name === 'B4-Manager');
       const hrMember = iam.members.find((m: any) => m.username === 'b4-hr');
-      const putRole = await ownerCtx.request.put(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam/members/${hrMember.actorId ?? hrMember.id}/role`, {
+      const putRole = await ownerCtx.request.put(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam/members/${hrMember.actorId}/role`, {
         headers,
-        data: { roleId: mgrRole.id ?? mgrRole.roleId },
+        data: { roleId: mgrRole.roleId },
       });
-      expect(putRole.status()).toBe(200);
+      expect(putRole.status()).toBe(204);
     } finally {
       await ownerCtx.close();
     }
