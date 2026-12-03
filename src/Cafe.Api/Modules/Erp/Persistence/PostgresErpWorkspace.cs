@@ -40,10 +40,14 @@ public sealed partial class PostgresErpTransactions
         Scope(w,"party_read");
         return new Sql(w,ct).Read("SELECT party_id,name,supplier,customer,active FROM erp_party WHERE branch_id=@branch ORDER BY name,party_id LIMIT @limit OFFSET @offset",Party,Page(limit,offset));
     }
-    public Task<List<CatalogRow>> CatalogAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    public async Task<List<CatalogRow>> CatalogAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"catalog_read");
-        return CatalogAvailability(new Sql(w,ct),limit,offset,false);
+        var s=new Sql(w,ct);
+        var rows=await CatalogAvailability(s,limit,offset,false);
+        var costs=await s.Access.RequireAsync(w.Scope.SessionId,w.Scope.BranchId,"erp","stock_read",ct) is not null;
+        for(var i=0;i<rows.Count;i++)rows[i]=await CatalogConfiguration(s,rows[i],costs);
+        return rows;
     }
     public Task<List<PurchaseRequestRow>> RequestsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {

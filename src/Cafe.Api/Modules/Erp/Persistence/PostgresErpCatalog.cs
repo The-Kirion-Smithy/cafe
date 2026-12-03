@@ -112,6 +112,51 @@ public sealed partial class PostgresErpTransactions
         return Result(demand.All(d=>available.Single(x=>x.Item==d.ItemId).Quantity>=d.Quantity)?"available":"insufficient_stock");
     }
 
+    private static async Task<CatalogRow> CatalogConfiguration(Sql s,CatalogRow row,bool costs)
+    {
+        if(row.MinimumCheckoutQuantity is not int quantity)
+            return row with{ConfigurationIssues=new[]{row.MinimumCheckoutAvailabilityStatus},CurrentCostStatus=costs?"configuration_not_ready":"not_authorized"};
+        IReadOnlyList<Demand> demand;
+        if(row.RecipeVersionId is Guid version)
+        {
+            var recipe=await s.One("SELECT "+RecipeFields+" FROM erp_recipe_version WHERE branch_id=@branch AND version_id=@id",RecipeFrom,("id",version));
+            demand=Ready(recipe).Freeze(quantity);
+        }
+        else demand=new[]{new Demand(row.ItemId,row.UnitsPerItem)};
+        var locationActive=await s.One("SELECT EXISTS(SELECT 1 FROM erp_location WHERE branch_id=@branch AND location_id=@id AND active)",r=>r.GetBoolean(0),("id",row.LocationId));
+        // Values/version are read only after the additional existing valuation-read check.
+        var evidence=await s.Read("SELECT d.item_id,i.name,i.base_unit,i.active,b.quantity,b.quantity-b.reserved-b.allocated,"+
+            (costs?"b.value_centavos,b.version":"NULL::bigint,NULL::bigint")+"""
+             FROM unnest(@ids::uuid[]) d(item_id)
+             LEFT JOIN erp_item i ON i.branch_id=@branch AND i.item_id=d.item_id
+             LEFT JOIN erp_stock_balance b ON b.branch_id=@branch AND b.location_id=@location AND b.item_id=d.item_id
+            """,r=>(Item:r.GetGuid(0),Name:r.IsDBNull(1)?null:r.GetString(1),Unit:r.IsDBNull(2)?null:r.GetString(2),
+                Active:!r.IsDBNull(3)&&r.GetBoolean(3),OnHand:r.IsDBNull(4)?(decimal?)null:r.GetDecimal(4),
+                Available:r.IsDBNull(5)?(decimal?)null:r.GetDecimal(5),Value:r.IsDBNull(6)?(long?)null:r.GetInt64(6),
+                Version:r.IsDBNull(7)?(long?)null:r.GetInt64(7)),("ids",demand.Select(x=>x.ItemId).ToArray()),("location",row.LocationId));
+        var lines=new List<CatalogIngredientReadiness>();
+        foreach(var d in demand)
+        {
+            var e=evidence.Single(x=>x.Item==d.ItemId);
+            var item=e.Active?"active":"inactive_or_missing_ingredient";
+            var stock=!locationActive?"inactive_or_missing_location":e.OnHand is null?"missing_stock_key":
+                e.Available<d.Quantity?"insufficient_stock":"available";
+            long? cost=null;
+            var costStatus=!costs?"not_authorized":!e.Active||!locationActive?"configuration_not_ready":
+                e.OnHand is null?"missing_stock_key":e.OnHand==0?"no_current_stock":
+                e.OnHand<d.Quantity?"insufficient_on_hand_evidence":"available";
+            if(costStatus=="available")cost=StockRules.CurrentCost(new(e.OnHand!.Value,0,e.Value!.Value),d.Quantity);
+            lines.Add(new(d.ItemId,e.Name,e.Unit,d.Quantity,item,stock,costStatus,cost,e.Version,
+                costs?e.Available:null,costs&&e.Available.HasValue?Math.Max(0,d.Quantity-e.Available.Value):null));
+        }
+        var issues=lines.SelectMany(x=>new[]{x.ItemStatus,x.StockStatus}).Where(x=>x is not ("active" or "available")).Distinct().ToList();
+        if(row.MinimumCheckoutAvailabilityStatus!="available")issues.Add(row.MinimumCheckoutAvailabilityStatus);
+        var complete=lines.Count>0&&lines.All(x=>x.CurrentCostCentavos.HasValue);
+        return row with{RequiredIngredients=lines,ConfigurationIssues=issues.Distinct().ToArray(),
+            CurrentCostStatus=!costs?"not_authorized":complete?"available":"incomplete_stock_evidence",
+            CurrentCostCentavos=complete?lines.Sum(x=>(decimal)x.CurrentCostCentavos!.Value):null};
+    }
+
     public Task<List<LocationRow>> LocationsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"stock_read");
@@ -182,7 +227,8 @@ public sealed partial class PostgresErpTransactions
                 ReadinessStatus=active?"ready":"inactive_or_missing_ingredient",
                 MinimumCheckoutQuantity=minimum,
                 CheckoutReadinessStatus=!active?"inactive_or_missing_ingredient":minimum.HasValue?"ready":"unsupported_checkout_quantity",
-                DemandPerMinimumIncrement=demand.Select(x=>new RecipeDemandRow(x.ItemId,masters.TryGetValue(x.ItemId,out var item)?item.BaseUnit:null,x.Quantity)).ToArray()};
+                DemandPerMinimumIncrement=demand.Select(x=>new RecipeDemandRow(x.ItemId,masters.TryGetValue(x.ItemId,out var item)?item.BaseUnit:null,x.Quantity)).ToArray(),
+                DemandAtMinimumCheckout=minimum is int checkout?ready.Freeze(checkout).Select(x=>new RecipeDemandRow(x.ItemId,masters.TryGetValue(x.ItemId,out var item)?item.BaseUnit:null,x.Quantity)).ToArray():Array.Empty<RecipeDemandRow>()};
         }
         return rows;
     }

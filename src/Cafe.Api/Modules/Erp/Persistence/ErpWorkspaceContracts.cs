@@ -20,7 +20,15 @@ public sealed record CatalogRow(Guid VariantId,Guid RevisionId,string Descriptio
     public int CheckedSaleQuantity=>1;
     public int? MinimumCheckoutQuantity {get;init;}
     public string MinimumCheckoutAvailabilityStatus {get;init;}="not_evaluated";
+    public IReadOnlyList<CatalogIngredientReadiness> RequiredIngredients {get;init;}=Array.Empty<CatalogIngredientReadiness>();
+    public IReadOnlyList<string> ConfigurationIssues {get;init;}=Array.Empty<string>();
+    public string CurrentCostStatus {get;init;}="not_evaluated";
+    public decimal? CurrentCostCentavos {get;init;}
+    public string CurrentCostBasis=>"current_location_mwa_preview_not_historical_or_reserved";
 }
+public sealed record CatalogIngredientReadiness(Guid ItemId,string? Name,string? BaseUnit,decimal RequiredQuantity,
+    string ItemStatus,string StockStatus,string CostStatus,long? CurrentCostCentavos,long? StockVersion,
+    decimal? AvailableQuantity,decimal? ShortageQuantity);
 public sealed record PurchaseRequestRow(Guid RequestId,Guid SupplierId,Guid LocationId,Guid ItemId,decimal Quantity,long CeilingCentavos,string State,long Version,Guid RequestedBy,Guid? ApprovedBy);
 public sealed record PurchaseOrderRow(Guid OrderId,Guid RequestId,Guid SupplierId,Guid LocationId,Guid ItemId,decimal OrderedQuantity,long TotalCentavos,decimal ReceivedQuantity,long ReceivedCentavos,long Version);
 public sealed record ReceivingReportRow(Guid ReceiptId,Guid OrderId,Guid SupplierId,decimal Quantity,long CostCentavos,Guid MovementId,DateOnly BusinessDate);
@@ -60,6 +68,7 @@ public sealed record RecipeRow(Guid RecipeId,Guid VersionId,string Description,d
     public int? MinimumCheckoutQuantity {get;init;}
     public string CheckoutReadinessStatus {get;init;}="not_evaluated";
     public IReadOnlyList<RecipeDemandRow> DemandPerMinimumIncrement {get;init;}=Array.Empty<RecipeDemandRow>();
+    public IReadOnlyList<RecipeDemandRow> DemandAtMinimumCheckout {get;init;}=Array.Empty<RecipeDemandRow>();
 }
 public sealed record SupplierInvoiceRow(Guid InvoiceId,Guid ReceiptId,Guid SupplierId,string Reference,long PrincipalCentavos,long OutstandingCentavos,long Version,Guid JournalId,DateOnly BusinessDate);
 public sealed record AccountRow(Guid AccountId,string Code,string Classification,string? ControlMapping,bool Active);
