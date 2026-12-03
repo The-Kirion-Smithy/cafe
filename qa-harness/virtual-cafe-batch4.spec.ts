@@ -173,13 +173,11 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const variants = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
       const americano = variants.find((v: any) => v.description === 'Americano');
 
-      // Open shift for b4-cashier (₱100.00 float).
-      const regs = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers`)).json();
-      const openRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'open', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
-        command: { drawerId: regs[0].drawerId, terminalId: regs[0].terminalId, businessDate: MANILA_DATE, openingFloatCentavos: 10000 },
-      });
-      expect(openRes.status).toBe(200);
+      // Open shift for b4-cashier (₱100.00 float) via #/pos UI.
+      await cashierPage.goto(`${BASE_URL}/#/pos`);
+      await cashierPage.getByLabel('Opening cash (PHP)').fill('100.00');
+      await cashierPage.getByRole('button', { name: 'Open shift' }).click();
+      await expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible();
 
       // 1. Publish delivery rate -> Disable it -> Verify confirm-delivery rejects disabled rate!
       const rateRevId = randomUuid();
