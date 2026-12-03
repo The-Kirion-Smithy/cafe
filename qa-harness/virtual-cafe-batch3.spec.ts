@@ -306,7 +306,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
     }
   });
 
-  test('VQ20 [Pure UI ApproveMixedReversal + API Split Tenders & Mixed Reversal]: Split Cash+GCash Order & Full Mixed Reversal', async ({ browser }) => {
+  test('VQ20 [Corrected Clearing-First Mixed Settlement + Pure UI ApproveMixedReversal + Order-Scoped Financial Oracles]: GCash ₱80 First -> Cash ₱120 (Receive ₱150 / Change ₱30) -> Full Pre-Prep Mixed Reversal', async ({ browser }) => {
     const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 860 }, storageState: path.join(SESSIONS_DIR, 'b3-cashier.json') });
     const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b3-manager.json') });
 
@@ -314,12 +314,22 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       await Promise.all([attachStaticOperationalBundle(cashierCtx), attachStaticOperationalBundle(managerCtx)]);
       const managerPage = await openPage(managerCtx);
 
-      // 1. Confirm Order 2 (2 x Americano = ₱200.00) via sales/confirm, split pay ₱120.00 Cash + ₱80.00 GCash.
-      const menu = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
+      // Baseline drawer cash movements before this order (for exact net-zero delta check after full reversal).
+      const menuRes = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`);
+      expect(menuRes.status()).toBe(200);
+      const menu = await menuRes.json();
       const americano = menu.find((m: any) => m.description === 'Americano');
-      const s1 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      expect(americano).toBeTruthy();
+
+      const s1Res = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`);
+      expect(s1Res.status()).toBe(200);
+      const s1 = await s1Res.json();
+      const shiftId = s1.shiftId;
+      const netCashBefore = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+
+      // 1. Confirm Order 2 (2 x Americano = ₱200.00 = 20000 centavos) via sales/confirm.
       const sale2Id = randomUuid();
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm', {
+      const confirmRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
           custody: { shiftId: s1.shiftId, terminalId: s1.terminalId, epoch: s1.epoch, version: s1.version },
@@ -329,57 +339,109 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
           quantity: 2,
         },
       });
+      expect(confirmRes.status).toBe(200);
+      expect(confirmRes.body.replayed).toBe(false);
+      expect(querySql(`SELECT reserved::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('2.000000');
 
-      // Partial cash ₱120.00
-      const s2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
-      const o2a = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === sale2Id);
-      const ex2Id = randomUuid();
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-intent', {
+      // 2. CLEARING FIRST: Submit ₱80.00 (8000 centavos) GCash manual clearing evidence -> Pending, paid 0, remaining 20000, no ticket/journal/drawer delta.
+      const s2Res = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`);
+      expect(s2Res.status()).toBe(200);
+      const s2 = await s2Res.json();
+      const orders2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json();
+      const o2a = orders2.find((o: any) => o.saleId === sale2Id);
+      expect(o2a).toBeTruthy();
+
+      const clearingTenderId = randomUuid();
+      const evSubmit = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'evidence-submit', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
           custody: { shiftId: s2.shiftId, terminalId: s2.terminalId, epoch: s2.epoch, version: s2.version },
           saleId: sale2Id,
           saleVersion: o2a.version,
-          exchangeId: ex2Id,
-          receivedCentavos: 12000,
+          tenderId: clearingTenderId,
+          channel: 'GCASH',
+          evidenceReference: 'GCASH-MIX-001',
+          amountCentavos: 8000,
         },
       });
-      const s3 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      expect(evSubmit.status).toBe(200);
+      expect(evSubmit.body.result.state).toBe('Pending');
+      expect(evSubmit.body.result.paidCentavos).toBe(0);
+      expect(evSubmit.body.result.remainingCentavos).toBe(20000);
+      expect(evSubmit.body.result.fullyPaid).toBe(false);
+      expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('0');
+      expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND subject_id='${sale2Id}';`)).toBe('0');
+
+      // 3. Independent Manager confirms ₱80.00 GCash evidence in pure #/owner UI -> paid 8000, remaining 12000, 1 clearing journal, still no ticket/cash movement.
+      await managerPage.goto(`${BASE_URL}/#/owner`);
+      const evPanel = managerPage.getByRole('region', { name: 'Independent payment evidence review' });
+      await expect(evPanel).toContainText('GCASH-MIX-001');
+      await evPanel.getByLabel('Evidence review reason').fill('Confirmed split GCash 80 PHP');
+      const [evResolveResp] = await Promise.all([
+        managerPage.waitForResponse((r) => r.url().includes('/sales/evidence-resolve') && r.request().method() === 'POST'),
+        evPanel.getByRole('button', { name: 'Confirm evidence' }).click(),
+      ]);
+      expect(evResolveResp.status()).toBe(200);
+      const evResolveBody = await evResolveResp.json();
+      expect(evResolveBody.result.paidCentavos).toBe(8000);
+      expect(evResolveBody.result.remainingCentavos).toBe(12000);
+      expect(evResolveBody.result.fullyPaid).toBe(false);
+      await expect(evPanel.getByText('No records returned.')).toBeVisible();
+      expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('0');
+      expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND subject_id='${sale2Id}';`)).toBe('1');
+
+      // 4. REMAINING CASH SECOND: Submit cash-intent with receivedCentavos=15000 (₱150 tendered -> ₱30 change, ₱120 applied) -> attest cash-complete.
+      const s3Res = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`);
+      expect(s3Res.status()).toBe(200);
+      const s3 = await s3Res.json();
       const o2b = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === sale2Id);
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
+      const ex2Id = randomUuid();
+      const cashIntent = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-intent', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
           custody: { shiftId: s3.shiftId, terminalId: s3.terminalId, epoch: s3.epoch, version: s3.version },
           saleId: sale2Id,
           saleVersion: o2b.version,
           exchangeId: ex2Id,
+          receivedCentavos: 15000,
         },
       });
+      expect(cashIntent.status).toBe(200);
+      expect(cashIntent.body.result.state).toBe('Pending');
+      expect(cashIntent.body.result.appliedCentavos).toBe(12000);
+      expect(cashIntent.body.result.changeCentavos).toBe(3000);
+      expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('0');
 
-      // Remaining ₱80.00 via GCash manual clearing evidence + Manager UI resolve.
-      const s4 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const s4Res = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`);
+      expect(s4Res.status()).toBe(200);
+      const s4 = await s4Res.json();
       const o2c = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === sale2Id);
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'evidence-submit', {
+      const cashComp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
           custody: { shiftId: s4.shiftId, terminalId: s4.terminalId, epoch: s4.epoch, version: s4.version },
           saleId: sale2Id,
           saleVersion: o2c.version,
-          tenderId: randomUuid(),
-          channel: 'GCASH',
-          evidenceReference: 'GCASH-MIX-001',
-          amountCentavos: 8000,
+          exchangeId: ex2Id,
         },
       });
+      expect(cashComp.status).toBe(200);
 
-      await managerPage.goto(`${BASE_URL}/#/owner`);
-      const evPanel = managerPage.getByRole('region', { name: 'Independent payment evidence review' });
-      await expect(evPanel).toContainText('GCASH-MIX-001');
-      await evPanel.getByLabel('Evidence review reason').fill('Confirmed split GCash 80 PHP');
-      await evPanel.getByRole('button', { name: 'Confirm evidence' }).click();
-      await expect(evPanel.getByText('No records returned.')).toBeVisible();
+      // Verify full settlement before reversal: both tenders applied (8000 + 12000 = 20000), 2 original journals, 1 kitchen ticket, +12000 drawer delta.
+      const origTenders = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(t)),'[]'::json)::text FROM (SELECT tender_id, kind, state, applied_centavos, received_centavos FROM sales_tender WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}' ORDER BY applied_centavos) t;`));
+      expect(origTenders.length).toBe(2);
+      expect(origTenders.map((t: any) => Number(t.applied_centavos)).sort((a: number, b: number) => a - b)).toEqual([8000, 12000]);
+      expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('1');
+      const netCashAfterPay = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      expect(netCashAfterPay - netCashBefore).toBe(12000);
 
-      // 2. Manager approves full pre-preparation mixed reversal in pure #/owner UI!
+      const origJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NULL GROUP BY ej.journal_id, ej.posting_type ORDER BY ej.created_at) j;`));
+      expect(origJournals.length).toBe(2);
+      const origJournalIds = origJournals.map((j: any) => j.journal_id).sort();
+      expect(origJournals.reduce((s: number, j: any) => s + Number(j.debit_centavos), 0)).toBe(20000);
+      expect(origJournals.every((j: any) => Number(j.debit_centavos) === Number(j.credit_centavos))).toBe(true);
+
+      // 5. Manager approves full pre-preparation mixed reversal in pure #/owner UI!
       await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
       const mixedPanel = managerPage.getByRole('region', { name: 'Full pre-preparation reversal review' });
       await selectOptionContaining(managerPage, 'Order eligible for reversal', sale2Id.slice(0, 8));
@@ -393,10 +455,15 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(approveRevResp.status()).toBe(200);
       await expect(managerPage.getByText('Server-confirmed operation')).toBeVisible();
 
-      // 3. Cashier executes mixed-reversal-intent + mixed-reversal-complete using the approved command.
-      const mixedApprovals = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/mixed-reversal-approvals`)).json();
-      expect(mixedApprovals.length).toBeGreaterThan(0);
-      const revCmd = mixedApprovals[0].command;
+      // 6. Select exact approval matching sale2Id (never mixedApprovals[0]) and execute mixed-reversal-intent + mixed-reversal-complete.
+      const mixedApprovalsRes = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/mixed-reversal-approvals`);
+      expect(mixedApprovalsRes.status()).toBe(200);
+      const mixedApprovals = await mixedApprovalsRes.json();
+      const matchedApproval = mixedApprovals.find((a: any) => a.command?.saleId === sale2Id);
+      expect(matchedApproval).toBeTruthy();
+      const revCmd = matchedApproval.command;
+      expect(revCmd.lines.length).toBe(2);
+      expect(revCmd.lines.map((l: any) => Number(l.amountCentavos)).sort((a: number, b: number) => a - b)).toEqual([8000, 12000]);
 
       const s5 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const mIntent = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'mixed-reversal-intent', {
@@ -407,21 +474,67 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
         },
       });
       expect(mIntent.status).toBe(200);
+      expect(mIntent.body.result.state).toBe('Pending');
 
       const s6 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
-      const mComp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'mixed-reversal-complete', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
+      const compSource = randomUuid();
+      const compKey = randomUuid();
+      const compPayload = {
+        request: { sourceId: compSource, key: compKey },
         command: {
           custody: { shiftId: s6.shiftId, terminalId: s6.terminalId, epoch: s6.epoch, version: s6.version },
           reversal: revCmd,
         },
-      });
+      };
+      const mComp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'mixed-reversal-complete', compPayload);
       expect(mComp.status).toBe(200);
+      expect(mComp.body.replayed).toBe(false);
       expect(mComp.body.result.state).toBe('Applied');
-      expect(querySql(`SELECT state FROM sales_order WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('Voided');
+      expect(mComp.body.result.cashCentavos).toBe(12000);
+      expect(mComp.body.result.clearingCentavos).toBe(8000);
 
+      // 7. Exact order-scoped reversal, drawer delta, journal lineage, and stock reservation release oracles.
+      expect(querySql(`SELECT state FROM sales_order WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('Voided');
       expect(querySql(`SELECT quantity::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('20.000000');
-      expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND reversal_of IS NOT NULL;`)).toBe('2');
+      expect(querySql(`SELECT reserved::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('0.000000');
+
+      const revJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, ej.reversal_of, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NOT NULL GROUP BY ej.journal_id, ej.posting_type, ej.reversal_of ORDER BY ej.created_at) j;`));
+      expect(revJournals.length).toBe(2);
+      expect(revJournals.map((j: any) => j.reversal_of).sort()).toEqual(origJournalIds);
+      expect(revJournals.reduce((s: number, j: any) => s + Number(j.debit_centavos), 0)).toBe(20000);
+      expect(revJournals.every((j: any) => Number(j.debit_centavos) === Number(j.credit_centavos))).toBe(true);
+
+      const netCashAfterRev = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      expect(netCashAfterRev - netCashBefore).toBe(0);
+
+      // 8. Exact idempotent replay of mixed-reversal-complete -> same receipt, zero additional financial/drawer delta.
+      const mCompReplay = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'mixed-reversal-complete', compPayload);
+      expect(mCompReplay.status).toBe(200);
+      expect(mCompReplay.body.replayed).toBe(true);
+      expect(mCompReplay.body.result.approvalId).toBe(mComp.body.result.approvalId);
+      expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND subject_id='${sale2Id}' AND reversal_of IS NOT NULL;`)).toBe('2');
+      const netCashAfterReplay = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      expect(netCashAfterReplay - netCashBefore).toBe(0);
+
+      fs.writeFileSync(
+        path.join(EVIDENCE_DIR, 'vq20-mixed-settlement-reversal-oracle.json'),
+        JSON.stringify({
+          saleId: sale2Id,
+          shiftId,
+          clearingTenderId,
+          cashExchangeId: ex2Id,
+          approvalId: mComp.body.result.approvalId,
+          originalTenders: origTenders,
+          originalJournals: origJournals,
+          reversalJournals: revJournals,
+          netCashBefore,
+          netCashAfterPay,
+          netCashAfterRev,
+          netCashAfterReplay,
+          replayConfirmed: mCompReplay.body.replayed,
+        }, null, 2),
+        'utf-8',
+      );
     } finally {
       await Promise.all([cashierCtx.close(), managerCtx.close()]);
     }

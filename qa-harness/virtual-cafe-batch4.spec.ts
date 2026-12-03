@@ -93,12 +93,17 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         ['sales', 'booking-revise'],
         ['sales', 'booking-cancel'],
         ['sales', 'approve_void'],
+        ['sales', 'close-review'],
         ['sales', 'approve-close'],
         ['erp', 'journal_read'],
         ['erp', 'finance_read'],
+        ['erp', 'procurement_read'],
         ['erp', 'party_read'],
         ['erp', 'stock_read'],
         ['erp', 'stock_setup'],
+        ['erp', 'stock_manage'],
+        ['erp', 'approve_finance'],
+        ['erp', 'ap_invoice'],
         ['erp', 'catalog_read'],
         ['erp', 'catalog_write'],
         ['erp', 'party_write'],
@@ -370,7 +375,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
     }
   });
 
-  test('VQ27 [High-Risk Concurrency, Stale Version, Replay & Interrupted Recovery]: Idempotent confirm-cart, Dual cash-intent Race & Interrupted cash-complete Recovery', async ({ browser }) => {
+  test('VQ27 [Reclassified — Confirm-Cart Idempotent Replay, Dual Cash-Intent Race & Identical-Command Cash-Complete Replay]: Concurrency, Idempotency & Lost-Response Replay Oracle', async ({ browser }) => {
     const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, storageState: path.join(SESSIONS_DIR, 'b4-cashier.json') });
     const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, storageState: path.join(SESSIONS_DIR, 'b4-manager.json') });
 
@@ -379,7 +384,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const americano = variants.find((v: any) => v.description === 'Americano');
       const shift = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
 
-      // 1. Idempotent replay of confirm-cart (same sourceId + key).
+      // 1. Idempotent replay of confirm-cart (same sourceId + key + payload).
       const replaySource = randomUuid();
       const replayKey = randomUuid();
       const saleId = randomUuid();
@@ -415,7 +420,6 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
             saleId,
             saleVersion: ord.version,
             exchangeId: exA,
-            tenderId: exA,
             receivedCentavos: 10000,
           },
         }),
@@ -426,7 +430,6 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
             saleId,
             saleVersion: ord.version,
             exchangeId: exB,
-            tenderId: exB,
             receivedCentavos: 10000,
           },
         }),
@@ -434,23 +437,49 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const statuses = [rA.status, rB.status].sort((a, b) => a - b);
       expect(statuses).toEqual([200, 409]);
 
-      // 3. Interrupted response recovery: recover surviving exchangeId from DB/server state & complete once!
+      // 3. Complete surviving exchange once, then replay exact same sourceId + key + payload (API lost-response replay oracle; note cold IndexedDB/UI recovery remains separate under COR-DEVICE-R1).
       const winningExchangeId = rA.status === 200 ? exA : exB;
       const sAfter = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const ordAfter = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
 
-      const comp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
+      const compSource = randomUuid();
+      const compKey = randomUuid();
+      const compPayload = {
+        request: { sourceId: compSource, key: compKey },
         command: {
           custody: { shiftId: sAfter.shiftId, terminalId: sAfter.terminalId, epoch: sAfter.epoch, version: sAfter.version },
           saleId,
           saleVersion: ordAfter.version,
           exchangeId: winningExchangeId,
         },
-      });
+      };
+      const comp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', compPayload);
       expect(comp.status).toBe(200);
+      expect(comp.body.replayed).toBe(false);
+
+      const compReplay = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', compPayload);
+      expect(compReplay.status).toBe(200);
+      expect(compReplay.body.replayed).toBe(true);
+      expect(compReplay.body.result).toEqual(comp.body.result);
+
       expect(querySql(`SELECT state FROM sales_order WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('Confirmed');
+      expect(querySql(`SELECT count(*)||'|'||COALESCE(SUM(applied_centavos),0) FROM sales_tender WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('1|10000');
       expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND subject_id='${saleId}';`)).toBe('1');
+      expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('1');
+      expect(querySql(`SELECT quantity::text||'|'||reserved::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('20.000000|1.000000');
+
+      fs.writeFileSync(
+        path.join(EVIDENCE_DIR, 'vq27-concurrency-replay-oracle.json'),
+        JSON.stringify({
+          classification: 'API confirm-cart idempotent replay + concurrent dual cash-intent race [200,409] + identical-command cash-complete replay (cold IndexedDB/UI recovery tracked separately under COR-DEVICE-R1)',
+          saleId,
+          winningExchangeId,
+          dualIntentStatuses: statuses,
+          completeFirstReplayed: comp.body.replayed,
+          completeSecondReplayed: compReplay.body.replayed,
+        }, null, 2),
+        'utf-8',
+      );
     } finally {
       await Promise.all([cashierCtx.close(), managerCtx.close()]);
     }
@@ -477,47 +506,190 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
     }
   });
 
-  test('VQ29 [DEF-STAGE-ROLE-01 — Physical Recovery Staging Probe]: Verify physical-recovery & physical-recovery-review Under Nonowner Runtime', async ({ browser }) => {
+  test('VQ29 [Valid Physical Recovery Review Contract — Independent of Delivery Recovery Role]: Pending Exchange Unknown/Applied Evidence, Replay & Negatives', async ({ browser }) => {
+    const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, storageState: path.join(SESSIONS_DIR, 'b4-cashier.json') });
     const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, storageState: path.join(SESSIONS_DIR, 'b4-manager.json') });
 
     try {
-      const physRead = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/physical-recovery`);
-      const physReview = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', {
+      // 1. Seed a legitimate pending Exchange intent (1 x Americano = 10000 centavos) left in Pending state.
+      const variants = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
+      const americano = variants.find((v: any) => v.description === 'Americano');
+      const s1 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const saleId = randomUuid();
+      const confirmRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-cart', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
-          reviewId: randomUuid(),
-          saleId: randomUuid(),
-          deliveryVersion: 1,
-          outcome: 'Returned',
-          evidenceReference: 'PHYS-REC-PROBE-01',
-          reason: 'Probe DEF-STAGE-ROLE-01 physical recovery grants',
+          custody: { shiftId: s1.shiftId, terminalId: s1.terminalId, epoch: s1.epoch, version: s1.version },
+          saleId,
+          lines: [{ variantId: americano.variantId, revision: americano.revisionId, quantity: 1 }],
         },
       });
+      expect(confirmRes.status).toBe(200);
+
+      const s2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const ord = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
+      const exchangeId = randomUuid();
+      const intentRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-intent', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: s2.shiftId, terminalId: s2.terminalId, epoch: s2.epoch, version: s2.version },
+          saleId,
+          saleVersion: ord.version,
+          exchangeId,
+          receivedCentavos: 10000,
+        },
+      });
+      expect(intentRes.status).toBe(200);
+
+      const sPending = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const physRead = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/physical-recovery`);
+      expect(physRead.status()).toBe(200);
+      const physList = await physRead.json();
+      expect(JSON.stringify(physList)).toContain(exchangeId);
+
+      const journalsBefore = Number(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}';`));
+      const movementsBefore = Number(querySql(`SELECT count(*) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}';`));
+      const auditsBefore = Number(querySql(`SELECT count(*) FROM audit_entries WHERE "BranchId"='${BRANCH_ID}' AND "Entity"='sales.physical-recovery-evidence' AND "EntityId"='${exchangeId}';`));
+      expect(auditsBefore).toBe(0);
+
+      // 2. Positive 1: Independent manager submits valid Unknown observation (observedCashCentavos: null) -> 200, Pending, 1 audit entry, zero financial/shift delta.
+      const unknownRes = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          shiftId: sPending.shiftId,
+          shiftVersion: sPending.version,
+          intentId: exchangeId,
+          kind: 'Exchange',
+          observation: 'Unknown',
+          observedCashCentavos: null,
+          evidenceReference: 'PHYS-REC-UNK-01',
+          reason: 'Drawer state unverified after network drop',
+        },
+      });
+      expect(unknownRes.status).toBe(200);
+      expect(unknownRes.body.result.intentId).toBe(exchangeId);
+      expect(unknownRes.body.result.state).toBe('Pending');
+      expect(unknownRes.body.result.observation).toBe('Unknown');
+      expect(Number(querySql(`SELECT count(*) FROM audit_entries WHERE "BranchId"='${BRANCH_ID}' AND "Entity"='sales.physical-recovery-evidence' AND "EntityId"='${exchangeId}';`))).toBe(1);
+      expect(Number(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}';`))).toBe(journalsBefore);
+      expect(Number(querySql(`SELECT count(*) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}';`))).toBe(movementsBefore);
+
+      // 3. Positive 2: Independent manager submits valid Applied observation (exact 10000 centavos) + exact replay check (no duplicate audit).
+      const appSource = randomUuid();
+      const appKey = randomUuid();
+      const appliedPayload = {
+        request: { sourceId: appSource, key: appKey },
+        command: {
+          shiftId: sPending.shiftId,
+          shiftVersion: sPending.version,
+          intentId: exchangeId,
+          kind: 'Exchange',
+          observation: 'Applied',
+          observedCashCentavos: 10000,
+          evidenceReference: 'PHYS-REC-APP-01',
+          reason: 'Physical drawer count confirmed 100 PHP collected',
+        },
+      };
+      const appliedRes = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', appliedPayload);
+      expect(appliedRes.status).toBe(200);
+      expect(appliedRes.body.replayed).toBe(false);
+      expect(appliedRes.body.result.state).toBe('Pending');
+      expect(appliedRes.body.result.observation).toBe('Applied');
+      expect(Number(querySql(`SELECT count(*) FROM audit_entries WHERE "BranchId"='${BRANCH_ID}' AND "Entity"='sales.physical-recovery-evidence' AND "EntityId"='${exchangeId}';`))).toBe(2);
+
+      const appliedReplay = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', appliedPayload);
+      expect(appliedReplay.status).toBe(200);
+      expect(appliedReplay.body.replayed).toBe(true);
+      expect(Number(querySql(`SELECT count(*) FROM audit_entries WHERE "BranchId"='${BRANCH_ID}' AND "Entity"='sales.physical-recovery-evidence' AND "EntityId"='${exchangeId}';`))).toBe(2);
+
+      // 4. Negatives: wrong observed cash amount, self-review by cashier, stale shiftVersion -> all refused, zero mutation.
+      const wrongAmount = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          shiftId: sPending.shiftId,
+          shiftVersion: sPending.version,
+          intentId: exchangeId,
+          kind: 'Exchange',
+          observation: 'Applied',
+          observedCashCentavos: 9999,
+          evidenceReference: 'PHYS-REC-BAD-AMT',
+          reason: 'Mismatched cash amount must be refused',
+        },
+      });
+      expect([400, 409]).toContain(wrongAmount.status);
+
+      const selfReview = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'physical-recovery-review', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          shiftId: sPending.shiftId,
+          shiftVersion: sPending.version,
+          intentId: exchangeId,
+          kind: 'Exchange',
+          observation: 'Unknown',
+          observedCashCentavos: null,
+          evidenceReference: 'PHYS-REC-SELF',
+          reason: 'Cashier self-review must be refused',
+        },
+      });
+      expect([403, 409]).toContain(selfReview.status);
+
+      const staleVersion = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'physical-recovery-review', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          shiftId: sPending.shiftId,
+          shiftVersion: Math.max(0, sPending.version - 1),
+          intentId: exchangeId,
+          kind: 'Exchange',
+          observation: 'Unknown',
+          observedCashCentavos: null,
+          evidenceReference: 'PHYS-REC-STALE',
+          reason: 'Stale shift version must be refused',
+        },
+      });
+      expect(staleVersion.status).toBe(409);
+
+      // Still Pending, zero payout/ledger/shift mutation.
+      expect(Number(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}';`))).toBe(journalsBefore);
+      expect(Number(querySql(`SELECT count(*) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}';`))).toBe(movementsBefore);
+      expect(querySql(`SELECT state FROM sales_exchange WHERE branch_id='${BRANCH_ID}' AND exchange_id='${exchangeId}';`)).toBe('Pending');
 
       fs.writeFileSync(
-        path.join(EVIDENCE_DIR, 'vq29-physical-recovery-probe.json'),
+        path.join(EVIDENCE_DIR, 'vq29-physical-recovery-valid-oracle.json'),
         JSON.stringify({
+          shiftId: sPending.shiftId,
+          shiftVersion: sPending.version,
+          intentId: exchangeId,
           physicalRecoveryReadStatus: physRead.status(),
-          physicalRecoveryReviewStatus: physReview.status,
-          physicalRecoveryReviewBody: physReview.body,
+          unknownStatus: unknownRes.status,
+          appliedStatus: appliedRes.status,
+          appliedReplayStatus: appliedReplay.status,
+          appliedReplayFlag: appliedReplay.body.replayed,
+          wrongAmountStatus: wrongAmount.status,
+          selfReviewStatus: selfReview.status,
+          staleVersionStatus: staleVersion.status,
+          auditEvidenceCount: 2,
         }, null, 2),
         'utf-8',
       );
 
-      expect(
-        physRead.status(),
-        `DEF-STAGE-ROLE-01: GET sales/physical-recovery returned HTTP ${physRead.status()} under cafe_beta_stage_runtime.`,
-      ).not.toBe(500);
-      expect(
-        physReview.status,
-        `DEF-STAGE-ROLE-01: POST sales/physical-recovery-review returned HTTP ${physReview.status} under cafe_beta_stage_runtime.`,
-      ).not.toBe(500);
+      // Cleanly complete the pending exchange so VQ31 can execute shift blind-count and close-review.
+      const ordClean = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
+      const cleanComp = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: sPending.shiftId, terminalId: sPending.terminalId, epoch: sPending.epoch, version: sPending.version },
+          saleId,
+          saleVersion: ordClean.version,
+          exchangeId,
+        },
+      });
+      expect(cleanComp.status).toBe(200);
     } finally {
-      await managerCtx.close();
+      await Promise.all([cashierCtx.close(), managerCtx.close()]);
     }
   });
 
-  test('VQ30 [Final Reachable Allowlist Gaps]: PUT sales/registers/{drawerId}, GET erp/menu & PUT iam/members/{actorId}/role', async ({ browser }) => {
+  test('VQ30 [Final Reachable Allowlist Gaps]: GET erp/menu & PUT iam/members/{actorId}/role', async ({ browser }) => {
     const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true });
 
     try {
@@ -545,6 +717,175 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       expect(putRole.status()).toBe(204);
     } finally {
       await ownerCtx.close();
+    }
+  });
+
+  test('VQ31 [Four Previously Unobserved Routes — Populated Domain Oracles]: GET sales/close-review/{shiftId}, GET erp/supplier-invoices, GET erp/supplier-returns & POST /api/v1/auth/logout', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, storageState: path.join(SESSIONS_DIR, 'b4-owner.json') });
+    const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 860 }, storageState: path.join(SESSIONS_DIR, 'b4-cashier.json') });
+    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b4-manager.json') });
+    const logoutCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+
+    try {
+      await Promise.all([
+        attachStaticOperationalBundle(ownerCtx),
+        attachStaticOperationalBundle(cashierCtx),
+        attachStaticOperationalBundle(managerCtx),
+        attachStaticOperationalBundle(logoutCtx),
+      ]);
+
+      // 1. GET sales/close-review/{shiftId} — cashier submits blind-count, independent manager reads close-review with exact expected/actual/variance centavos.
+      const shiftBeforeCount = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const countRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'count', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: shiftBeforeCount.shiftId, terminalId: shiftBeforeCount.terminalId, epoch: shiftBeforeCount.epoch, version: shiftBeforeCount.version },
+          actualCentavos: 30000,
+        },
+      });
+      expect(countRes.status).toBe(200);
+
+      const closeReviewRes = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/close-review/${shiftBeforeCount.shiftId}`);
+      expect(closeReviewRes.status()).toBe(200);
+      const closeReview = await closeReviewRes.json();
+      expect(closeReview.shiftId).toBe(shiftBeforeCount.shiftId);
+      expect(closeReview.countVersion).toBeGreaterThanOrEqual(1);
+      expect(closeReview.expectedCentavos).toBe(30000);
+      expect(closeReview.actualCentavos).toBe(30000);
+      expect(closeReview.varianceCentavos).toBe(0);
+
+      // 2 & 3. Populate a real supplier invoice AND a real supplier return in #/erp UI, then assert GET erp/supplier-invoices and GET erp/supplier-returns!
+      const ownerPage = await openPage(ownerCtx);
+      const managerPage = await openPage(managerCtx);
+      await ownerPage.goto(`${BASE_URL}/#/erp`);
+      await expect(ownerPage.getByRole('heading', { name: 'Purchasing and receiving', exact: true })).toBeVisible();
+
+      await ownerPage.getByLabel('Item name').fill('Filter Paper');
+      await ownerPage.getByLabel('Base unit').selectOption('each');
+      await ownerPage.getByRole('button', { name: 'Save item' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'Filter Paper' }).first()).toBeVisible();
+
+      await selectOptionContaining(ownerPage, 'Location', 'Main Bar');
+      await selectOptionContaining(ownerPage, 'Inventory item', 'Filter Paper');
+      await ownerPage.getByRole('button', { name: 'Create stock balance' }).click();
+
+      await ownerPage.getByLabel('Party name').fill('VQ31 Supplier Co');
+      await ownerPage.getByRole('button', { name: 'Save party' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'VQ31 Supplier Co' })).toBeVisible();
+
+      // 2a. PO #1 -> Receive 4 units (₱16.00 = 1600 centavos) -> Match supplier invoice INV-VQ31-001.
+      await selectOptionContaining(ownerPage, 'Stock balance', 'Filter Paper · 0 available');
+      await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+      await ownerPage.getByLabel('Quantity', { exact: true }).fill('4');
+      await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('16.00');
+      await selectOptionContaining(ownerPage, 'Supplier', 'VQ31 Supplier Co');
+      await ownerPage.getByRole('button', { name: 'Create purchase request' }).click();
+
+      await managerPage.goto(`${BASE_URL}/#/erp`);
+      await selectOptionContaining(managerPage, 'Purchase request', 'requested · 4');
+      await managerPage.getByRole('button', { name: 'Approve request' }).click();
+      await expect(managerPage.getByRole('button', { name: 'Approve request' })).toBeDisabled();
+
+      await ownerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await selectOptionContaining(ownerPage, 'Purchase request', 'approved · 4');
+      await ownerPage.getByRole('button', { name: 'Issue purchase order' }).click();
+      await selectOptionContaining(ownerPage, 'Purchase order', '0 / 4 received');
+      await ownerPage.getByRole('button', { name: 'Receive against purchase order' }).click();
+      await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('Filter Paper · 4 available');
+
+      await selectOptionContaining(ownerPage, 'Receiving report', '4 units');
+      await ownerPage.getByLabel('Supplier invoice reference').fill('INV-VQ31-001');
+      await ownerPage.getByRole('button', { name: 'Match supplier invoice' }).click();
+      await expect(ownerPage.getByText('Server-confirmed operation')).toBeVisible();
+
+      // 2b. PO #2 -> Receive 3 units (₱12.00 = 1200 centavos) -> Request/Approve/Post supplier_return.
+      await selectOptionContaining(ownerPage, 'Stock balance', 'Filter Paper · 4 available');
+      await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+      await ownerPage.getByLabel('Quantity', { exact: true }).fill('3');
+      await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('12.00');
+      await selectOptionContaining(ownerPage, 'Supplier', 'VQ31 Supplier Co');
+      await ownerPage.getByRole('button', { name: 'Create purchase request' }).click();
+
+      await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await selectOptionContaining(managerPage, 'Purchase request', 'requested · 3');
+      await managerPage.getByRole('button', { name: 'Approve request' }).click();
+      await expect(managerPage.getByRole('button', { name: 'Approve request' })).toBeDisabled();
+
+      await ownerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await selectOptionContaining(ownerPage, 'Purchase request', 'approved · 3');
+      await ownerPage.getByRole('button', { name: 'Issue purchase order' }).click();
+      await selectOptionContaining(ownerPage, 'Purchase order', '0 / 3 received');
+      await ownerPage.getByRole('button', { name: 'Receive against purchase order' }).click();
+      await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('Filter Paper · 7 available');
+
+      await ownerPage.getByLabel('Stock operation', { exact: true }).selectOption('supplier_return');
+      await selectOptionContaining(ownerPage, 'Source stock balance', 'Filter Paper · Main Bar');
+      await selectOptionContaining(ownerPage, 'Original receiving report', '3 units');
+      await ownerPage.getByLabel('Stock operation business date').fill(MANILA_DATE);
+      await ownerPage.getByLabel('Stock operation reason').fill('VQ31 damaged filter box return');
+      await ownerPage.getByRole('button', { name: 'Request stock operation' }).click();
+      await expect(ownerPage.getByText('Server-confirmed operation')).toBeVisible();
+
+      await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await managerPage.getByRole('button', { name: 'Approve stock operation' }).first().click();
+
+      await ownerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await ownerPage.getByRole('button', { name: 'Post approved stock operation' }).first().click();
+      await expect(ownerPage.getByText('Server-confirmed operation')).toBeVisible();
+
+      // Assert populated GET erp/supplier-invoices & GET erp/supplier-returns!
+      const supInvRes = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/supplier-invoices`);
+      expect(supInvRes.status()).toBe(200);
+      const supInvoices = await supInvRes.json();
+      expect(Array.isArray(supInvoices)).toBe(true);
+      const matchedInv = supInvoices.find((i: any) => i.reference === 'INV-VQ31-001');
+      expect(matchedInv).toBeTruthy();
+      expect(matchedInv.principalCentavos).toBe(1600);
+      expect(matchedInv.outstandingCentavos).toBe(1600);
+      expect(matchedInv.journalId).toBeTruthy();
+
+      const supRetRes = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/supplier-returns`);
+      expect(supRetRes.status()).toBe(200);
+      const supReturns = await supRetRes.json();
+      expect(Array.isArray(supReturns)).toBe(true);
+      const matchedRet = supReturns.find((r: any) => Number(r.quantity) === 3 && Number(r.costCentavos) === 1200);
+      expect(matchedRet).toBeTruthy();
+      expect(matchedRet.returnId).toBeTruthy();
+      expect(matchedRet.receiptId).toBeTruthy();
+
+      // 4. POST /api/v1/auth/logout — verify valid session before logout, logout invalidation, and 401 denial after logout.
+      const logoutPage = await openPage(logoutCtx);
+      await loginViaUi(logoutPage, 'b4-hr', OPERATOR_PASSWORD);
+      const meBefore = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/me`);
+      expect(meBefore.status()).toBe(200);
+      const { token: logoutCsrf } = await (await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/csrf`)).json();
+      const logoutRes = await logoutCtx.request.post(`${BASE_URL}/api/v1/auth/logout`, {
+        headers: { 'X-CSRF-TOKEN': logoutCsrf },
+      });
+      expect([200, 204]).toContain(logoutRes.status());
+
+      const meAfter = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/me`);
+      expect(meAfter.status()).toBe(401);
+      const protectedAfter = await logoutCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`);
+      expect(protectedAfter.status()).toBe(401);
+
+      fs.writeFileSync(
+        path.join(EVIDENCE_DIR, 'vq31-unobserved-routes-oracle.json'),
+        JSON.stringify({
+          closeReview: { status: closeReviewRes.status(), body: closeReview },
+          supplierInvoices: { status: supInvRes.status(), count: supInvoices.length, matched: matchedInv },
+          supplierReturns: { status: supRetRes.status(), count: supReturns.length, matched: matchedRet },
+          logout: {
+            meBeforeStatus: meBefore.status(),
+            logoutStatus: logoutRes.status(),
+            meAfterStatus: meAfter.status(),
+            protectedAfterStatus: protectedAfter.status(),
+          },
+        }, null, 2),
+        'utf-8',
+      );
+    } finally {
+      await Promise.all([ownerCtx.close(), cashierCtx.close(), managerCtx.close(), logoutCtx.close()]);
     }
   });
 });
