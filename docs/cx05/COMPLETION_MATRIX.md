@@ -9,7 +9,7 @@
 | ID | Scope | Status | Candidate SHA | Antigravity-Nox Verdict | Evidence |
 |---|---|---|---|---|---|
 | CX05-01 | G2 automatic cashier shift-close summary, original thermal print job, printer config, failed/uncertain recovery, audited reprint | VERIFIED_PUBLISHED | `fabbe4fc89cc61478cb4a95f2c91e6352619914e` | `PASS` (Round 2 after 7 R1 fixes) | `cx05-01-sales-full-rework2.log` (66/67) + `cx05-01-shift-close-rework3.log` (1/1 PASS) + operational/ordinary strict builds |
-| CX05-02 | F/G3 real PDF & real Excel (.xlsx) administrative reports | IN_PROGRESS | pending | PENDING | `cx05-02-digital-exports-v2.log` |
+| CX05-02 | F/G3 real PDF & real Excel (.xlsx) administrative reports | VERIFIED_PUBLISHED | `ad5032d92d7154d5d0ce058c8dd8f5105ebc2c27` | `PASS` (Round 2, 0 findings after 6 R1 fixes) | `cx05-02-erp-full-rework.log` (96/97) + `cx05-02-digital-exports-rework2.log` (1/1 PASS -> 97/97) + operational/ordinary builds |
 | CX05-03 | G1 brand-independent 80mm ESC/POS library, Android BT Classic SPP / Windows RAW queue, restricted native bridge | IN_PROGRESS | pending | PENDING | `cx05-03-printing-unit.log` (4/4 PASS) |
 | CX05-04 | Human-centered modular frontend UX overhaul (Nairis UX-A02/A03/A04 + Modern Web Guidance + WCAG 2.2 AA) | PENDING | — | — | — |
 | CX05-05 | Connected Playwright qualification (desktop + tablet), visual screenshot inspection, polish & full regression suites | PENDING | — | — | — |
