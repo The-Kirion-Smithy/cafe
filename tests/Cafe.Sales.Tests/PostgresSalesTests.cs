@@ -112,6 +112,13 @@ public sealed partial class PostgresSalesTests
             return await new SalesTransactions(new PlatformTransactions(db,access),erp,access,erp).ReadDrawerRecoveryIntentAsync(scope,ShiftId,operation,version);
         }
 #if CAFE_BOOKING_STOCK
+        public async Task<MutationOutcome> ConfigureLabel(PublishMenuLabel command)
+        {
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(ManagerSession,Branch,"erp","catalog_write",default)??throw new UnauthorizedAccessException();
+            var erp=new PostgresErpTransactions();var transactions=new PlatformTransactions(db,access);
+            return await new SalesTransactions(transactions,erp,access,erp).PublishMenuLabelAsync(scope,new(command.SourceId,command.SourceId.ToString("N")),command);
+        }
         public async Task<MutationOutcome> ConfigureModifiers(PublishModifiers command)
         {
             await using var db=Db();var access=new BranchAccess(db);

@@ -33,6 +33,9 @@ public sealed partial class SalesTransactions
             await RequireBookingStockReleased(s,c.BookingId);
             var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5),x.IsDBNull(6)?null:x.GetGuid(6)),("id",Id(c.VariantId)));
             Must(item.Revision==c.RevisionId&&item.Unit>0,"Original published variant revision required");
+            // Booking selection support must never quote or reserve only the base of a configured variant.
+            var modifiers=await FreezeModifiers(s,new(c.VariantId,c.RevisionId,c.Quantity),c.Quantity);
+            Must(modifiers.RevisionId is null,"Select booking modifiers through a supported booking workflow before committing stock");
             IReadOnlyList<Demand> demand;
             if(item.RecipeVersion is Guid version)
             {

@@ -67,6 +67,8 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         public Guid? ModifierRevisionId {get;init;}
         [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<FrozenModifier>? Modifiers {get;init;}
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public MenuLabel? MenuLabel {get;init;}
     }
     private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand,IReadOnlyList<BillLine>? Lines=null,DeliveryFee? Delivery=null);
     private sealed record Order(Guid Id,Guid Shift,string State,long Version,Bill Bill);
@@ -222,9 +224,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
                     Must(await s.One("SELECT EXISTS(SELECT 1 FROM erp_location l JOIN erp_item i ON i.branch_id=l.branch_id WHERE l.branch_id=@b AND l.location_id=@loc AND i.item_id=@item AND l.active AND i.active)",x=>x.GetBoolean(0),("loc",component.LocationId),("item",component.ItemId)),"Inactive recipe component");
             }
             else components=new[]{new Component(item.Location,item.Item,Quantity(checked(item.PerItem*sold)))};
+            var label=await FreezeMenuLabel(s,first.VariantId);var description=label is null?item.Description:label.ProductName+" — "+label.Size;
             var modifiers=await FreezeModifiers(s,first,sold);var unit=checked(item.Unit+modifiers.UnitCentavos);
-            lines.Add(new BillLine(first.VariantId,first.Revision,item.Description+modifiers.Suffix,sold,unit,checked(unit*sold),item.RecipeVersion,components.Concat(modifiers.Components).ToArray())
-                {ModifierRevisionId=modifiers.RevisionId,Modifiers=modifiers.RevisionId is null?null:modifiers.Options});
+            lines.Add(new BillLine(first.VariantId,first.Revision,description+modifiers.Suffix,sold,unit,checked(unit*sold),item.RecipeVersion,components.Concat(modifiers.Components).ToArray())
+                {MenuLabel=label,ModifierRevisionId=modifiers.RevisionId,Modifiers=modifiers.RevisionId is null?null:modifiers.Options});
         }
         var demands=new List<StockDemand>();
         foreach(var group in lines.SelectMany(x=>x.Components).GroupBy(x=>new StockKey(x.LocationId,x.ItemId)).OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId))
