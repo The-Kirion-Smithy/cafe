@@ -49,9 +49,18 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
 
       const ownerPage = await openPage(ownerCtx);
       await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
-      await ownerPage.goto(`${BASE_URL}/#/iam`);
+      await ownerPage.goto(`${BASE_URL}/#/admin`);
+      await expect(ownerPage.getByRole('heading', { name: 'Role permissions' })).toBeVisible();
+      for (const feat of ['sales', 'erp', 'people']) {
+        const box = ownerPage.getByLabel(`Enable ${feat}`);
+        if (!(await box.isChecked())) {
+          await box.click();
+          await expect(ownerPage.getByText('Change accepted by server; refreshing authorized state.')).toBeVisible();
+        }
+      }
 
       await createRoleViaUi(ownerPage, 'B4-Cashier', [
+        ['platform', 'device.pair'],
         ['sales', 'menu.read'],
         ['sales', 'shift.read'],
         ['sales', 'orders.read'],
