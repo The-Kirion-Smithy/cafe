@@ -291,160 +291,25 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
     }
   });
 
-  test('VQ15 [Static-Assisted Pure UI Dispatch/Fail/Recover + API Delivery Confirm/Deliver]: Delivery Lifecycle, Failure & Supervised Recovery', async ({ browser }) => {
-    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, storageState: path.join(SESSIONS_DIR, 'b2-owner.json') });
-    const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 860 }, storageState: path.join(SESSIONS_DIR, 'b2-cashier.json') });
-    const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b2-kitchen.json') });
-    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
-    const driverCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
-
-    try {
-      await Promise.all([
-        attachStaticOperationalBundle(ownerCtx),
-        attachStaticOperationalBundle(cashierCtx),
-        attachStaticOperationalBundle(kitchenCtx),
-        attachStaticOperationalBundle(managerCtx),
-        attachStaticOperationalBundle(driverCtx),
-      ]);
-
-      const ownerPage = await openPage(ownerCtx);
-      const kitchenPage = await openPage(kitchenCtx);
-      const managerPage = await openPage(managerCtx);
-      const driverPage = await openPage(driverCtx);
-
-      await loginViaUi(managerPage, 'b2-manager', OPERATOR_PASSWORD);
-      await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b2-manager.json') });
-      await loginViaUi(driverPage, 'b2-driver', OPERATOR_PASSWORD);
-
-      // 1. Owner publishes delivery rate (Express Rider ₱30.00) in #/fulfillment UI.
-      await ownerPage.goto(`${BASE_URL}/#/fulfillment`);
-      await ownerPage.getByLabel('Delivery rate name').fill('Express Rider');
-      await ownerPage.getByLabel('Delivery fee (PHP)').fill('30.00');
-      await ownerPage.getByRole('button', { name: 'Publish delivery rate' }).click();
-      await expect(ownerPage.locator('td', { hasText: 'Express Rider' })).toBeVisible();
-
-      // 2. Cashier confirms delivery order (1 x Matcha Latte + ₱30.00 = ₱150.00) + cash settlement (API-assisted due to DEP-DEVICE-01).
-      const rates = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/delivery-rates`)).json();
-      const rate = rates.find((r: any) => r.description === 'Express Rider');
-      const menu = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
-      const latte = menu.find((m: any) => m.description === 'Matcha Latte');
-      const shift1 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
-      const saleId = randomUuid();
-
-      const confDeliv = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-delivery', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
-        command: {
-          custody: { shiftId: shift1.shiftId, terminalId: shift1.terminalId, epoch: shift1.epoch, version: shift1.version },
-          saleId,
-          lines: [{ variantId: latte.variantId, revision: latte.revisionId, quantity: 1 }],
-          rateRevisionId: rate.revisionId,
-          recipient: 'Deliv Guest',
-          contact: '09171112222',
-          address: '123 Espresso Ave',
-        },
-      });
-      expect(confDeliv.status).toBe(200);
-      expect(confDeliv.body.result.totalCentavos).toBe(15000);
-
-      const shift2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
-      const orderRow = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
-      const exId = randomUuid();
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-intent', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
-        command: {
-          custody: { shiftId: shift2.shiftId, terminalId: shift2.terminalId, epoch: shift2.epoch, version: shift2.version },
-          saleId,
-          saleVersion: orderRow.version,
-          exchangeId: exId,
-          receivedCentavos: 15000,
-        },
-      });
-      const shift3 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
-      const orderRow2 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
-        command: {
-          custody: { shiftId: shift3.shiftId, terminalId: shift3.terminalId, epoch: shift3.epoch, version: shift3.version },
-          saleId,
-          saleVersion: orderRow2.version,
-          exchangeId: exId,
-        },
-      });
-
-      // 3. Kitchen prepares & marks Ready in #/kitchen UI.
-      await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
-      const kCard = kitchenPage.locator('article.station', { hasText: 'Matcha Latte × 1' }).first();
-      await kCard.getByRole('button', { name: 'Accept ticket' }).click();
-      await kCard.getByRole('button', { name: 'Start preparation' }).click();
-      await kCard.getByRole('button', { name: 'Mark ready' }).click();
-      await expect(kCard.locator('.pill', { hasText: 'Ready' })).toBeVisible();
-
-      // 4. Manager assigns delivery to B2 Driver via #/fulfillment UI (2-step review confirmation).
-      await managerPage.goto(`${BASE_URL}/#/fulfillment`);
-      await selectOptionContaining(managerPage, 'Delivery assignee', 'B2 Driver (b2-driver)');
-      await managerPage.getByLabel('Delivery action reason').fill('Assign to Express Rider');
-      await managerPage.getByRole('button', { name: 'Assign delivery' }).first().click();
-      await managerPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
-      await expect(managerPage.getByText('Assigned · Order Ready')).toBeVisible();
-
-      // 5. Driver dispatches -> fails delivery in #/fulfillment UI.
-      await driverPage.goto(`${BASE_URL}/#/fulfillment`);
-      await driverPage.getByLabel('Delivery action reason').fill('Departing for 123 Espresso Ave');
-      await driverPage.getByRole('button', { name: 'Dispatch order' }).click();
-      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
-      await expect(driverPage.getByText('Dispatched · Order Ready')).toBeVisible();
-
-      await driverPage.getByLabel('Delivery action reason').fill('Customer unavailable at gate');
-      await driverPage.getByRole('button', { name: 'Record failed delivery' }).click();
-      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
-      await expect(driverPage.getByText('Failed · Order Ready')).toBeVisible();
-
-      // 6. Manager performs supervised failed-delivery recovery in #/fulfillment UI -> Driver re-dispatches & delivers.
-      await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
-      await expect(managerPage.getByText('Failed · Order Ready')).toBeVisible();
-      await selectOptionContaining(managerPage, 'Delivery assignee', 'B2 Driver (b2-driver)');
-      await managerPage.getByLabel('Delivery action reason').fill('Goods returned intact, retry authorized');
-      await managerPage.getByLabel('Return evidence reference').fill('RET-EV-001');
-      await managerPage.getByLabel('Original goods independently verified returned and suitable for retry').check();
-      await managerPage.getByRole('button', { name: 'Review failed delivery retry' }).click();
-      await managerPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
-      await expect(managerPage.getByText('Assigned · Order Ready')).toBeVisible();
-
-      await driverPage.getByRole('button', { name: 'Refresh server data' }).click();
-      await driverPage.getByLabel('Delivery action reason').fill('Second delivery attempt');
-      await driverPage.getByRole('button', { name: 'Dispatch order' }).click();
-      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
-      await expect(driverPage.getByText('Dispatched · Order Ready')).toBeVisible();
-
-      const delivRow = (await (await driverCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/deliveries`)).json()).find((d: any) => d.saleId === saleId);
-      const delivRes = await postBusinessApi(driverCtx, BRANCH_ID, 'sales', 'delivery-deliver', {
-        request: { sourceId: randomUuid(), key: randomUuid() },
-        command: { saleId, version: delivRow.version, saleVersion: delivRow.saleVersion, reason: 'Delivered to recipient' },
-      });
-      expect(delivRes.status).toBe(200);
-      expect(querySql(`SELECT state FROM sales_delivery WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('Delivered');
-    } finally {
-      await Promise.all([ownerCtx.close(), cashierCtx.close(), kitchenCtx.close(), managerCtx.close(), driverCtx.close()]);
-    }
-  });
-
   test('VQ16 [Static-Assisted Pure UI]: Stock Count (Loss) & Original Supplier Return with Inventory Conservation', async ({ browser }) => {
     const buyerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
-    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b2-manager.json') });
+    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
 
     try {
       await Promise.all([attachStaticOperationalBundle(buyerCtx), attachStaticOperationalBundle(managerCtx)]);
       const buyerPage = await openPage(buyerCtx);
       const managerPage = await openPage(managerCtx);
       await loginViaUi(buyerPage, 'b2-buyer', OPERATOR_PASSWORD);
+      await loginViaUi(managerPage, 'b2-manager', OPERATOR_PASSWORD);
+      await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b2-manager.json') });
       await buyerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b2-buyer.json') });
 
       await buyerPage.goto(`${BASE_URL}/#/erp`);
 
-      // 1. Physical stock count loss on Matcha Powder (80 -> 78 g; 100 initial - 20 sold across VQ14+VQ15 = 80).
+      // 1. Physical stock count loss on Matcha Powder (90 -> 88 g; 100 initial - 10 sold in VQ14 = 90).
       await buyerPage.getByLabel('Stock operation', { exact: true }).selectOption('count');
       await selectOptionContaining(buyerPage, 'Source stock balance', 'Matcha Powder · Main Bar');
-      await buyerPage.getByLabel('Actual counted quantity').fill('78');
+      await buyerPage.getByLabel('Actual counted quantity').fill('88');
       await buyerPage.getByLabel('Stock operation business date').fill(MANILA_DATE);
       await buyerPage.getByLabel('Stock operation reason').fill('Cycle count loss 2g');
       await buyerPage.getByRole('button', { name: 'Request stock operation' }).click();
@@ -483,6 +348,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
       await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
       await selectOptionContaining(managerPage, 'Purchase request', 'requested · 5');
       await managerPage.getByRole('button', { name: 'Approve request' }).click();
+      await expect(managerPage.getByRole('button', { name: 'Approve request' })).toBeDisabled();
 
       await buyerPage.getByRole('button', { name: 'Refresh server data' }).click();
       await selectOptionContaining(buyerPage, 'Purchase request', 'approved · 5');
@@ -625,9 +491,9 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
       });
       expect(voidUnpaid.status).toBe(200);
 
-      // Expected drawer cash = ₱100 float + ₱120 (VQ14) + ₱150 (VQ15) = ₱370.00
+      // Expected drawer cash = ₱100 float + ₱120 (VQ14) = ₱220.00
       await cashierPage.goto(`${BASE_URL}/#/pos`);
-      await cashierPage.getByLabel('Actual counted cash (PHP)').fill('370.00');
+      await cashierPage.getByLabel('Actual counted cash (PHP)').fill('220.00');
       await cashierPage.getByRole('button', { name: 'Submit blind count' }).click();
       await expect(cashierPage.getByText('Count submitted.')).toBeVisible();
       await cashierPage.getByLabel('Close reason').fill('Exact count close after cancelled drop & exchange');
@@ -801,4 +667,151 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
       await Promise.all([ownerCtx.close(), comboCtx.close()]);
     }
   });
+
+  test('VQ15 [Static-Assisted Pure UI Dispatch/Fail/Recover + API Delivery Confirm/Deliver]: Delivery Lifecycle, Failure & Supervised Recovery', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, storageState: path.join(SESSIONS_DIR, 'b2-owner.json') });
+    const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 860 }, storageState: path.join(SESSIONS_DIR, 'b2-cashier.json') });
+    const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b2-kitchen.json') });
+    const managerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 }, storageState: path.join(SESSIONS_DIR, 'b2-manager.json') });
+    const driverCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+
+    try {
+      await Promise.all([
+        attachStaticOperationalBundle(ownerCtx),
+        attachStaticOperationalBundle(cashierCtx),
+        attachStaticOperationalBundle(kitchenCtx),
+        attachStaticOperationalBundle(managerCtx),
+        attachStaticOperationalBundle(driverCtx),
+      ]);
+
+      const ownerPage = await openPage(ownerCtx);
+      const kitchenPage = await openPage(kitchenCtx);
+      const managerPage = await openPage(managerCtx);
+      const driverPage = await openPage(driverCtx);
+
+      await loginViaUi(driverPage, 'b2-driver', OPERATOR_PASSWORD);
+      const cashierPage = await openPage(cashierCtx);
+      // Create B2 Counter 2 so VQ15 runs on its own isolated shift/terminal.
+      await ownerPage.goto(`${BASE_URL}/#/owner`);
+      await ownerPage.getByLabel('Register label').fill('B2 Counter 2');
+      await ownerPage.getByRole('button', { name: 'Create register' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'B2 Counter 2' })).toBeVisible();
+      await issueAndPairViaUi(ownerPage, cashierPage, 'B2 Cashier (b2-cashier)', 'B2 Counter 2', 'B2 Delivery Tablet');
+      await cashierPage.goto(`${BASE_URL}/#/pos`);
+      await cashierPage.getByLabel('Opening cash (PHP)').fill('50.00');
+      await cashierPage.getByRole('button', { name: 'Open shift' }).click();
+      await expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible();
+
+      // 1. Owner publishes delivery rate (Express Rider ₱30.00) in #/fulfillment UI.
+      await ownerPage.goto(`${BASE_URL}/#/fulfillment`);
+      await ownerPage.getByLabel('Delivery rate name').fill('Express Rider');
+      await ownerPage.getByLabel('Delivery fee (PHP)').fill('30.00');
+      await ownerPage.getByRole('button', { name: 'Publish delivery rate' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'Express Rider' })).toBeVisible();
+
+      // 2. Cashier confirms delivery order (1 x Matcha Latte + ₱30.00 = ₱150.00) + cash settlement (API-assisted due to DEP-DEVICE-01).
+      const rates = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/delivery-rates`)).json();
+      const rate = rates.find((r: any) => r.description === 'Express Rider');
+      const menu = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
+      const latte = menu.find((m: any) => m.description === 'Matcha Latte');
+      const shift1 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const saleId = randomUuid();
+
+      const confDeliv = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-delivery', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: shift1.shiftId, terminalId: shift1.terminalId, epoch: shift1.epoch, version: shift1.version },
+          saleId,
+          lines: [{ variantId: latte.variantId, revision: latte.revisionId, quantity: 1 }],
+          rateRevisionId: rate.revisionId,
+          recipient: 'Deliv Guest',
+          contact: '09171112222',
+          address: '123 Espresso Ave',
+        },
+      });
+      expect(confDeliv.status).toBe(200);
+      expect(confDeliv.body.result.totalCentavos).toBe(15000);
+
+      const shift2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const orderRow = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
+      const exId = randomUuid();
+      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-intent', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: shift2.shiftId, terminalId: shift2.terminalId, epoch: shift2.epoch, version: shift2.version },
+          saleId,
+          saleVersion: orderRow.version,
+          exchangeId: exId,
+          receivedCentavos: 15000,
+        },
+      });
+      const shift3 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const orderRow2 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
+      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'cash-complete', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: { shiftId: shift3.shiftId, terminalId: shift3.terminalId, epoch: shift3.epoch, version: shift3.version },
+          saleId,
+          saleVersion: orderRow2.version,
+          exchangeId: exId,
+        },
+      });
+
+      // 3. Kitchen prepares & marks Ready in #/kitchen UI.
+      await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
+      const kCard = kitchenPage.locator('article.station', { hasText: 'Matcha Latte × 1' }).first();
+      await kCard.getByRole('button', { name: 'Accept ticket' }).click();
+      await kCard.getByRole('button', { name: 'Start preparation' }).click();
+      await kCard.getByRole('button', { name: 'Mark ready' }).click();
+      await expect(kCard.locator('.pill', { hasText: 'Ready' })).toBeVisible();
+
+      // 4. Manager assigns delivery to B2 Driver via #/fulfillment UI (2-step review confirmation).
+      await managerPage.goto(`${BASE_URL}/#/fulfillment`);
+      await selectOptionContaining(managerPage, 'Delivery assignee', 'B2 Driver (b2-driver)');
+      await managerPage.getByLabel('Delivery action reason').fill('Assign to Express Rider');
+      await managerPage.getByRole('button', { name: 'Assign delivery' }).first().click();
+      await managerPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
+      await expect(managerPage.getByText('Assigned · Order Ready')).toBeVisible();
+
+      // 5. Driver dispatches -> fails delivery in #/fulfillment UI.
+      await driverPage.goto(`${BASE_URL}/#/fulfillment`);
+      await driverPage.getByLabel('Delivery action reason').fill('Departing for 123 Espresso Ave');
+      await driverPage.getByRole('button', { name: 'Dispatch order' }).click();
+      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
+      await expect(driverPage.getByText('Dispatched · Order Ready')).toBeVisible();
+
+      await driverPage.getByLabel('Delivery action reason').fill('Customer unavailable at gate');
+      await driverPage.getByRole('button', { name: 'Record failed delivery' }).click();
+      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
+      await expect(driverPage.getByText('Failed · Order Ready')).toBeVisible();
+
+      // 6. Manager performs supervised failed-delivery recovery in #/fulfillment UI -> Driver re-dispatches & delivers.
+      await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await expect(managerPage.getByText('Failed · Order Ready')).toBeVisible();
+      await selectOptionContaining(managerPage, 'Delivery assignee', 'B2 Driver (b2-driver)');
+      await managerPage.getByLabel('Delivery action reason').fill('Goods returned intact, retry authorized');
+      await managerPage.getByLabel('Return evidence reference').fill('RET-EV-001');
+      await managerPage.getByLabel('Original goods independently verified returned and suitable for retry').check();
+      await managerPage.getByRole('button', { name: 'Review failed delivery retry' }).click();
+      await managerPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
+      await expect(managerPage.getByText('Assigned · Order Ready')).toBeVisible();
+
+      await driverPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await driverPage.getByLabel('Delivery action reason').fill('Second delivery attempt');
+      await driverPage.getByRole('button', { name: 'Dispatch order' }).click();
+      await driverPage.getByRole('button', { name: 'Confirm reviewed action' }).click();
+      await expect(driverPage.getByText('Dispatched · Order Ready')).toBeVisible();
+
+      const delivRow = (await (await driverCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/deliveries`)).json()).find((d: any) => d.saleId === saleId);
+      const delivRes = await postBusinessApi(driverCtx, BRANCH_ID, 'sales', 'delivery-deliver', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: { saleId, version: delivRow.version, saleVersion: delivRow.saleVersion, reason: 'Delivered to recipient' },
+      });
+      expect(delivRes.status).toBe(200);
+      expect(querySql(`SELECT state FROM sales_delivery WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('Delivered');
+    } finally {
+      await Promise.all([ownerCtx.close(), cashierCtx.close(), kitchenCtx.close(), managerCtx.close(), driverCtx.close()]);
+    }
+  });
+
 });
