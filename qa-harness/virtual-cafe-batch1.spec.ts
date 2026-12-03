@@ -251,15 +251,78 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
       await expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible();
 
+      // Save storage states before DEP-DEVICE-01 evidence-submit gate so VQ09B-VQ13 remain independently runnable.
+      await ownerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-owner.json') });
+      await cashierCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-cashier.json') });
+      await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-manager.json') });
+
       await cashierPage.getByLabel('Payment channel').selectOption('GCASH');
       await cashierPage.getByLabel('Evidence reference').fill('GCASH-B1-001');
       await cashierPage.getByLabel('Clearing amount (PHP)').fill('200.00');
       await cashierPage.getByRole('button', { name: 'Submit evidence for review' }).click();
-      await expect(cashierPage.getByText('Server-confirmed operation')).toBeVisible();
-      await expect(cashierPage.locator('td', { hasText: 'Pending' })).toBeVisible();
+      await expect(cashierPage.getByRole('alert').filter({ hasText: 'Verified device identity unavailable.' })).toBeVisible();
+      await cashierPage.screenshot({ path: path.join(EVIDENCE_DIR, 'vq09-dep-device-01-evidence-submit-blocked.png'), fullPage: true });
+      const devCurrent = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/devices/current`)).json();
+      expect(
+        devCurrent.deviceId,
+        'DEP-DEVICE-01: GET /devices/current omits deviceId; dist-operational UI also blocks Manual clearing evidence (evidence-submit).',
+      ).toBeDefined();
+    } finally {
+      await Promise.all([ownerCtx.close(), cashierCtx.close(), kitchenCtx.close(), managerCtx.close()]);
+    }
+  });
+
+  test('VQ09B [API-Assisted Evidence Submit + Pure UI Resolve/Kitchen/Close + Cross-Branch 403 & Revoke-All]: Complete Manual Clearing Lifecycle', async ({ browser }) => {
+    const cashierCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1366, height: 860 },
+      storageState: path.join(SESSIONS_DIR, 'b1-cashier.json'),
+    });
+    const kitchenCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } });
+    const managerCtx = await browser.newContext({
+      ignoreHTTPSErrors: true,
+      viewport: { width: 1280, height: 800 },
+      storageState: path.join(SESSIONS_DIR, 'b1-manager.json'),
+    });
+
+    try {
+      await Promise.all([
+        attachStaticOperationalBundle(cashierCtx),
+        attachStaticOperationalBundle(kitchenCtx),
+        attachStaticOperationalBundle(managerCtx),
+      ]);
+
+      const cashierPage = await openPage(cashierCtx);
+      const kitchenPage = await openPage(kitchenCtx);
+      const managerPage = await openPage(managerCtx);
+      await loginViaUi(kitchenPage, 'b1-kitchen', OPERATOR_PASSWORD);
+
+      const shiftData = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
+      const orders = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json();
+      const orderB = orders.find((o: any) => o.state === 'Confirmed' && o.totalCentavos === 20000);
+      expect(orderB).toBeDefined();
+
+      const evRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'evidence-submit', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          custody: {
+            shiftId: shiftData.shiftId,
+            terminalId: shiftData.terminalId,
+            epoch: shiftData.epoch,
+            version: shiftData.version,
+          },
+          saleId: orderB.saleId,
+          saleVersion: orderB.version,
+          tenderId: randomUuid(),
+          channel: 'GCASH',
+          evidenceReference: 'GCASH-B1-001',
+          amountCentavos: 20000,
+        },
+      });
+      expect(evRes.status).toBe(200);
 
       // Pay-before-prep: Pending manual clearing evidence must NOT enter kitchen queue yet.
-      await kitchenPage.getByRole('button', { name: 'Refresh server data' }).click();
+      await kitchenPage.goto(`${BASE_URL}/#/kitchen`);
       await expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible();
 
       // 6. Independent Manager confirms GCASH evidence in pure #/owner UI.
@@ -311,11 +374,6 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       const afterRevokeSession = await kitchenCtx.request.get(`${BASE_URL}/api/v1/auth/session`);
       expect(afterRevokeSession.status()).toBe(401);
 
-      // Save storage states for VQ10-VQ13.
-      await ownerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-owner.json') });
-      await cashierCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-cashier.json') });
-      await managerCtx.storageState({ path: path.join(SESSIONS_DIR, 'b1-manager.json') });
-
       const snap = queryDbSnapshot();
       expect(snap.unbalancedJournalCount).toBe(0);
       expect(snap.shifts[0]).toMatchObject({
@@ -330,7 +388,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       expect(snap.tenders.some((t: any) => t.kind === 'ManualClearing' && t.state === 'Confirmed' && t.applied_centavos === 20000)).toBe(true);
       fs.writeFileSync(path.join(EVIDENCE_DIR, 'vq09-oracle.json'), JSON.stringify(snap, null, 2), 'utf-8');
     } finally {
-      await Promise.all([ownerCtx.close(), cashierCtx.close(), kitchenCtx.close(), managerCtx.close()]);
+      await Promise.all([cashierCtx.close(), kitchenCtx.close(), managerCtx.close()]);
     }
   });
 
