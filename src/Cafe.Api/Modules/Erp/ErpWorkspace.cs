@@ -92,6 +92,28 @@ public static class ErpWorkspace
             var result=await service.ConvertBookingAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
+        e.MapGet("/booking-deposits",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"booking.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BookingDepositsAsync(w,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/booking-deposit-record",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RecordBookingDeposit> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"booking-reserve",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.RecordBookingDepositAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapPost("/booking-deposit-apply",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ApplyBookingDeposit> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.ApplyBookingDepositAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapPost("/booking-deposit-refund",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RefundBookingDeposit> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve_finance",ct);
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.RefundBookingDepositAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
         e.MapGet("/menu-label/{variantId:guid}",(Guid branchId,Guid variantId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"catalog_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReadMenuLabelAsync(w,variantId,t),ct));
