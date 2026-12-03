@@ -133,6 +133,22 @@ public sealed partial class PostgresSalesTests
             var erp=new PostgresErpTransactions();var transactions=new PlatformTransactions(db,access);
             return await transactions.ExecuteAsync(scope,(w,t)=>new SalesTransactions(transactions,erp,access,erp).ExpenseRequestsAsync(w,50,0,t),default);
         }
+        public async Task<T> Exec<T>(string feature,string action,Func<SalesTransactions,BranchScope,Task<T>> call,Guid? actor=null)
+        {
+            var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:a==Kitchen?KitchenSession:a==RecoveryObserver?ObserverSession:ReplacementSession;
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(session,Branch,feature,action,default)??throw new UnauthorizedAccessException();
+            var erp=new PostgresErpTransactions();var transactions=new PlatformTransactions(db,access);
+            return await call(new SalesTransactions(transactions,erp,access,erp),scope);
+        }
+        public async Task<T> ReadWork<T>(string feature,string action,Func<SalesTransactions,PlatformWork,CancellationToken,Task<T>> call,Guid? actor=null)
+        {
+            var a=actor??Cashier;var session=a==Cashier?CashierSession:a==Manager?ManagerSession:a==Kitchen?KitchenSession:a==RecoveryObserver?ObserverSession:ReplacementSession;
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(session,Branch,feature,action,default)??throw new UnauthorizedAccessException();
+            var erp=new PostgresErpTransactions();var transactions=new PlatformTransactions(db,access);
+            return await transactions.ExecuteAsync(scope,(w,t)=>call(new SalesTransactions(transactions,erp,access,erp),w,t),default);
+        }
 #endif
         public Task<MutationOutcome> ApproveDrawer(ApproveDrawerOperation command)=>Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),command),Manager,approval:new ApprovalContext{Pending=new(command.ApprovalId,command.ShiftId,command.ShiftVersion,command.Reason,command.OperationId,command.Kind,command.AmountCentavos)});
         public async Task ApproveMixed(ReverseMixedTenders command)

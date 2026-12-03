@@ -106,6 +106,36 @@ public static class ErpWorkspace
             var result=await service.PublishMenuLabelAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
+        e.MapGet("/channel-policies",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_read",ct)??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ChannelPoliciesAsync(w,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/channel-policy",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.PublishChannelPolicy> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_write",ct);
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.PublishChannelPolicyAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapGet("/order-drafts",(Guid branchId,string? state,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OrderDraftsAsync(w,state,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/order-draft-park",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ParkOrderDraft> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.ParkOrderDraftAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapPost("/order-draft-close",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.CloseOrderDraft> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.CloseOrderDraftAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapGet("/kitchen-stations",(Guid branchId,string? station,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"kitchen.read",ct,"sales")??await Access(http,access,branchId,"report.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.KitchenStationQueueAsync(w,station,limit??50,offset??0,t),ct));
+        }));
         e.MapGet("/modifier-configuration/{variantId:guid}",(Guid branchId,Guid variantId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"catalog_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReadModifierConfigurationAsync(w,variantId,t),ct));
