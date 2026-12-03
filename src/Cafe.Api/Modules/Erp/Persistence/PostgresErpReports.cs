@@ -27,16 +27,22 @@ public sealed partial class PostgresErpTransactions
               FROM erp_journal_line l JOIN erp_journal j USING(branch_id,journal_id)
               WHERE l.branch_id=@branch AND j.business_date<=@through GROUP BY l.account_id
             )
-            SELECT a.account_id,a.code,a.classification,COALESCE(t.opening,0),COALESCE(t.md,0),COALESCE(t.mc,0)
+            SELECT a.account_id,a.code,a.classification,COALESCE(t.opening,0),COALESCE(t.md,0),COALESCE(t.mc,0),a.active
             FROM erp_account a LEFT JOIN totals t USING(account_id) WHERE a.branch_id=@branch ORDER BY a.code,a.account_id
             """,r=>{
                 var opening=r.GetDecimal(3);var debit=r.GetDecimal(4);var credit=r.GetDecimal(5);var closing=opening+debit-credit;
-                return new TrialBalanceRow(r.GetGuid(0),r.GetString(1),r.GetString(2),Math.Max(0,opening),Math.Max(0,-opening),debit,credit,Math.Max(0,closing),Math.Max(0,-closing));
+                return new TrialBalanceRow(r.GetGuid(0),r.GetString(1),r.GetString(2),Math.Max(0,opening),Math.Max(0,-opening),debit,credit,Math.Max(0,closing),Math.Max(0,-closing)){Active=r.GetBoolean(6)};
             },("from",from),("through",through));
         var report=new TrialBalanceReport(from,through,rows,rows.Sum(x=>x.OpeningDebit),rows.Sum(x=>x.OpeningCredit),rows.Sum(x=>x.MovementDebit),rows.Sum(x=>x.MovementCredit),rows.Sum(x=>x.ClosingDebit),rows.Sum(x=>x.ClosingCredit));
         if(report.OpeningDebit!=report.OpeningCredit||report.MovementDebit!=report.MovementCredit||report.ClosingDebit!=report.ClosingCredit)
             throw new InvalidOperationException("Ledger is not balanced");
-        return report;
+        var income=rows.Where(x=>x.ReportingGroup=="income").Sum(x=>x.MovementCredit-x.MovementDebit);
+        var expense=rows.Where(x=>x.ReportingGroup=="expense").Sum(x=>x.MovementDebit-x.MovementCredit);
+        // Gross activity matters: offsetting unknown postings still have unknown classification.
+        var unknown=rows.Where(x=>x.ReportingGroup=="unclassified"&&(x.MovementDebit!=0||x.MovementCredit!=0)).ToArray();
+        return report with{OperatingSummary=new(income,expense,unknown.Length==0?income-expense:null,
+            unknown.Length,unknown.Sum(x=>x.MovementDebit),unknown.Sum(x=>x.MovementCredit),
+            unknown.Length!=0?"classification_incomplete":report.MovementDebit==0?"no_posted_movements":"classified_posted_movements")};
     }
     public async Task<PartyStatement> PartyStatementAsync(PlatformWork w,Guid party,string kind,DateOnly from,DateOnly through,int limit,int offset,CancellationToken ct)
     {

@@ -17,9 +17,37 @@ public sealed record ReceivePurchaseBatch(Guid SourceId,Guid BatchId,Guid OrderB
 public sealed record PurchaseBatchRow(Guid BatchId,string Kind,Guid? ParentId,Guid SupplierId,DateTimeOffset CreatedAt,IReadOnlyList<Guid> LineIds);
 
 public sealed record TrialBalanceRow(Guid AccountId,string Code,string Classification,decimal OpeningDebit,decimal OpeningCredit,
-    decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit);
+    decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit)
+{
+    public bool Active {get;init;}
+    // Classification is explicit chart data; never infer income from a code or posting map.
+    public string ReportingGroup=>Classification.Trim().ToLowerInvariant() switch
+    {
+        "income" or "revenue"=>"income",
+        "expense" or "cost_of_goods"=>"expense",
+        "asset" or "liability" or "equity"=>"balance_sheet",
+        _=>"unclassified"
+    };
+    public decimal? OperatingContributionCentavos=>ReportingGroup switch
+    {
+        "income" or "expense"=>MovementCredit-MovementDebit,
+        "balance_sheet"=>0m,
+        _=>null
+    };
+}
 public sealed record TrialBalanceReport(DateOnly From,DateOnly Through,IReadOnlyList<TrialBalanceRow> Accounts,
-    decimal OpeningDebit,decimal OpeningCredit,decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit);
+    decimal OpeningDebit,decimal OpeningCredit,decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit)
+{
+    public PeriodOperatingSummary? OperatingSummary {get;init;}
+}
+public sealed record PeriodOperatingSummary(decimal ClassifiedIncomeCentavos,decimal ClassifiedExpenseCentavos,
+    decimal? OperatingResultCentavos,int UnclassifiedMovementAccountCount,
+    decimal UnclassifiedMovementDebitCentavos,decimal UnclassifiedMovementCreditCentavos,string Status)
+{
+    public string Basis=>"posted_journal_business_dates";
+    public string CostCoverageStatus=>"not_assessed";
+    public string Limitation=>"Posted classified movements only; not cash balance, gross profit, tax reporting or proof of complete income/expense recognition. Current chart classifications apply; historical cost coverage is not assessed.";
+}
 public sealed record StatementEntry(Guid DocumentId,Guid SourceId,Guid JournalId,string EntryKind,DateOnly BusinessDate,decimal IncreaseCentavos,decimal DecreaseCentavos)
 {
     public DateOnly DocumentBusinessDate {get;init;}
