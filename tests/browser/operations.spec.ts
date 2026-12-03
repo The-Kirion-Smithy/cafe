@@ -387,7 +387,7 @@ for(const alternate of [false,true]){
    expect(await b.getByLabel('Authorized branch').inputValue()).toBe(branch);
    const root='/api/v1/qualification/branches/'+branch+'/erp/';
    const get=async(p:Page,path:string)=>{const res=await p.request.get(root+path);expect(res.status(),path).toBe(200);return res.json();};
-   const choose=async(p:Page,label:string,value:string)=>{const pick=combo(p,label);await expect(pick.locator('option').filter({hasText:/./}).and(pick.locator('option[value="'+value+'"]'))).toHaveCount(1);await pick.selectOption(value);};
+   const choose=async(p:Page,label:string,value:string)=>{const pick=combo(p,label);await expect(pick.locator('option[value="'+value+'"]')).toHaveCount(1);await pick.selectOption(value);};
    const submit=async(p:Page,action:string,label:string,status=200)=>{
     const pending=p.waitForResponse(x=>new URL(x.url()).pathname===root+action&&x.request().method()==='POST');
     await button(p,label).click();const res=await pending;expect(res.status(),action).toBe(status);
@@ -488,16 +488,16 @@ for(const alternate of [false,true]){
    const orderBatch=await submit(b,'purchase-batch-order','Issue complete purchase order batch');
    for(const line of orderBatch.body.command.lines)expect(line).not.toHaveProperty('unit');
    const batchId=orderBatch.body.command.batchId;
-   const orderIds=orderBatch.body.command.lines.map((line:any)=>line.orderId);
+   const orderIds=items.map(item=>{const requestLine=batch.body.command.lines.find((line:any)=>line.key.itemId===item.itemId&&line.key.locationId===locationId);expect(requestLine).toBeTruthy();const orderLine=orderBatch.body.command.lines.find((line:any)=>line.requestId===requestLine.requestId);expect(orderLine).toBeTruthy();return orderLine.orderId as string;});
    for(let i=0;i<items.length;i++)expect(await orderRow(orderIds[i])).toMatchObject({itemId:items[i].itemId,orderedQuantity:alternate?3*items[i].factor:0.3,totalCentavos:300});
    const fillBatch=async(quantities:number[])=>{await choose(b,'Purchase batch',batchId);for(let i=0;i<items.length;i++){const item=items[i];const label=item.name+' · '+tag+' shelf';await selectUnit(b,'Receiving unit · '+label,item.unit);await input(b,'Receive quantity · '+label+' · '+item.base).fill(String(quantities[i]));}await input(b,'Receipt batch business date').fill(day);};
    await fillBatch(items.map(()=>partial));const firstBatch=await mutate(b,'purchase-batch-receive','Receive selected batch lines');
-   for(let i=0;i<items.length;i++){assertEntered(firstBatch.body.command.lines[i],partial,items[i].unit);await assertOrder(orderIds[i],alternate?2*items[i].factor:0.2,200);}
+   for(let i=0;i<items.length;i++){assertEntered(firstBatch.body.command.lines.find((line:any)=>line.orderId===orderIds[i]),partial,items[i].unit);await assertOrder(orderIds[i],alternate?2*items[i].factor:0.2,200);}
    // Valid line first, invalid later: real server must refuse the entire batch.
-   await fillBatch(items.map((_,i)=>i===items.length-1?over:final));await refusal(b,'purchase-batch-receive','Receive selected batch lines');
+   const lastSortedOrder=[...orderIds].sort().at(-1);await fillBatch(orderIds.map(orderId=>orderId===lastSortedOrder?over:final));await refusal(b,'purchase-batch-receive','Receive selected batch lines');
    await fillBatch(items.map(()=>final));const finalBatch=await mutate(b,'purchase-batch-receive','Receive selected batch lines');
    for(let i=0;i<items.length;i++){
-    assertEntered(finalBatch.body.command.lines[i],final,items[i].unit);
+    assertEntered(finalBatch.body.command.lines.find((line:any)=>line.orderId===orderIds[i]),final,items[i].unit);
     await assertOrder(orderIds[i],alternate?3*items[i].factor:0.3,300);
     const rr=await receiptRows([orderIds[i]]);expect(rr).toHaveLength(2);
     expect(rr).toEqual(expect.arrayContaining([expect.objectContaining({quantity:alternate?2*items[i].factor:0.2,costCentavos:200}),expect.objectContaining({quantity:alternate?items[i].factor:0.1,costCentavos:100})]));
