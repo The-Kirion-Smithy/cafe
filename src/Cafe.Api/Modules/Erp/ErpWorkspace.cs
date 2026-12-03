@@ -42,6 +42,13 @@ public static class ErpWorkspace
     {
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
+        e.MapGet("/trial-balance.csv",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var content=await tx.ExecuteAsync(scope,(w,t)=>service.TrialBalanceCsvAsync(w,from,through,t),ct);
+            http.Response.Headers.CacheControl="no-store";
+            return Results.File(content,"text/csv; charset=utf-8",$"trial-balance-{from:yyyyMMdd}-{through:yyyyMMdd}.csv");
+        }));
         e.MapGet("/historical-sale-costs",(Guid branchId,DateOnly from,DateOnly through,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"stock_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalSaleCostsAsync(w,from,through,limit??50,offset??0,t),ct));
