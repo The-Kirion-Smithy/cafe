@@ -520,6 +520,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
 
       // Revoke prior terminal credential (shift is closed) and pair b2-combo on B2 Counter 1.
       await ownerPage.goto(`${BASE_URL}/#/devices`);
+      await expect(ownerPage.getByRole('heading', { name: 'Issue named device' })).toBeVisible();
+      await expect(ownerPage.getByText('Loading device records…')).toBeHidden();
       const revokeBtns = ownerPage.getByRole('button', { name: 'Revoke device' });
       while ((await revokeBtns.count()) > 0) {
         await revokeBtns.first().click();
