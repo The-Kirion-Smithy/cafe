@@ -11,7 +11,7 @@ using Xunit;
 namespace Cafe.Sales.Tests;
 
 // No mocks, EnsureCreated, or schema constructed by Sales. Missing W04 migration fails the fixture.
-public sealed class PostgresSalesTests
+public sealed partial class PostgresSalesTests
 {
     private static Guid Id()=>Guid.NewGuid();
     private static SalesRequest Request()=>new(Id(),Id().ToString("N"));
@@ -111,6 +111,15 @@ public sealed class PostgresSalesTests
             var erp=new PostgresErpTransactions();
             return await new SalesTransactions(new PlatformTransactions(db,access),erp,access,erp).ReadDrawerRecoveryIntentAsync(scope,ShiftId,operation,version);
         }
+#if CAFE_BOOKING_STOCK
+        public async Task<List<ExpenseRequestRow>> Expenses()
+        {
+            await using var db=Db();var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(ManagerSession,Branch,"sales","approve-cash-operation",default)??throw new UnauthorizedAccessException();
+            var erp=new PostgresErpTransactions();var transactions=new PlatformTransactions(db,access);
+            return await transactions.ExecuteAsync(scope,(w,t)=>new SalesTransactions(transactions,erp,access,erp).ExpenseRequestsAsync(w,50,0,t),default);
+        }
+#endif
         public Task<MutationOutcome> ApproveDrawer(ApproveDrawerOperation command)=>Call("approve-cash-operation",(s,a)=>s.ApproveDrawerOperationAsync(a,Request(),command),Manager,approval:new ApprovalContext{Pending=new(command.ApprovalId,command.ShiftId,command.ShiftVersion,command.Reason,command.OperationId,command.Kind,command.AmountCentavos)});
         public async Task ApproveMixed(ReverseMixedTenders command)
         {

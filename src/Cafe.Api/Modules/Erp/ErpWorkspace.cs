@@ -42,6 +42,7 @@ public static class ErpWorkspace
     {
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
+        MapExpenseRequests(e);
         Read<DisbursementRow>(e,"disbursements","finance_read",(s,w,n,o,t)=>s.DisbursementsAsync(w,n,o,t));
         Write<RequestDisbursement>(e,"disbursement-request","settle_document",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.RequestDisbursementAsync(w,c,t));
         Write<DecideDisbursement>(e,"disbursement-decision","approve_finance",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.DecideDisbursementAsync(w,c,t));
@@ -138,6 +139,35 @@ public static class ErpWorkspace
         Write<CreateStockKey>(e,"stock-key","stock_setup",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(s,w,c,t)=>s.CreateStockKeyAsync(w,c,t));
         Write<SaveParty>(e,"party","party_write",c=>c.SourceId,c=>c.PartyId,(s,w,c,t)=>s.SavePartyAsync(w,c,t));
         Write<SaveCatalogVariant>(e,"catalog-variant","catalog_write",c=>c.SourceId,c=>c.VariantId,(s,w,c,t)=>s.SaveCatalogAsync(w,c,t));
+    }
+    private static void MapExpenseRequests(RouteGroupBuilder e)
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+        e.MapGet("/expense-categories",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ExpenseCategoriesAsync(w,limit??50,offset??0,t),ct));
+        }));
+        e.MapGet("/expense-requests",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ExpenseRequestsAsync(w,limit??50,offset??0,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.ExpenseCategoryCommand>(e,"expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseCategoryAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.RetireExpenseCategory>(e,"retire-expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RetireExpenseCategoryAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.SubmitExpenseRequest>(e,"expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SubmitExpenseRequestAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.WithdrawExpenseRequest>(e,"withdraw-expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.WithdrawExpenseRequestAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.DecideExpenseRequest>(e,"expense-decision","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.DecideExpenseRequestAsync(a,r,c,approval,t));
+#endif
+    }
+    private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+        e.MapPost("/"+path,(Guid branchId,Envelope<T> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,ApprovalContext approval,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,permission,ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await effect(service,scope,new(source(body.Command),body.Key),body.Command,approval,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+#endif
     }
     private static void Read<T>(RouteGroupBuilder group,string path,string permission,Func<PostgresErpTransactions,PlatformWork,int,int,CancellationToken,Task<List<T>>> read,string feature="erp")
     {

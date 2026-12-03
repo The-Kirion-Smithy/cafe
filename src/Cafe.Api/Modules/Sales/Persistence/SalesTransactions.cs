@@ -430,16 +430,19 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         if(kind=="CashIn")_ = checked(await Expected(s,sh)+amount);
         else Must(await Expected(s,sh)>=amount,"Insufficient drawer cash");
     }
-    public Task<MutationOutcome> ApproveDrawerOperationAsync(BranchScope scope,SalesRequest r,ApproveDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"approve-cash-operation",c.ShiftId,c,async(w,s,t)=>{
+    public Task<MutationOutcome> ApproveDrawerOperationAsync(BranchScope scope,SalesRequest r,ApproveDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"approve-cash-operation",c.ShiftId,c,async(w,s,t)=>await ApproveDrawerOperationCore(s,c),ct);
+    private async Task<ApprovalView> ApproveDrawerOperationCore(Sql s,ApproveDrawerOperation c)
+    {
         var sh=await ShiftBy(s,c.ShiftId);
         Must(sh.State=="Open"&&sh.Version==c.ShiftVersion&&sh.Cashier!=s.Actor,"Independent current drawer approval required");
         await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
         await CheckTransfer(s,sh,kind,c.AmountCentavos);
         await Approve(s,sh,null,c.ApprovalId,"cash-operation",DrawerDigest(sh,Id(c.OperationId),kind,c.AmountCentavos,reason));
         return new ApprovalView(c.ApprovalId,"cash-operation");
-    },ct);
+    }
     public Task<MutationOutcome> BeginDrawerOperationAsync(BranchScope scope,SalesRequest r,BeginDrawerOperation c,CancellationToken ct=default)=>Run(scope,r,"drawer-operation-intent",c.Custody.ShiftId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var kind=TransferKind(c.Kind);var reason=Reason(c.Reason);
+        await RequireExpenseRequestApproval(s,sh,c.OperationId,c.ApprovalId,kind,c.AmountCentavos,reason);
         await CheckTransfer(s,sh,kind,c.AmountCentavos);
         // Ordinary 02500 is independent. Installed prospective capture must never
         // silently fall back to ordinary intent without immutable mapping evidence.
