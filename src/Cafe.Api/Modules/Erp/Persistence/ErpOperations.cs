@@ -20,12 +20,34 @@ public sealed record TrialBalanceRow(Guid AccountId,string Code,string Classific
     decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit);
 public sealed record TrialBalanceReport(DateOnly From,DateOnly Through,IReadOnlyList<TrialBalanceRow> Accounts,
     decimal OpeningDebit,decimal OpeningCredit,decimal MovementDebit,decimal MovementCredit,decimal ClosingDebit,decimal ClosingCredit);
-public sealed record StatementEntry(Guid DocumentId,Guid SourceId,Guid JournalId,string EntryKind,DateOnly BusinessDate,decimal IncreaseCentavos,decimal DecreaseCentavos);
+public sealed record StatementEntry(Guid DocumentId,Guid SourceId,Guid JournalId,string EntryKind,DateOnly BusinessDate,decimal IncreaseCentavos,decimal DecreaseCentavos)
+{
+    public DateOnly DocumentBusinessDate {get;init;}
+    public DateOnly? ActualPaidDate {get;init;}
+    public DateTimeOffset RecordedAt {get;init;}
+    public Guid? AllocationId {get;init;}
+    public decimal RunningBalanceCentavos {get;init;}
+}
 public sealed record PartyStatement(Guid PartyId,string PartyName,string Kind,DateOnly From,DateOnly Through,
     decimal OpeningCentavos,decimal ChargesCentavos,decimal SettledCentavos,decimal ClosingCentavos,int EntryCount,IReadOnlyList<StatementEntry> Entries);
 
 public sealed record SupplierReturnRow(Guid ReturnId,Guid ReceiptId,Guid SupplierId,decimal Quantity,long CostCentavos,Guid MovementId,Guid? JournalId,DateOnly BusinessDate);
-public sealed record ControlReconciliationRow(string Kind,Guid AccountId,string Code,decimal OutstandingCentavos,decimal LedgerCentavos,bool SharedControlAccount);
+public sealed record ControlReconciliationRow(string Kind,Guid AccountId,string Code,decimal OutstandingCentavos,decimal LedgerCentavos,bool SharedControlAccount)
+{
+    public decimal DifferenceCentavos=>OutstandingCentavos-LedgerCentavos;
+    public string Status=>SharedControlAccount?"shared_control":DifferenceCentavos==0?"matched":"mismatch";
+}
 public sealed record LedgerReconciliationReport(decimal StockValueCentavos,decimal StockMovementValueCentavos,int StockKeyMismatches,
     Guid? CurrentInventoryAccountId,decimal? CurrentInventoryLedgerCentavos,int HistoricalInventoryAccountCount,
-    int UnlinkedDocumentCount,int UnpostedDrawerMovementCount,IReadOnlyList<ControlReconciliationRow> Controls);
+    int UnlinkedDocumentCount,int UnpostedDrawerMovementCount,IReadOnlyList<ControlReconciliationRow> Controls)
+{
+    public decimal StockMovementDifferenceCentavos=>StockValueCentavos-StockMovementValueCentavos;
+    // Do not label current mapping totals as reconciled where historical mappings differ.
+    public string InventoryStatus=>StockKeyMismatches!=0||StockMovementDifferenceCentavos!=0?"movement_mismatch":
+        CurrentInventoryLedgerCentavos is null?"missing_mapping":
+        HistoricalInventoryMappingMismatch?"historical_mapping_ambiguous":
+        StockValueCentavos==CurrentInventoryLedgerCentavos?"matched":"ledger_mismatch";
+    public bool HistoricalInventoryMappingMismatch {get;init;}
+    public int ControlMismatchCount {get;init;}
+    public int DocumentAllocationMismatchCount {get;init;}
+}

@@ -43,8 +43,7 @@ public sealed partial class PostgresErpTransactions
     public Task<List<CatalogRow>> CatalogAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"catalog_read");
-        return new Sql(w,ct).Read("SELECT variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled FROM sales_catalog WHERE branch_id=@branch ORDER BY description,variant_id LIMIT @limit OFFSET @offset",
-            r=>new CatalogRow(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetInt64(3),r.GetGuid(4),r.GetGuid(5),r.GetDecimal(6),r.GetBoolean(7)),Page(limit,offset));
+        return CatalogAvailability(new Sql(w,ct),limit,offset,false);
     }
     public Task<List<PurchaseRequestRow>> RequestsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
@@ -85,8 +84,9 @@ public sealed partial class PostgresErpTransactions
     public Task<List<AllocationRow>> AllocationsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"finance_read");
-        return new Sql(w,ct).Read("SELECT allocation_id,document_id,party_id,kind,amount_centavos,journal_id,actual_paid_date FROM erp_settlement_allocation WHERE branch_id=@branch ORDER BY recorded_at DESC,allocation_id LIMIT @limit OFFSET @offset",
-            r=>new AllocationRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),r.GetInt64(4),r.GetGuid(5),Day(r,6)),Page(limit,offset));
+        return new Sql(w,ct).Read("SELECT allocation_id,document_id,party_id,kind,amount_centavos,journal_id,actual_paid_date,recorded_at,actor FROM erp_settlement_allocation WHERE branch_id=@branch ORDER BY recorded_at DESC,allocation_id LIMIT @limit OFFSET @offset",
+            r=>new AllocationRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),r.GetInt64(4),r.GetGuid(5),Day(r,6))
+                {RecordedAt=new DateTimeOffset(r.GetDateTime(7),TimeSpan.Zero),ActorId=r.GetGuid(8)},Page(limit,offset));
     }
     public Task<List<JournalRow>> JournalsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {

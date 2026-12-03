@@ -2,6 +2,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Cafe.Api.Modules.Erp;
+using Cafe.Api.Platform;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace Cafe.Erp.Tests;
@@ -10,6 +12,47 @@ public sealed partial class PostgresErpTests
 {
     private static readonly JsonSerializerOptions UomJson=new(JsonSerializerDefaults.Web);
     private static string UomDigest<T>(T value)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value,UomJson)));
+
+    // Supplemental persisted legacy-codec regression in the successor. This is not
+    // the predecessor-binary upgrade qualification required by R01 C01.
+    [Fact]
+    public async Task Legacy_outer_and_inner_receipts_use_unchanged_digest_and_replay()
+    {
+        await using var f=await Fixture.Create();await f.SeedParties();
+        var pr=new PurchaseRequest(Id(),Id(),f.Supplier,f.Key,1000,101);
+        var legacy=new {pr.SourceId,pr.RequestId,pr.SupplierId,pr.Key,pr.Quantity,pr.ApprovedCeilingCentavos};
+        var key=Id().ToString("D");
+        MutationIdentity Identity(string digest)=>new("purchase-request",key,pr.SourceId,pr.RequestId.ToString("D"),digest);
+        await using(var db=f.Db())
+        {
+            var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(f.Session,f.Branch,"erp","purchase_request",default)??throw new UnauthorizedAccessException();
+            var result=await new PlatformTransactions(db,access).ExecuteMutationAsync(scope,Identity(UomDigest(legacy)),async(w,ct)=>{
+                var value=await f.Service.CreateRequestAsync(w,pr,ct);
+                await w.AppendEventAsync("erp.purchase-request",JsonSerializer.Serialize(new{resourceId=pr.RequestId},UomJson),ct);
+                return JsonSerializer.Serialize(value,UomJson);
+            },default);
+            Assert.False(result.Replayed);
+        }
+        var expected=UomDigest(new {actor=f.Actor,branch=f.Branch,feature="erp",action="purchase_request",operation="proc_request",command=legacy});
+        Assert.Equal(expected,await f.Scalar<string>("SELECT digest FROM erp_operation_receipt WHERE branch_id=@b AND source_event_id=@id",("id",pr.SourceId)));
+        await using(var db=f.Db())
+        {
+            var prior=await db.Receipts.AsNoTracking().SingleAsync(x=>x.BranchId==f.Branch&&x.SourceId==pr.SourceId);
+            Assert.Equal(UomDigest(legacy),prior.Digest);
+            var access=new BranchAccess(db);
+            var scope=await access.RequireAsync(f.Session,f.Branch,"erp","purchase_request",default)??throw new UnauthorizedAccessException();
+            var tx=new PlatformTransactions(db,access);
+            var replay=await tx.ExecuteMutationAsync(scope,Identity(UomDigest(pr)),(w,ct)=>throw new InvalidOperationException("Outer replay executed callback"),default);
+            Assert.True(replay.Replayed);Assert.Equal(prior.Result,replay.Json);
+            await Assert.ThrowsAsync<MutationConflictException>(()=>tx.ExecuteMutationAsync(scope,Identity(UomDigest(pr with{Quantity=1,Unit="kg"})),
+                (w,ct)=>throw new InvalidOperationException("Conflicting outer replay executed callback"),default));
+        }
+        await f.Request(pr);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Request(pr with{Quantity=1,Unit="kg"}));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_purchase_request WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b AND operation='proc_request'"));
+    }
 
     [Fact]
     public async Task Standard_recipe_units_freeze_base_quantities_and_keep_legacy_replay_digest()
@@ -82,6 +125,8 @@ public sealed partial class PostgresErpTests
         Assert.Equal(UomDigest(oldPr),UomDigest(pr with{Unit=null}));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Request(pr with{Unit="kg"}));
         await Assert.ThrowsAsync<ArgumentException>(()=>f.Request(pr with{Unit="pack"}));
+        // Entered precision is checked even if multiplying by 1000 could make it representable.
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(()=>f.Request(pr with{Quantity=0.0000001m}));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("erp",(w,t)=>f.Service.CreateRequestAsync(w,pr,t),"stock_read"));
         await f.Request(pr);await f.Request(pr);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Request(pr with{Quantity=12000,Unit="ml"}));
@@ -123,8 +168,8 @@ public sealed partial class PostgresErpTests
         var item=new SaveItem(Id(),f.Key.ItemId,"Milk","ml",true,null);
         await f.Tx("erp",(w,t)=>f.Service.SaveItemAsync(w,item,t),"stock_setup");
         var other=await NamedStock(f);
-        var pr1=new PurchaseRequest(Id(),Id(),f.Supplier,f.Key,12,101){Unit="L"};
-        var pr2=new PurchaseRequest(Id(),Id(),f.Supplier,other,1,201){Unit="kg"};
+        var pr1=new PurchaseRequest(Id(),Guid.Parse("00000000-0000-0000-0000-000000000001"),f.Supplier,f.Key,12,101){Unit="L"};
+        var pr2=new PurchaseRequest(Id(),Guid.Parse("00000000-0000-0000-0000-000000000002"),f.Supplier,other,1,201){Unit="kg"};
         var request=new CreatePurchaseBatch(Id(),Id(),f.Supplier,new[]{pr1,pr2});
         var oldShape=new {request.SourceId,request.BatchId,request.SupplierId,Lines=request.Lines.Select(x=>new {
             x.SourceId,x.RequestId,x.SupplierId,x.Key,x.Quantity,x.ApprovedCeilingCentavos}).ToArray()};
@@ -132,13 +177,14 @@ public sealed partial class PostgresErpTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.CreatePurchaseBatchAsync(w,request with{
             Lines=new[]{pr1,pr2 with{Unit="L"}}},t),"purchase_request"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_purchase_request WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b AND operation IN ('proc_request','proc_batch_request')"));
         await f.Tx("erp",(w,t)=>f.Service.CreatePurchaseBatchAsync(w,request,t),"purchase_request");
         await f.Tx("erp",(w,t)=>f.Service.CreatePurchaseBatchAsync(w,request with{Lines=request.Lines.Reverse().ToArray()},t),"purchase_request");
         var approvals=new ApprovePurchaseBatch(Id(),request.BatchId,new[]{new ApprovePurchaseRequest(Id(),pr1.RequestId,0),new ApprovePurchaseRequest(Id(),pr2.RequestId,0)});
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("erp",(w,t)=>f.Service.ApprovePurchaseBatchAsync(w,approvals,t),"approve_purchase"));
         await f.Tx("erp",(w,t)=>f.Service.ApprovePurchaseBatchAsync(w,approvals,t),"approve_purchase",f.ManagerSession);
-        var po1=new CreatePurchaseOrder(Id(),Id(),pr1.RequestId,1,101);
-        var po2=new CreatePurchaseOrder(Id(),Id(),pr2.RequestId,1,201);
+        var po1=new CreatePurchaseOrder(Id(),Guid.Parse("00000000-0000-0000-0000-000000000003"),pr1.RequestId,1,101);
+        var po2=new CreatePurchaseOrder(Id(),Guid.Parse("00000000-0000-0000-0000-000000000004"),pr2.RequestId,1,201);
         var order=new OrderPurchaseBatch(Id(),Id(),request.BatchId,new[]{po1,po2});
         await f.Tx("erp",(w,t)=>f.Service.OrderPurchaseBatchAsync(w,order,t),"purchase_order");
         var rr1=new ReceivePurchaseOrder(Id(),Id(),po1.OrderId,5,0,0,Day){Unit="L"};
@@ -147,6 +193,9 @@ public sealed partial class PostgresErpTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.ReceivePurchaseBatchAsync(w,first with{
             Lines=new[]{rr1,rr2 with{Quantity=2,Unit="kg"}}},t),"purchase_receive"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_receiving_report WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_stock_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_operation_receipt WHERE branch_id=@b AND operation IN ('proc_receipt','proc_batch_receipt')"));
         var received=await f.Tx("erp",(w,t)=>f.Service.ReceivePurchaseBatchAsync(w,first,t),"purchase_receive");
         Assert.Equal(92L,received.CostCentavos);Assert.Equal(2,received.RelatedJournalIds!.Count);
         var replay=await f.Tx("erp",(w,t)=>f.Service.ReceivePurchaseBatchAsync(w,first with{Lines=first.Lines.Reverse().ToArray()},t),"purchase_receive");

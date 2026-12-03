@@ -46,11 +46,14 @@ public sealed partial class PostgresErpTransactions
         var name=await s.One("SELECT name FROM erp_party WHERE branch_id=@branch AND party_id=@party AND (CASE WHEN @kind='AP' THEN supplier ELSE customer END)",r=>r.GetString(0),("party",party),("kind",kind));
         const string entries="""
             WITH entries AS (
-              SELECT document_id,source_id,journal_id,'origin' AS entry_kind,business_date,principal_centavos AS increase,0::bigint AS decrease
-              FROM erp_open_document WHERE branch_id=@branch AND party_id=@party AND kind=@kind
+              SELECT d.document_id,d.source_id,d.journal_id,'origin' AS entry_kind,d.business_date,d.principal_centavos AS increase,0::bigint AS decrease,
+                d.business_date AS document_date,NULL::date AS paid_date,d.created_at AS recorded_at,NULL::uuid AS allocation_id
+              FROM erp_open_document d WHERE d.branch_id=@branch AND d.party_id=@party AND d.kind=@kind
               UNION ALL
-              SELECT document_id,source_id,journal_id,'settlement',actual_paid_date,0::bigint,amount_centavos
-              FROM erp_settlement_allocation WHERE branch_id=@branch AND party_id=@party AND kind=@kind
+              SELECT a.document_id,a.source_id,a.journal_id,'settlement',a.actual_paid_date,0::bigint,a.amount_centavos,
+                d.business_date,a.actual_paid_date,a.recorded_at,a.allocation_id
+              FROM erp_settlement_allocation a JOIN erp_open_document d USING(branch_id,document_id)
+              WHERE a.branch_id=@branch AND a.party_id=@party AND a.kind=@kind
             )
             """;
         var args=new (string,object?)[]{("party",party),("kind",kind),("from",from),("through",through)};
@@ -62,9 +65,16 @@ public sealed partial class PostgresErpTransactions
             FROM entries WHERE business_date<=@through
             """,r=>(Opening:r.GetDecimal(0),Charges:r.GetDecimal(1),Settled:r.GetDecimal(2),Count:r.GetInt32(3)),args);
         var rows=await s.Read(entries+"""
-            SELECT document_id,source_id,journal_id,entry_kind,business_date,increase,decrease
-            FROM entries WHERE business_date BETWEEN @from AND @through ORDER BY business_date,entry_kind,source_id LIMIT @limit OFFSET @offset
-            """,r=>new StatementEntry(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),Day(r,4),r.GetInt64(5),r.GetInt64(6)),args.Concat(Page(limit,offset)).ToArray());
+            , running AS (
+              SELECT *,sum(increase::numeric-decrease) OVER(ORDER BY business_date,entry_kind,source_id ROWS UNBOUNDED PRECEDING) AS balance
+              FROM entries WHERE business_date<=@through
+            )
+            SELECT document_id,source_id,journal_id,entry_kind,business_date,increase,decrease,document_date,paid_date,recorded_at,allocation_id,balance
+            FROM running WHERE business_date BETWEEN @from AND @through ORDER BY business_date,entry_kind,source_id LIMIT @limit OFFSET @offset
+            """,r=>new StatementEntry(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetString(3),Day(r,4),r.GetInt64(5),r.GetInt64(6)){
+                DocumentBusinessDate=Day(r,7),ActualPaidDate=r.IsDBNull(8)?null:Day(r,8),
+                RecordedAt=new DateTimeOffset(r.GetDateTime(9),TimeSpan.Zero),AllocationId=NullableGuid(r,10),RunningBalanceCentavos=r.GetDecimal(11)
+            },args.Concat(Page(limit,offset)).ToArray());
         return new(party,name,kind,from,through,totals.Opening,totals.Charges,totals.Settled,totals.Opening+totals.Charges-totals.Settled,totals.Count,rows);
     }
 
@@ -101,12 +111,12 @@ public sealed partial class PostgresErpTransactions
             FROM erp_posting_map p WHERE p.branch_id=@branch AND p.posting_type='inventory_receipt' AND p.policy_approved
             """,r=>(Account:r.GetGuid(0),Balance:r.GetDecimal(1)));
         // Distinct historical stock account identities; do not hide mapping drift under a net total.
-        var historical=await s.One("""
-            SELECT count(DISTINCT l.account_id)::int FROM erp_stock_movement m
+        var historical=await s.Read("""
+            SELECT DISTINCT l.account_id FROM erp_stock_movement m
             JOIN erp_journal_line l ON l.branch_id=m.branch_id AND l.journal_id=m.journal_id
             WHERE m.branch_id=@branch AND ((m.value_delta_centavos>0 AND l.debit_centavos>0) OR
                 (m.value_delta_centavos<0 AND l.credit_centavos>0))
-            """,r=>r.GetInt32(0));
+            """,r=>r.GetGuid(0));
         const string control="""
             WITH documents AS (
                 SELECT d.kind,d.document_id,d.outstanding_centavos,
@@ -137,7 +147,14 @@ public sealed partial class PostgresErpTransactions
                 AND NOT EXISTS(SELECT 1 FROM erp_journal j WHERE j.branch_id=d.branch_id AND j.source_event_id=d.operation_id
                   AND j.subject_id=d.operation_id AND j.posting_type IN ('drawer_cash_in','drawer_cash_out','drawer_drop','cash_expense'))
             """,r=>r.GetInt32(0));
+        var allocationMismatch=await s.One("""
+            SELECT count(*)::int FROM erp_open_document d WHERE d.branch_id=@branch AND d.outstanding_centavos::numeric<>
+              d.principal_centavos::numeric-COALESCE((SELECT sum(a.amount_centavos) FROM erp_settlement_allocation a
+                WHERE a.branch_id=d.branch_id AND a.document_id=d.document_id),0)
+            """,r=>r.GetInt32(0));
         return new(stock.Balance,stock.Movement,stock.Mismatch,inventory.Count==1?inventory[0].Account:null,
-            inventory.Count==1?inventory[0].Balance:null,historical,unlinked,drawer,controls);
+            inventory.Count==1?inventory[0].Balance:null,historical.Count,unlinked,drawer,controls)
+            {HistoricalInventoryMappingMismatch=inventory.Count==1&&historical.Any(x=>x!=inventory[0].Account),
+                ControlMismatchCount=controls.Count(x=>x.Status!="matched"),DocumentAllocationMismatchCount=allocationMismatch};
     }
 }
