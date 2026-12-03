@@ -47,9 +47,38 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.FinancialPositionAsync(w,asOf,t),ct));
         }));
+        e.MapGet("/financial-position.csv",(Guid branchId,DateOnly asOf,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var content=await tx.ExecuteAsync(scope,(w,t)=>service.FinancialPositionCsvAsync(w,asOf,t),ct);
+            http.Response.Headers.CacheControl="no-store";
+            return Results.File(content,"text/csv; charset=utf-8",$"financial-position-{asOf:yyyyMMdd}.csv");
+        }));
+        e.MapGet("/income-statement",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.IncomeStatementAsync(w,from,through,t),ct));
+        }));
+        e.MapGet("/income-statement.csv",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var content=await tx.ExecuteAsync(scope,(w,t)=>service.IncomeStatementCsvAsync(w,from,through,t),ct);
+            http.Response.Headers.CacheControl="no-store";
+            return Results.File(content,"text/csv; charset=utf-8",$"income-statement-{from:yyyyMMdd}-{through:yyyyMMdd}.csv");
+        }));
         e.MapGet("/general-ledger",(Guid branchId,Guid accountId,DateOnly from,DateOnly through,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.GeneralLedgerAsync(w,accountId,from,through,limit??50,offset??0,t),ct));
+        }));
+        e.MapGet("/general-ledger.csv",(Guid branchId,Guid accountId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var content=await tx.ExecuteAsync(scope,(w,t)=>service.GeneralLedgerCsvAsync(w,accountId,from,through,t),ct);
+            http.Response.Headers.CacheControl="no-store";
+            return Results.File(content,"text/csv; charset=utf-8",$"general-ledger-{accountId:N}-{from:yyyyMMdd}-{through:yyyyMMdd}.csv");
+        }));
+        e.MapGet("/historical-profitability",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalProfitabilityAsync(w,from,through,t),ct));
         }));
         e.MapGet("/booking-conversions",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"booking.read",ct,"sales");

@@ -26,4 +26,5 @@ General ledger: qualification-only GET general-ledger?accountId&from&through&lim
 
 ## Controlled suspension dependency state (superseded by CP12 executor transfer)
 Executor lease transferred from Codex to Antigravity under #7389503372. Financial position (`GET financial-position?asOf`, existing `journal_read`, qualification-only UI, no migration/grants/writes, `DateOnly.MinValue`/`DateOnly.MaxValue` refused) reviewed, verified and published as CP12.
+Income statement, historical profitability & report CSVs (CP13): qualification-only `GET income-statement`, `GET income-statement.csv`, `GET financial-position.csv`, `GET general-ledger.csv` (`journal_read`, `Cache-Control: no-store`), and `GET historical-profitability` (`stock_read` + rechecked `sales/report.read`). No new migration, grants or Platform changes.
 All existing I01, denied grant, named-role/device, migration/activation, standard-unit (`standardUnitSubmissionQualified=false`) and production HOLD dependencies above remain. No worker ref or immutable qualification assignment is changed.
