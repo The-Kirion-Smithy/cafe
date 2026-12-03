@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,15 +17,42 @@ public sealed partial class PostgresErpTransactions
         var variants=await CatalogAvailability(new Sql(w,ct),limit,offset,true);
         // Cashier projection reveals no ingredient identities, quantities or financial stock values.
         return variants.Select(v=>new MenuRow(v.VariantId,v.RevisionId,v.Description,v.UnitCentavos,v.Available)
-            {AvailabilityStatus=v.AvailabilityStatus}).ToList();
+            {AvailabilityStatus=v.AvailabilityStatus,MinimumCheckoutQuantity=v.MinimumCheckoutQuantity,
+                MinimumCheckoutAvailabilityStatus=v.MinimumCheckoutAvailabilityStatus}).ToList();
     }
-    private static RecipeRow RecipeFrom(System.Data.Common.DbDataReader r)=>new(
-        r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetDecimal(3),r.GetDecimal(4),
-        JsonSerializer.Deserialize<List<RecipeIngredient>>(r.GetString(5),Json)??throw new InvalidOperationException("Missing recipe lines"),
-        new DateTimeOffset(r.GetDateTime(6),TimeSpan.Zero));
+    private static RecipeRow RecipeFrom(System.Data.Common.DbDataReader r)
+    {
+        IReadOnlyList<RecipeIngredient> ingredients;
+        string status="not_evaluated";
+        try
+        {
+            ingredients=JsonSerializer.Deserialize<List<RecipeIngredient>>(r.GetString(5),Json)??throw new JsonException("Missing recipe lines");
+            // A published row is canonical, not a new entered-unit command.
+            if(ingredients.Count is <1 or >100||ingredients.Any(x=>x is null||x.Unit is not null))
+                throw new JsonException("Invalid published recipe lines");
+        }
+        catch(JsonException){ingredients=Array.Empty<RecipeIngredient>();status="invalid_recipe";}
+        return new(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetDecimal(3),r.GetDecimal(4),ingredients,
+            new DateTimeOffset(r.GetDateTime(6),TimeSpan.Zero)){ReadinessStatus=status};
+    }
     private const string RecipeFields="recipe_id,version_id,description,min_sale_increment,yield_qty,lines_json,created_at";
-    private static ReadyRecipe Ready(RecipeRow row)=>ReadyRecipe.Publish(new(row.VersionId,StockStrategy.RecipeDriven,Guid.Empty,
-        row.MinimumSaleIncrement,row.Yield,row.Ingredients.Select(x=>new Demand(x.ItemId,x.Quantity)).ToArray()));
+    private static ReadyRecipe Ready(RecipeRow row)
+    {
+        if(row.ReadinessStatus=="invalid_recipe")throw new InvalidOperationException("Invalid published recipe");
+        return ReadyRecipe.Publish(new(row.VersionId,StockStrategy.RecipeDriven,Guid.Empty,
+            row.MinimumSaleIncrement,row.Yield,row.Ingredients.Select(x=>new Demand(x.ItemId,x.Quantity)).ToArray()));
+    }
+    // Sales FreezeCart accepts integer quantities 1–10000. The smallest
+    // integer multiple of the exact decimal increment is n/gcd(n,10^6).
+    // No rounding and no client-side recipe or cart quantity authority.
+    private static int? MinimumCheckout(ReadyRecipe ready)
+    {
+        var n=StockRules.MicroUnits(ready.MinimumSaleIncrement);
+        var minimum=n/BigInteger.GreatestCommonDivisor(n,new BigInteger(1_000_000));
+        if(minimum>10000)return null;
+        try{ready.Freeze((int)minimum);return (int)minimum;}
+        catch(Exception e) when(e is ArgumentException or InvalidOperationException or OverflowException){return null;}
+    }
     private sealed record IngredientAuthority(Guid ItemId,string BaseUnit,bool Active);
     private static Task<List<IngredientAuthority>> IngredientAuthorities(Sql s,Guid[] ids)=>s.Read(
         "SELECT item_id,base_unit,active FROM erp_item WHERE branch_id=@branch AND item_id=ANY(@ids)",
@@ -36,40 +64,52 @@ public sealed partial class PostgresErpTransactions
                 {RecipeVersionId=NullableGuid(r,8)},Page(limit,offset).Append(("enabledOnly",(object?)enabledOnly)).ToArray());
         for(var i=0;i<variants.Count;i++)
         {
-            var v=variants[i];var status=await Availability(s,v);
-            variants[i]=v with{Available=status=="available",AvailabilityStatus=status};
+            var v=variants[i];var readiness=await Availability(s,v);
+            variants[i]=v with{Available=readiness.One=="available",AvailabilityStatus=readiness.One,
+                MinimumCheckoutQuantity=readiness.Minimum,MinimumCheckoutAvailabilityStatus=readiness.MinimumStatus};
         }
         return variants;
     }
-    private static async Task<string> Availability(Sql s,CatalogRow v)
+    private sealed record CheckoutAvailability(string One,int? Minimum,string MinimumStatus);
+    private static async Task<CheckoutAvailability> Availability(Sql s,CatalogRow v)
     {
-        if(!v.Enabled)return "disabled";
-        if(v.UnitCentavos<=0)return "invalid_configuration";
-        IReadOnlyList<Demand> demand;
+        CheckoutAvailability Refuse(string status)=>new(status,null,status);
+        if(!v.Enabled)return Refuse("disabled");
+        if(v.UnitCentavos<=0)return Refuse("invalid_configuration");
+        IReadOnlyList<Demand> demand;int minimum=1;
         if(v.RecipeVersionId is Guid revision)
         {
             var rows=await s.Read("SELECT "+RecipeFields+" FROM erp_recipe_version WHERE branch_id=@branch AND version_id=@id",RecipeFrom,("id",revision));
-            if(rows.Count!=1)return "missing_recipe";
+            if(rows.Count!=1)return Refuse("missing_recipe");
             ReadyRecipe ready;
             try{ready=Ready(rows[0]);}
-            catch(Exception e) when(e is ArgumentException or InvalidOperationException or OverflowException){return "invalid_recipe";}
-            try{demand=ready.Freeze(1);}
-            catch(Exception e) when(e is ArgumentException or InvalidOperationException or OverflowException){return "quantity_one_not_supported";}
-            var masters=await IngredientAuthorities(s,demand.Select(x=>x.ItemId).ToArray());
-            if(masters.Count!=demand.Count||masters.Any(x=>!x.Active))return "inactive_or_missing_ingredient";
-            if(!await s.One("SELECT EXISTS(SELECT 1 FROM erp_location WHERE branch_id=@branch AND location_id=@id AND active)",r=>r.GetBoolean(0),("id",v.LocationId)))return "inactive_or_missing_location";
+            catch(Exception e) when(e is ArgumentException or InvalidOperationException or OverflowException){return Refuse("invalid_recipe");}
+            var supported=MinimumCheckout(ready);
+            if(supported is null)return new("quantity_one_not_supported",null,"unsupported_checkout_quantity");
+            minimum=supported.Value;
+            demand=ready.Freeze(minimum);
         }
         else
         {
-            // Same single-key demand as the existing Sales packaged path. Legacy stock
-            // keys do not require fabricated ingredient master rows.
-            if(v.ItemId==Guid.Empty||!StockRules.Representable(v.UnitsPerItem)||v.UnitsPerItem<=0)return "invalid_configuration";
+            // Legacy packaged keys may predate catalog masters; Sales consumes
+            // their persisted stock key. Never infer a recipe or a non-stock service.
+            if(v.ItemId==Guid.Empty||!StockRules.Representable(v.UnitsPerItem)||v.UnitsPerItem<=0)return Refuse("invalid_configuration");
             demand=new[]{new Demand(v.ItemId,v.UnitsPerItem)};
+        }
+        // Keep the old one-unit field truthful even where a larger integer is
+        // the first legal quantity; expose the minimum separately.
+        CheckoutAvailability Result(string status)=>new(minimum==1?status:"quantity_one_not_supported",minimum,status);
+        if(v.UnitCentavos>long.MaxValue/minimum)return Result("price_total_overflow");
+        if(v.RecipeVersionId.HasValue)
+        {
+            var masters=await IngredientAuthorities(s,demand.Select(x=>x.ItemId).ToArray());
+            if(masters.Count!=demand.Count||masters.Any(x=>!x.Active))return Result("inactive_or_missing_ingredient");
+            if(!await s.One("SELECT EXISTS(SELECT 1 FROM erp_location WHERE branch_id=@branch AND location_id=@id AND active)",r=>r.GetBoolean(0),("id",v.LocationId)))return Result("inactive_or_missing_location");
         }
         var available=await s.Read("SELECT item_id,quantity-reserved-allocated FROM erp_stock_balance WHERE branch_id=@branch AND location_id=@location AND item_id=ANY(@ids)",
             r=>(Item:r.GetGuid(0),Quantity:r.GetDecimal(1)),("location",v.LocationId),("ids",demand.Select(x=>x.ItemId).ToArray()));
-        if(available.Count!=demand.Count)return "missing_stock_key";
-        return demand.All(d=>available.Single(x=>x.Item==d.ItemId).Quantity>=d.Quantity)?"available":"insufficient_stock";
+        if(available.Count!=demand.Count)return Result("missing_stock_key");
+        return Result(demand.All(d=>available.Single(x=>x.Item==d.ItemId).Quantity>=d.Quantity)?"available":"insufficient_stock");
     }
 
     public Task<List<LocationRow>> LocationsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
@@ -132,12 +172,16 @@ public sealed partial class PostgresErpTransactions
         var masters=(await IngredientAuthorities(s,ids)).ToDictionary(x=>x.ItemId);
         for(var i=0;i<rows.Count;i++)
         {
-            var row=rows[i];IReadOnlyList<Demand> demand;
-            try{demand=Ready(row).Freeze(row.MinimumSaleIncrement);}
+            var row=rows[i];IReadOnlyList<Demand> demand;ReadyRecipe ready;
+            try{ready=Ready(row);demand=ready.Freeze(row.MinimumSaleIncrement);}
             catch(Exception e) when(e is ArgumentException or InvalidOperationException or OverflowException)
-            {rows[i]=row with{ReadinessStatus="invalid_recipe"};continue;}
+            {rows[i]=row with{ReadinessStatus="invalid_recipe",CheckoutReadinessStatus="invalid_recipe"};continue;}
+            var active=demand.All(x=>masters.TryGetValue(x.ItemId,out var item)&&item.Active);
+            var minimum=MinimumCheckout(ready);
             rows[i]=row with{
-                ReadinessStatus=demand.All(x=>masters.TryGetValue(x.ItemId,out var item)&&item.Active)?"ready":"inactive_or_missing_ingredient",
+                ReadinessStatus=active?"ready":"inactive_or_missing_ingredient",
+                MinimumCheckoutQuantity=minimum,
+                CheckoutReadinessStatus=!active?"inactive_or_missing_ingredient":minimum.HasValue?"ready":"unsupported_checkout_quantity",
                 DemandPerMinimumIncrement=demand.Select(x=>new RecipeDemandRow(x.ItemId,masters.TryGetValue(x.ItemId,out var item)?item.BaseUnit:null,x.Quantity)).ToArray()};
         }
         return rows;

@@ -117,11 +117,38 @@ public sealed partial class PostgresErpTransactions
             WHERE m.branch_id=@branch AND ((m.value_delta_centavos>0 AND l.debit_centavos>0) OR
                 (m.value_delta_centavos<0 AND l.credit_centavos>0))
             """,r=>r.GetGuid(0));
+        // A matching grand total is not sufficient: validate original monetary
+        // movement groups against their exact journal lineage and signed side.
+        // One consumption journal may cover multiple ingredient movements.
+        var stockJournalMismatch=await s.One("""
+            WITH effects AS (
+              SELECT journal_id,event_source,subject_id,
+                COALESCE(sum(value_delta_centavos::numeric) FILTER(WHERE value_delta_centavos>0),0) debit,
+                COALESCE(sum(-(value_delta_centavos::numeric)) FILTER(WHERE value_delta_centavos<0),0) credit
+              FROM erp_stock_movement WHERE branch_id=@branch AND value_delta_centavos<>0
+              GROUP BY journal_id,event_source,subject_id
+            )
+            SELECT count(*)::int FROM effects e
+            LEFT JOIN erp_journal j ON j.branch_id=@branch AND j.journal_id=e.journal_id
+              AND j.source_event_id=e.event_source AND j.subject_id=e.subject_id
+            LEFT JOIN LATERAL (
+              SELECT count(*) FILTER(WHERE l.debit_centavos>0) debit_lines,
+                count(*) FILTER(WHERE l.credit_centavos>0) credit_lines,
+                COALESCE(sum(l.debit_centavos),0) debit,COALESCE(sum(l.credit_centavos),0) credit
+              FROM erp_journal_line l WHERE l.branch_id=@branch AND l.journal_id=j.journal_id
+            ) sides ON true
+            WHERE j.journal_id IS NULL OR (e.debit>0 AND (sides.debit_lines<>1 OR sides.debit<>e.debit))
+              OR (e.credit>0 AND (sides.credit_lines<>1 OR sides.credit<>e.credit))
+            """,r=>r.GetInt32(0));
         const string control="""
             WITH documents AS (
                 SELECT d.kind,d.document_id,d.outstanding_centavos,
-                    (SELECT CASE WHEN count(*)=1 THEN (array_agg(l.account_id))[1] ELSE NULL END
-                     FROM erp_journal_line l WHERE l.branch_id=d.branch_id AND l.journal_id=d.journal_id
+                    (SELECT CASE WHEN count(*)=1 AND sum(CASE WHEN d.kind='AP' THEN l.credit_centavos ELSE l.debit_centavos END)=d.principal_centavos
+                        THEN (array_agg(l.account_id))[1] ELSE NULL END
+                     FROM erp_journal_line l JOIN erp_journal j USING(branch_id,journal_id)
+                     WHERE l.branch_id=d.branch_id AND l.journal_id=d.journal_id
+                     AND j.source_event_id=d.source_id AND j.subject_id=d.document_id AND j.business_date=d.business_date
+                     AND j.reversal_of IS NULL AND j.posting_type=CASE WHEN d.kind='AP' THEN 'ap_invoice' ELSE 'ar_invoice' END
                      AND ((d.kind='AP' AND l.credit_centavos>0) OR (d.kind='AR' AND l.debit_centavos>0))) account_id
                 FROM erp_open_document d WHERE d.branch_id=@branch
             ), keys AS (
@@ -152,9 +179,22 @@ public sealed partial class PostgresErpTransactions
               d.principal_centavos::numeric-COALESCE((SELECT sum(a.amount_centavos) FROM erp_settlement_allocation a
                 WHERE a.branch_id=d.branch_id AND a.document_id=d.document_id),0)
             """,r=>r.GetInt32(0));
+        var allocationJournalMismatch=await s.One(control+"""
+            SELECT count(*)::int FROM erp_settlement_allocation a
+            LEFT JOIN documents d ON d.document_id=a.document_id AND d.kind=a.kind
+            WHERE a.branch_id=@branch AND (d.account_id IS NULL OR NOT EXISTS(
+              SELECT 1 FROM erp_journal j JOIN erp_journal_line l USING(branch_id,journal_id)
+              WHERE j.branch_id=a.branch_id AND j.journal_id=a.journal_id
+                AND j.source_event_id=a.source_id AND j.subject_id=a.allocation_id AND j.business_date=a.actual_paid_date
+                AND j.reversal_of IS NULL AND j.posting_type=CASE WHEN a.kind='AP' THEN 'ap_payment' ELSE 'ar_collection' END
+                AND l.account_id=d.account_id
+                AND ((a.kind='AP' AND l.debit_centavos=a.amount_centavos) OR (a.kind='AR' AND l.credit_centavos=a.amount_centavos))
+            ) OR (SELECT count(*) FROM erp_journal_line l WHERE l.branch_id=a.branch_id AND l.journal_id=a.journal_id)<>2)
+            """,r=>r.GetInt32(0));
         return new(stock.Balance,stock.Movement,stock.Mismatch,inventory.Count==1?inventory[0].Account:null,
             inventory.Count==1?inventory[0].Balance:null,historical.Count,unlinked,drawer,controls)
             {HistoricalInventoryMappingMismatch=inventory.Count==1&&historical.Any(x=>x!=inventory[0].Account),
-                ControlMismatchCount=controls.Count(x=>x.Status!="matched"),DocumentAllocationMismatchCount=allocationMismatch};
+                ControlMismatchCount=controls.Count(x=>x.Status!="matched"),DocumentAllocationMismatchCount=allocationMismatch,
+                HistoricalStockJournalMismatchCount=stockJournalMismatch,AllocationJournalMismatchCount=allocationJournalMismatch};
     }
 }

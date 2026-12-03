@@ -27,6 +27,7 @@ public sealed record StatementEntry(Guid DocumentId,Guid SourceId,Guid JournalId
     public DateTimeOffset RecordedAt {get;init;}
     public Guid? AllocationId {get;init;}
     public decimal RunningBalanceCentavos {get;init;}
+    public bool SettlementBeforeDocument=>ActualPaidDate is DateOnly paid&&paid<DocumentBusinessDate;
 }
 public sealed record PartyStatement(Guid PartyId,string PartyName,string Kind,DateOnly From,DateOnly Through,
     decimal OpeningCentavos,decimal ChargesCentavos,decimal SettledCentavos,decimal ClosingCentavos,int EntryCount,IReadOnlyList<StatementEntry> Entries);
@@ -45,9 +46,14 @@ public sealed record LedgerReconciliationReport(decimal StockValueCentavos,decim
     // Do not label current mapping totals as reconciled where historical mappings differ.
     public string InventoryStatus=>StockKeyMismatches!=0||StockMovementDifferenceCentavos!=0?"movement_mismatch":
         CurrentInventoryLedgerCentavos is null?"missing_mapping":
+        HistoricalStockJournalMismatchCount!=0?"historical_evidence_incomplete":
         HistoricalInventoryMappingMismatch?"historical_mapping_ambiguous":
         StockValueCentavos==CurrentInventoryLedgerCentavos?"matched":"ledger_mismatch";
     public bool HistoricalInventoryMappingMismatch {get;init;}
     public int ControlMismatchCount {get;init;}
     public int DocumentAllocationMismatchCount {get;init;}
+    public int HistoricalStockJournalMismatchCount {get;init;}
+    public int AllocationJournalMismatchCount {get;init;}
+    public bool HasFinancialReconciliationExceptions=>InventoryStatus!="matched"||UnlinkedDocumentCount!=0||
+        UnpostedDrawerMovementCount!=0||ControlMismatchCount!=0||DocumentAllocationMismatchCount!=0||AllocationJournalMismatchCount!=0;
 }

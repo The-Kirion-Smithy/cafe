@@ -18,6 +18,8 @@ public sealed record CatalogRow(Guid VariantId,Guid RevisionId,string Descriptio
     public bool Available {get;init;}
     public string AvailabilityStatus {get;init;}="not_evaluated";
     public int CheckedSaleQuantity=>1;
+    public int? MinimumCheckoutQuantity {get;init;}
+    public string MinimumCheckoutAvailabilityStatus {get;init;}="not_evaluated";
 }
 public sealed record PurchaseRequestRow(Guid RequestId,Guid SupplierId,Guid LocationId,Guid ItemId,decimal Quantity,long CeilingCentavos,string State,long Version,Guid RequestedBy,Guid? ApprovedBy);
 public sealed record PurchaseOrderRow(Guid OrderId,Guid RequestId,Guid SupplierId,Guid LocationId,Guid ItemId,decimal OrderedQuantity,long TotalCentavos,decimal ReceivedQuantity,long ReceivedCentavos,long Version);
@@ -38,6 +40,8 @@ public sealed record MenuRow(Guid VariantId,Guid RevisionId,string Description,l
 {
     public string AvailabilityStatus {get;init;}="not_evaluated";
     public int CheckedSaleQuantity=>1;
+    public int? MinimumCheckoutQuantity {get;init;}
+    public string MinimumCheckoutAvailabilityStatus {get;init;}="not_evaluated";
 }
 public sealed record LocationRow(Guid LocationId,string Name,bool Active,long Version);
 public sealed record ItemRow(Guid ItemId,string Name,string BaseUnit,bool Active,long Version);
@@ -53,6 +57,8 @@ public sealed record RecipeDemandRow(Guid ItemId,string? BaseUnit,decimal Quanti
 public sealed record RecipeRow(Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients,DateTimeOffset CreatedAt)
 {
     public string ReadinessStatus {get;init;}="not_evaluated";
+    public int? MinimumCheckoutQuantity {get;init;}
+    public string CheckoutReadinessStatus {get;init;}="not_evaluated";
     public IReadOnlyList<RecipeDemandRow> DemandPerMinimumIncrement {get;init;}=Array.Empty<RecipeDemandRow>();
 }
 public sealed record SupplierInvoiceRow(Guid InvoiceId,Guid ReceiptId,Guid SupplierId,string Reference,long PrincipalCentavos,long OutstandingCentavos,long Version,Guid JournalId,DateOnly BusinessDate);
