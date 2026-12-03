@@ -359,7 +359,8 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const jDetailRes = await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/journals/${journals[0].journalId}`);
       expect(jDetailRes.status()).toBe(200);
       const jDetail = await jDetailRes.json();
-      expect(jDetail.journalId).toBe(journals[0].journalId);
+      expect(jDetail.header.journalId).toBe(journals[0].journalId);
+      expect(jDetail.lines.length).toBeGreaterThanOrEqual(2);
 
       const mixPendRes = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/mixed-reversal-pending`);
       expect(mixPendRes.status()).toBe(200);
