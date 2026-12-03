@@ -537,10 +537,10 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       // 2. PUT iam/members/{actorId}/role -> reassign b4-hr to B4-Manager role!
       const iam = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam`)).json();
       const mgrRole = iam.roles.find((r: any) => r.name === 'B4-Manager');
-      const hrUserId = querySql(`SELECT "Id"::text FROM named_users WHERE "Username"='b4-hr';`);
-      const putRole = await ownerCtx.request.put(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam/members/${hrUserId}/role`, {
+      const hrMember = iam.members.find((m: any) => m.username === 'b4-hr');
+      const putRole = await ownerCtx.request.put(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam/members/${hrMember.actorId ?? hrMember.id}/role`, {
         headers,
-        data: { roleId: mgrRole.roleId },
+        data: { roleId: mgrRole.id ?? mgrRole.roleId },
       });
       expect(putRole.status()).toBe(200);
     } finally {
