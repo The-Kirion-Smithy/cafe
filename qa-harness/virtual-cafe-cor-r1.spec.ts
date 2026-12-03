@@ -198,8 +198,8 @@ test.describe('CAFE-ERP-R1 Corrective Regression Fixtures (COR-DEVICE / COR-ROLE
       ]);
       await createRoleViaUi(ownerPage, 'COR-Role-Manager', [
         ['sales', 'kitchen.read'],
-        ['sales', 'kitchen-start'],
-        ['sales', 'kitchen-ready'],
+        ['sales', 'prepare'],
+        ['sales', 'ready'],
         ['sales', 'delivery-rates.read'],
         ['sales', 'delivery.read'],
         ['sales', 'delivery-assign'],
@@ -298,11 +298,11 @@ test.describe('CAFE-ERP-R1 Corrective Regression Fixtures (COR-DEVICE / COR-ROLE
         command: { custody: { shiftId: s3.shiftId, terminalId: s3.terminalId, epoch: s3.epoch, version: s3.version }, saleId, saleVersion: o2.version, exchangeId: exId },
       })).status).toBe(200);
 
-      // Kitchen start -> ready
+      // Kitchen prepare -> ready
       const o3 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
-      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'kitchen-start', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o3.version } })).status).toBe(200);
+      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o3.version } })).status).toBe(200);
       const o4 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
-      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'kitchen-ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o4.version } })).status).toBe(200);
+      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o4.version } })).status).toBe(200);
 
       // Assign drv1 -> drv1 dispatches -> drv1 fails
       const oReady = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
@@ -371,8 +371,8 @@ test.describe('CAFE-ERP-R1 Corrective Regression Fixtures (COR-DEVICE / COR-ROLE
       // Operational kitchen role deliberately WITHOUT platform / outbox.read grant!
       await createRoleViaUi(ownerPage, 'COR-Sync-Kitchen', [
         ['sales', 'kitchen.read'],
-        ['sales', 'kitchen-start'],
-        ['sales', 'kitchen-ready'],
+        ['sales', 'prepare'],
+        ['sales', 'ready'],
       ]);
       await createUserViaUi(ownerPage, 'cor-s-kitchen', 'COR Sync Kitchen', OPERATOR_PASSWORD, 'COR-Sync-Kitchen');
 

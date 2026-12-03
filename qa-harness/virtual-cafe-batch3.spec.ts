@@ -325,7 +325,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(s1Res.status()).toBe(200);
       const s1 = await s1Res.json();
       const shiftId = s1.shiftId;
-      const netCashBefore = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      const netCashBefore = Number(querySql(`SELECT COALESCE(SUM(direction * amount_centavos),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
 
       // 1. Confirm Order 2 (2 x Americano = ₱200.00 = 20000 centavos) via sales/confirm.
       const sale2Id = randomUuid();
@@ -432,7 +432,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(origTenders.length).toBe(2);
       expect(origTenders.map((t: any) => Number(t.applied_centavos)).sort((a: number, b: number) => a - b)).toEqual([8000, 12000]);
       expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('1');
-      const netCashAfterPay = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      const netCashAfterPay = Number(querySql(`SELECT COALESCE(SUM(direction * amount_centavos),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
       expect(netCashAfterPay - netCashBefore).toBe(12000);
 
       const origJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NULL GROUP BY ej.journal_id, ej.posting_type ORDER BY ej.created_at) j;`));
@@ -504,7 +504,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(revJournals.reduce((s: number, j: any) => s + Number(j.debit_centavos), 0)).toBe(20000);
       expect(revJournals.every((j: any) => Number(j.debit_centavos) === Number(j.credit_centavos))).toBe(true);
 
-      const netCashAfterRev = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      const netCashAfterRev = Number(querySql(`SELECT COALESCE(SUM(direction * amount_centavos),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
       expect(netCashAfterRev - netCashBefore).toBe(0);
 
       // 8. Exact idempotent replay of mixed-reversal-complete -> same receipt, zero additional financial/drawer delta.
@@ -513,7 +513,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(mCompReplay.body.replayed).toBe(true);
       expect(mCompReplay.body.result.approvalId).toBe(mComp.body.result.approvalId);
       expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND subject_id='${sale2Id}' AND reversal_of IS NOT NULL;`)).toBe('2');
-      const netCashAfterReplay = Number(querySql(`SELECT COALESCE(SUM(CASE WHEN direction='In' THEN amount_centavos ELSE -amount_centavos END),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
+      const netCashAfterReplay = Number(querySql(`SELECT COALESCE(SUM(direction * amount_centavos),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
       expect(netCashAfterReplay - netCashBefore).toBe(0);
 
       fs.writeFileSync(

@@ -93,6 +93,10 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         ['sales', 'booking-revise'],
         ['sales', 'booking-cancel'],
         ['sales', 'approve_void'],
+        ['sales', 'kitchen.read'],
+        ['sales', 'prepare'],
+        ['sales', 'ready'],
+        ['sales', 'fulfill'],
         ['sales', 'close-review'],
         ['sales', 'approve-close'],
         ['erp', 'journal_read'],
@@ -734,7 +738,17 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         attachStaticOperationalBundle(logoutCtx),
       ]);
 
-      // 1. GET sales/close-review/{shiftId} — cashier submits blind-count, independent manager reads close-review with exact expected/actual/variance centavos.
+      // 1. GET sales/close-review/{shiftId} — fulfill paid shift orders, cashier submits blind-count, independent manager reads close-review with exact expected/actual/variance centavos.
+      const openOrders = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json();
+      for (const ord of openOrders.filter((o: any) => o.state === 'Confirmed')) {
+        const p = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: ord.version } });
+        expect(p.status).toBe(200);
+        const r = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: p.body.result.version } });
+        expect(r.status).toBe(200);
+        const f = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'fulfill', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: r.body.result.version } });
+        expect(f.status).toBe(200);
+      }
+
       const shiftBeforeCount = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const countRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'count', {
         request: { sourceId: randomUuid(), key: randomUuid() },
