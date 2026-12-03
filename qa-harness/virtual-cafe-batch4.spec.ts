@@ -125,76 +125,53 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await createUserViaUi(ownerPage, 'b4-manager', 'B4 Manager', OPERATOR_PASSWORD, 'B4-Manager');
       await createUserViaUi(ownerPage, 'b4-hr', 'B4 HR', OPERATOR_PASSWORD, 'B4-HR');
 
+      // 2. Setup stock & catalog + register in UI (matching VQ19).
+      await ownerPage.goto(`${BASE_URL}/#/erp`);
+      await ownerPage.getByLabel('Location name').fill('Main Bar');
+      await ownerPage.getByRole('button', { name: 'Save location' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'Main Bar' }).first()).toBeVisible();
+
+      await ownerPage.getByLabel('Item name').fill('Coffee Beans');
+      await ownerPage.getByLabel('Base unit').selectOption('each');
+      await ownerPage.getByRole('button', { name: 'Save item' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'Coffee Beans' }).first()).toBeVisible();
+
+      await selectOptionContaining(ownerPage, 'Location', 'Main Bar');
+      await selectOptionContaining(ownerPage, 'Inventory item', 'Coffee Beans');
+      await ownerPage.getByRole('button', { name: 'Create stock balance' }).click();
+      await expect(ownerPage.getByLabel('Stock balance', { exact: true }).locator('option')).toHaveCount(2);
+
+      await selectOptionContaining(ownerPage, 'Stock balance', 'Coffee Beans');
+      await ownerPage.getByLabel('Business date', { exact: true }).fill(MANILA_DATE);
+      await ownerPage.getByLabel('Quantity', { exact: true }).fill('20');
+      await ownerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('20.00');
+      await ownerPage.getByRole('button', { name: 'Receive stock' }).click();
+      await expect(ownerPage.getByLabel('Stock balance', { exact: true })).toContainText('20 available');
+
+      await selectOptionContaining(ownerPage, 'Stock balance', 'Coffee Beans · 20 available');
+      await ownerPage.getByLabel('Product description').fill('Americano');
+      await ownerPage.getByLabel('Unit price (PHP)').fill('100.00');
+      await ownerPage.getByLabel('Stock units per item').fill('1');
+      await ownerPage.getByRole('button', { name: 'Save catalog revision' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'Americano' })).toBeVisible();
+
       await ownerPage.goto(`${BASE_URL}/#/owner`);
-      await ownerPage.getByLabel('Register name').fill('Main Register');
-      await ownerPage.getByLabel('Register code').fill('REG-B4');
-      const regBtn = ownerPage.getByRole('button', { name: 'Create register' });
-      await expect(regBtn).toBeEnabled({ timeout: 10_000 });
-      await regBtn.click();
-      await expect(ownerPage.getByText('Register created on server.')).toBeVisible();
+      await expect(ownerPage.getByRole('heading', { name: 'Register configuration' })).toBeVisible();
+      await ownerPage.getByLabel('Register label').fill('B4 Counter 1');
+      await expect(ownerPage.getByRole('button', { name: 'Create register' })).toBeEnabled();
+      await ownerPage.getByRole('button', { name: 'Create register' }).click();
+      await expect(ownerPage.locator('td', { hasText: 'B4 Counter 1' })).toBeVisible({ timeout: 10_000 });
 
       const cashierPage = await openPage(cashierCtx);
-      await loginViaUi(cashierPage, 'b4-cashier', OPERATOR_PASSWORD);
-      await issueAndPairViaUi(ownerPage, cashierPage, 'b4-cashier', 'B4 Tablet');
-
       const managerPage = await openPage(managerCtx);
-      await loginViaUi(managerPage, 'b4-manager', OPERATOR_PASSWORD);
       const hrPage = await openPage(hrCtx);
+      await loginViaUi(cashierPage, 'b4-cashier', OPERATOR_PASSWORD);
+      await loginViaUi(managerPage, 'b4-manager', OPERATOR_PASSWORD);
       await loginViaUi(hrPage, 'b4-hr', OPERATOR_PASSWORD);
+      await issueAndPairViaUi(ownerPage, cashierPage, 'B4 Cashier (b4-cashier)', 'B4 Counter 1', 'B4 Tablet');
 
-      // Seed stock (20 Coffee Beans @ ₱1.00) + Americano (₱100.00) + Recipe Binding.
-      await managerPage.goto(`${BASE_URL}/#/erp`);
-      await managerPage.getByLabel('Location name').fill('Main Bar');
-      await managerPage.getByRole('button', { name: 'Save location' }).click();
-      await expect(managerPage.locator('td', { hasText: 'Main Bar' })).toBeVisible();
-
-      await managerPage.getByLabel('Item name').fill('Coffee Beans');
-      await managerPage.getByLabel('Base unit').selectOption('each');
-      await managerPage.getByRole('button', { name: 'Save item' }).click();
-      await expect(managerPage.locator('td', { hasText: 'Coffee Beans' })).toBeVisible();
-
-      await selectOptionContaining(managerPage, 'Location', 'Main Bar');
-      await selectOptionContaining(managerPage, 'Stock item', 'Coffee Beans');
-      await managerPage.getByRole('button', { name: 'Create stock balance key' }).click();
-      await expect(managerPage.getByText('Coffee Beans · Main Bar')).toBeVisible();
-
-      await managerPage.getByLabel('Party name').fill('B4 Roaster');
-      await managerPage.getByRole('checkbox', { name: 'Supplier' }).check();
-      await managerPage.getByRole('button', { name: 'Save party' }).click();
-      await expect(managerPage.locator('td', { hasText: 'B4 Roaster' })).toBeVisible();
-
-      await managerPage.getByLabel('Quantity received').fill('20');
-      await managerPage.getByLabel('Total cost / amount (PHP)', { exact: true }).fill('20.00');
-      await selectOptionContaining(managerPage, 'Supplier', 'B4 Roaster');
-      await managerPage.getByRole('button', { name: 'Create purchase request' }).click();
-      await selectOptionContaining(managerPage, 'Purchase request', 'requested · 20');
-      await managerPage.getByRole('button', { name: 'Approve request' }).click();
-      await selectOptionContaining(managerPage, 'Purchase request', 'approved · 20');
-      await managerPage.getByRole('button', { name: 'Issue purchase order' }).click();
-      await selectOptionContaining(managerPage, 'Purchase order', 'ordered · 20');
-      await managerPage.getByRole('button', { name: 'Receive goods' }).click();
-      await expect(managerPage.locator('td', { hasText: '20.000000' })).toBeVisible();
-
-      await managerPage.getByLabel('Product description').fill('Americano');
-      await managerPage.getByLabel('Category').fill('Espresso');
-      await managerPage.getByLabel('Unit price (PHP)').fill('100.00');
-      await managerPage.getByRole('button', { name: 'Save catalog item' }).click();
-      await expect(managerPage.locator('td', { hasText: 'Americano' })).toBeVisible();
-
-      await selectOptionContaining(managerPage, 'Recipe item', 'Coffee Beans');
-      await managerPage.getByLabel('Quantity per unit').fill('1');
-      await managerPage.getByRole('button', { name: 'Publish recipe version' }).click();
-      await expect(managerPage.getByText('active')).toBeVisible();
-
-      const variants = await (await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
+      const variants = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
       const americano = variants.find((v: any) => v.description === 'Americano');
-      const recipes = await (await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/recipes`)).json();
-      const recipe = recipes[0];
-      await ownerPage.goto(`${BASE_URL}/#/owner`);
-      await selectOptionContaining(ownerPage, 'Catalog product', 'Americano');
-      await selectOptionContaining(ownerPage, 'Active recipe', 'Coffee Beans');
-      await ownerPage.getByRole('button', { name: 'Save recipe binding' }).click();
-      await expect(ownerPage.getByText('Server-confirmed operation')).toBeVisible();
 
       // Open shift for b4-cashier (₱100.00 float).
       const regs = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers`)).json();
@@ -225,7 +202,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         command: {
           custody: { shiftId: shiftNow.shiftId, terminalId: shiftNow.terminalId, epoch: shiftNow.epoch, version: shiftNow.version },
           saleId: randomUuid(),
-          lines: [{ variantId: americano.variantId, recipeId: recipe.recipeId, recipeVersion: recipe.version, quantity: 1 }],
+          lines: [{ variantId: americano.variantId, revision: americano.revisionId, quantity: 1 }],
           rateRevisionId: rateRevId,
           recipient: 'Disabled Rate Test',
           contact: '09170000001',
@@ -395,8 +372,6 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
     try {
       const variants = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
       const americano = variants.find((v: any) => v.description === 'Americano');
-      const recipes = await (await managerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/recipes`)).json();
-      const recipe = recipes[0];
       const shift = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
 
       // 1. Idempotent replay of confirm-cart (same sourceId + key).
@@ -408,7 +383,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         command: {
           custody: { shiftId: shift.shiftId, terminalId: shift.terminalId, epoch: shift.epoch, version: shift.version },
           saleId,
-          lines: [{ variantId: americano.variantId, recipeId: recipe.recipeId, recipeVersion: recipe.version, quantity: 1 }],
+          lines: [{ variantId: americano.variantId, revision: americano.revisionId, quantity: 1 }],
         },
       };
       const c1 = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-cart', cartPayload);
