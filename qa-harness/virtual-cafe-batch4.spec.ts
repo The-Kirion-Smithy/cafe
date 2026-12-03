@@ -49,6 +49,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
 
       const ownerPage = await openPage(ownerCtx);
       await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
+      await ownerPage.goto(`${BASE_URL}/#/iam`);
 
       await createRoleViaUi(ownerPage, 'B4-Cashier', [
         ['sales', 'menu.read'],
@@ -115,6 +116,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await createUserViaUi(ownerPage, 'b4-manager', 'B4 Manager', OPERATOR_PASSWORD, 'B4-Manager');
       await createUserViaUi(ownerPage, 'b4-hr', 'B4 HR', OPERATOR_PASSWORD, 'B4-HR');
 
+      await ownerPage.goto(`${BASE_URL}/#/owner`);
       const regBtn = ownerPage.getByRole('button', { name: 'Create register' });
       await expect(regBtn).toBeEnabled({ timeout: 10_000 });
       await ownerPage.getByLabel('Register name').fill('Main Register');
