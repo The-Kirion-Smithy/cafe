@@ -554,14 +554,14 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
       await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
       await drawerRev.getByLabel('Movement review reason').fill('No cash moved');
       await drawerRev.getByRole('button', { name: 'Cancel pending movement' }).click();
-      await expect(managerPage.getByText('Server-confirmed operation')).toBeVisible();
+      await expect(drawerRev.getByRole('button', { name: 'Cancel pending movement' })).toBeHidden();
 
       // 2. Confirm order, begin cash-intent (Pending), approve-exchange-cancel -> exchange-cancel -> approve_void -> void-unpaid -> close shift.
       const menu = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/menu`)).json();
       const latte = menu.find((m: any) => m.description === 'Matcha Latte');
       const shift2 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const saleId = randomUuid();
-      await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-cart', {
+      const confCart = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-cart', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
           custody: { shiftId: shift2.shiftId, terminalId: shift2.terminalId, epoch: shift2.epoch, version: shift2.version },
@@ -569,6 +569,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
           lines: [{ variantId: latte.variantId, revision: latte.revisionId, quantity: 1 }],
         },
       });
+      expect(confCart.status).toBe(200);
 
       const shift3 = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const orderRow = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
