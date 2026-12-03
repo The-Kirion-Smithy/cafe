@@ -516,4 +516,53 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await managerCtx.close();
     }
   });
+
+  test('VQ30 [Final Reachable Allowlist Gaps]: PUT sales/registers/{drawerId}, GET erp/menu & PUT iam/members/{actorId}/role', async ({ browser }) => {
+    const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true });
+
+    try {
+      await attachStaticOperationalBundle(ownerCtx);
+      const ownerPage = await openPage(ownerCtx);
+      await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
+      const csrf = (await ownerCtx.cookies()).find((c) => c.name === 'cafe_csrf')?.value ?? '';
+      const headers = { 'X-CSRF-TOKEN': csrf, 'Content-Type': 'application/json' };
+
+      // 1. GET erp/menu
+      const erpMenuRes = await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/menu`);
+      expect(erpMenuRes.status()).toBe(200);
+      const erpMenu = await erpMenuRes.json();
+      expect(Array.isArray(erpMenu)).toBe(true);
+      expect(erpMenu.some((m: any) => m.description === 'Americano')).toBe(true);
+
+      // 2. PUT sales/registers/{drawerId} -> 409 on active open shift's drawer, 200 on new register drawer!
+      const regs = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/register-admin`)).json();
+      const activeDrawer = regs[0];
+      const conflictReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${activeDrawer.drawerId}`, {
+        headers,
+        data: { sourceId: randomUuid(), key: randomUuid(), terminalId: activeDrawer.terminalId, enabled: false, label: 'Should Conflict' },
+      });
+      expect(conflictReg.status()).toBe(409);
+
+      const newDrawerId = randomUuid();
+      const newTermId = randomUuid();
+      const putReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${newDrawerId}`, {
+        headers,
+        data: { sourceId: randomUuid(), key: randomUuid(), terminalId: newTermId, enabled: true, label: 'B4 Backup Register' },
+      });
+      expect(putReg.status()).toBe(200);
+      expect((await putReg.json()).result.label).toBe('B4 Backup Register');
+
+      // 3. PUT iam/members/{actorId}/role -> reassign b4-hr to B4-Manager role!
+      const iam = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam`)).json();
+      const mgrRole = iam.roles.find((r: any) => r.name === 'B4-Manager');
+      const hrUserId = querySql(`SELECT "Id"::text FROM named_users WHERE "Username"='b4-hr';`);
+      const putRole = await ownerCtx.request.put(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam/members/${hrUserId}/role`, {
+        headers,
+        data: { roleId: mgrRole.roleId },
+      });
+      expect(putRole.status()).toBe(200);
+    } finally {
+      await ownerCtx.close();
+    }
+  });
 });
