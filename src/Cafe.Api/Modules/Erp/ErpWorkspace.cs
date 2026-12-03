@@ -80,6 +80,59 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"stock_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalProfitabilityAsync(w,from,through,t),ct));
         }));
+        static IResult DigitalFile(HttpContext http,byte[] bytes,string format,string baseName)
+        {
+            http.Response.Headers.CacheControl="no-store";
+            http.Response.Headers["X-Content-Type-Options"]="nosniff";
+            var mime=format=="pdf"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            return Results.File(bytes,mime,$"{baseName}.{format}");
+        }
+        foreach(var fmt in new[]{"pdf","xlsx"})
+        {
+            var format=fmt;
+            e.MapGet($"/trial-balance.{format}",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"journal_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.TrialBalanceDigitalExportAsync(w,from,through,format,t),ct);
+                return DigitalFile(http,bytes,format,$"trial-balance-{from:yyyyMMdd}-{through:yyyyMMdd}");
+            }));
+            e.MapGet($"/financial-position.{format}",(Guid branchId,DateOnly asOf,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"journal_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.FinancialPositionDigitalExportAsync(w,asOf,format,t),ct);
+                return DigitalFile(http,bytes,format,$"financial-position-{asOf:yyyyMMdd}");
+            }));
+            e.MapGet($"/income-statement.{format}",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"journal_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.IncomeStatementDigitalExportAsync(w,from,through,format,t),ct);
+                return DigitalFile(http,bytes,format,$"income-statement-{from:yyyyMMdd}-{through:yyyyMMdd}");
+            }));
+            e.MapGet($"/general-ledger.{format}",(Guid branchId,Guid accountId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"journal_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.GeneralLedgerDigitalExportAsync(w,accountId,from,through,format,t),ct);
+                return DigitalFile(http,bytes,format,$"general-ledger-{accountId:N}-{from:yyyyMMdd}-{through:yyyyMMdd}");
+            }));
+            e.MapGet($"/historical-profitability.{format}",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"stock_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalProfitabilityDigitalExportAsync(w,from,through,format,t),ct);
+                return DigitalFile(http,bytes,format,$"historical-profitability-{from:yyyyMMdd}-{through:yyyyMMdd}");
+            }));
+            e.MapGet($"/aging.{format}",(Guid branchId,string kind,DateOnly asOf,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"finance_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.AgingDigitalExportAsync(w,kind,asOf,format,t),ct);
+                return DigitalFile(http,bytes,format,$"aging-{kind.ToLowerInvariant()}-{asOf:yyyyMMdd}");
+            }));
+            e.MapGet($"/party-statement.{format}",(Guid branchId,Guid partyId,string kind,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+                var scope=await Access(http,access,branchId,"finance_read",ct);
+                if(scope is null)return Results.Forbid();
+                var bytes=await tx.ExecuteAsync(scope,(w,t)=>service.PartyStatementDigitalExportAsync(w,partyId,kind,from,through,format,t),ct);
+                return DigitalFile(http,bytes,format,$"party-statement-{kind.ToLowerInvariant()}-{partyId:N}-{from:yyyyMMdd}-{through:yyyyMMdd}");
+            }));
+        }
         e.MapGet("/booking-conversions",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"booking.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BookingConversionsAsync(w,limit??50,offset??0,t),ct));
