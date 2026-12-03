@@ -138,7 +138,7 @@ public sealed partial class SalesTransactions
         return new BookingView(c.BookingId,c.ResourceId,checked(c.Version+1),c.Kind,"Reserved",c.StartsAt,c.EndsAt,c.Headcount);
     },ct);
     public Task<MutationOutcome> CancelBookingAsync(BranchScope scope,SalesRequest r,CancelBooking c,CancellationToken ct=default)=>Run(scope,r,"booking-cancel",c.BookingId,c,async(w,s,t)=>{
-        var reason=Reason(c.Reason);
+        var reason=Reason(c.Reason);await RequireBookingNotConverted(s,c.BookingId);
         await s.One("SELECT booking_id FROM sales_booking WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v AND starts_at>now() FOR UPDATE",x=>x.GetGuid(0),("id",c.BookingId),("v",c.Version));
         await ReleaseBookingStockCore(w,s,c.BookingId,r.SourceId,reason,t);
         await s.Change("UPDATE sales_booking SET state='Cancelled',version=version+1 WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v AND starts_at>now()",("id",c.BookingId),("v",c.Version));

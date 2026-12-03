@@ -43,6 +43,18 @@ public static class ErpWorkspace
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
         MapExpenseRequests(e);
+        e.MapGet("/booking-conversions",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"booking.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BookingConversionsAsync(w,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/booking-convert",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ConvertBooking> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command?.Custody is null)return Results.BadRequest();
+            var terminal=body.Command.Custody.TerminalId;
+            if(terminal==Guid.Empty||await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)!=terminal)return Results.Forbid();
+            var result=await service.ConvertBookingAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
         e.MapGet("/menu-label/{variantId:guid}",(Guid branchId,Guid variantId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"catalog_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReadMenuLabelAsync(w,variantId,t),ct));
