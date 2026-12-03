@@ -73,6 +73,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
         ['sales', 'confirm'],
         ['sales', 'confirm-cart'],
         ['sales', 'evidence-submit'],
+        ['sales', 'fulfill'],
         ['sales', 'void-unpaid'],
         ['sales', 'blind-view'],
         ['sales', 'count'],
@@ -489,7 +490,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await expect(buyerPage.getByText('Server-confirmed operation')).toBeVisible();
 
       // 3. Stock waste (2 units Oat Milk) + Stock transfer (3 units Oat Milk Main Bar -> Reserve Pantry) with independent Manager approval.
-      await buyerPage.getByLabel('Stock operation').selectOption('waste');
+      await buyerPage.getByLabel('Stock operation', { exact: true }).selectOption('waste');
       await selectOptionContaining(buyerPage, 'Source stock balance', 'Oat Milk · Main Bar');
       await buyerPage.getByLabel('Operation quantity').fill('2');
       await buyerPage.getByLabel('Stock operation business date').fill(MANILA_DATE);
@@ -506,7 +507,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await expect(buyerPage.getByText('Server-confirmed operation')).toBeVisible();
 
       // Now transfer 3 units of Oat Milk from Main Bar -> Reserve Pantry.
-      await buyerPage.getByLabel('Stock operation').selectOption('transfer');
+      await buyerPage.getByLabel('Stock operation', { exact: true }).selectOption('transfer');
       await selectOptionContaining(buyerPage, 'Source stock balance', 'Oat Milk · Main Bar');
       await selectOptionContaining(buyerPage, 'Destination stock balance', 'Reserve Pantry');
       await buyerPage.getByLabel('Operation quantity').fill('3');
@@ -711,7 +712,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       // 3. Internal Documents (#/documents UI): Clerk issues RR document, generates recorded HTML copy, Manager voids it.
       await clerkPage.goto(`${BASE_URL}/#/documents`);
       await expect(clerkPage.getByRole('heading', { name: 'Internal document registry' })).toBeVisible();
-      await selectOptionContaining(clerkPage, 'Source record from current register', '4 units');
+      await selectOptionContaining(clerkPage, 'Source record from current register', MANILA_DATE);
       await clerkPage.getByLabel('Document series').fill('INT-RR');
       await clerkPage.getByRole('button', { name: 'Issue internal record' }).click();
       await expect(clerkPage.locator('td', { hasText: 'Issued' })).toBeVisible();
