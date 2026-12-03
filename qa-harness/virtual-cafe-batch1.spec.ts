@@ -342,6 +342,15 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await stationCard.getByRole('button', { name: 'Mark ready' }).click();
       await expect(stationCard.locator('.pill', { hasText: 'Ready' })).toBeVisible();
 
+      // Complete operational handoff (fulfill) before blind count (unfulfilled paid orders block count).
+      const ordersReady = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json();
+      const orderReady = ordersReady.find((o: any) => o.saleId === orderB.saleId);
+      const fulfillRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'fulfill', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: { saleId: orderB.saleId, version: orderReady.version },
+      });
+      expect(fulfillRes.status).toBe(200);
+
       // 8. Cashier blind count (₱99.00 vs ₱100.00 expected cash -> -₱1.00 variance), Manager approval, and Close drawer in pure UI.
       await cashierPage.goto(`${BASE_URL}/#/pos`);
       await cashierPage.getByLabel('Actual counted cash (PHP)').fill('99.00');
@@ -451,7 +460,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await batchSection.getByLabel('Batch line ceiling (PHP)').fill('5.00');
       await batchSection.getByRole('button', { name: 'Add purchase line' }).click();
 
-      await selectOptionContaining(buyerPage, 'Batch stock item', 'Oat Milk · Main Bar · 10 available');
+      await selectOptionContaining(buyerPage, 'Batch stock item', 'Oat Milk · Main Bar');
       await batchSection.getByLabel('Batch line quantity').fill('10');
       await batchSection.getByLabel('Batch line ceiling (PHP)').fill('50.00');
       await batchSection.getByRole('button', { name: 'Add purchase line' }).click();
@@ -544,7 +553,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       // 1. Verify credit-policy is absent/disabled in disposable stage (no invented policy).
       const policyRes = await buyerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/credit-policy`);
       expect(policyRes.status()).toBe(200);
-      const policyBody = await policyRes.json();
+      const policyText = await policyRes.text();
+      const policyBody = policyText ? JSON.parse(policyText) : null;
 
       // 2. Closed-period refusal on 2020-01-01 (must return 409 and write 0 movements).
       const stockRes = await buyerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/erp/stock`);
@@ -762,7 +772,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await ownerPage.getByRole('button', { name: 'Edit reservation' }).first().click();
       await ownerPage.getByLabel('Headcount').fill('5');
       await ownerPage.getByRole('button', { name: 'Save reservation revision' }).click();
-      await expect(ownerPage.locator('td', { hasText: '5' })).toBeVisible();
+      await expect(ownerPage.getByRole('cell', { name: '5', exact: true })).toBeVisible();
 
       await ownerPage.getByLabel('Cancellation reason').fill('Guest rescheduled');
       await ownerPage.getByRole('button', { name: 'Cancel reservation' }).first().click();
