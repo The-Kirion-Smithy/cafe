@@ -64,7 +64,12 @@ public sealed partial class PostgresErpTransactions
                 {RecipeVersionId=NullableGuid(r,8)},Page(limit,offset).Append(("enabledOnly",(object?)enabledOnly)).ToArray());
         for(var i=0;i<variants.Count;i++)
         {
-            var v=variants[i];var readiness=await Availability(s,v);
+            var v=variants[i];
+#if CAFE_QUALIFICATION_BUSINESS
+            var ov=await s.Read("SELECT strategy FROM sales_variant_stock_strategy p WHERE p.branch_id=@branch AND p.variant_id=@id AND NOT EXISTS(SELECT 1 FROM sales_variant_stock_strategy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetString(0),("id",v.VariantId));
+            if(ov.Count==1)v=v with{StrategyOverride=ov[0]};
+#endif
+            var readiness=await Availability(s,v);
             variants[i]=v with{Available=readiness.One=="available",AvailabilityStatus=readiness.One,
                 MinimumCheckoutQuantity=readiness.Minimum,MinimumCheckoutAvailabilityStatus=readiness.MinimumStatus};
         }
@@ -76,6 +81,7 @@ public sealed partial class PostgresErpTransactions
         CheckoutAvailability Refuse(string status)=>new(status,null,status);
         if(!v.Enabled)return Refuse("disabled");
         if(v.UnitCentavos<=0)return Refuse("invalid_configuration");
+        if(v.StockStrategy=="non_stock_service")return new("available",1,"available");
         IReadOnlyList<Demand> demand;int minimum=1;
         if(v.RecipeVersionId is Guid revision)
         {

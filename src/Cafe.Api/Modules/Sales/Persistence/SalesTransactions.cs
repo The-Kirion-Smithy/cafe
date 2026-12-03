@@ -203,11 +203,29 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         Must(value>0&&value<1_000_000_000_000_000_000m&&decimal.Round(value,6)==value,"Stock precision or range");
         return value;
     }
+    private static async Task<bool> IsNonStockService(Sql s,Guid variant)
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+        var rows=await s.Read("SELECT strategy FROM sales_variant_stock_strategy p WHERE p.branch_id=@b AND p.variant_id=@id AND NOT EXISTS(SELECT 1 FROM sales_variant_stock_strategy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetString(0),("id",variant));
+        return rows.Count==1&&rows[0]=="non_stock_service";
+#else
+        await Task.CompletedTask;return false;
+#endif
+    }
+    private static async Task<bool> HasStockReservation(Sql s,Guid sale)
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+        return await s.One("SELECT EXISTS(SELECT 1 FROM erp_reservation_order WHERE branch_id=@b AND order_id=@id)",r=>r.GetBoolean(0),("id",sale));
+#else
+        await Task.CompletedTask;return true;
+#endif
+    }
     private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t,DeliveryFee? delivery=null)
     {
         var sh=await Own(s,custody);await NoPending(s,sh.Id);
         if(requested is null||requested.Count is <1 or >100||requested.Any(x=>x is null||x.Quantity is <1 or >10000))throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
         var lines=new List<BillLine>();
+        Guid firstLoc=Guid.Empty,firstItem=Guid.Empty;
         // Reject conflicting revisions instead of combining stale catalog selections.
         foreach(var group in requested.GroupBy(x=>Id(x.VariantId)).OrderBy(x=>x.Key))
         {
@@ -216,8 +234,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
             int sold=group.Sum(x=>x.Quantity);Must(sold<=10000,"Quantity limit exceeded");
             var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5),x.IsDBNull(6)?null:x.GetGuid(6)),("id",first.VariantId));
             Must(item.Revision==first.Revision&&item.Unit>0,"Invalid/stale catalog revision");
+            if(firstLoc==Guid.Empty){firstLoc=item.Location;firstItem=item.Item;}
             Component[] components;
-            if(item.RecipeVersion is Guid recipeId)
+            if(await IsNonStockService(s,first.VariantId))components=Array.Empty<Component>();
+            else if(item.RecipeVersion is Guid recipeId)
             {
                 var recipe=await s.One("SELECT min_sale_increment,yield_qty,lines_json FROM erp_recipe_version WHERE branch_id=@b AND version_id=@id",x=>new Recipe(x.GetDecimal(0),x.GetDecimal(1),JsonSerializer.Deserialize<List<Ingredient>>(x.GetString(2),Json)??throw new InvalidOperationException("Missing recipe lines")),("id",recipeId));
                 var ready=ReadyRecipe.Publish(new RecipeVersion(recipeId,StockStrategy.RecipeDriven,Guid.Empty,recipe.Increment,recipe.Yield,recipe.Ingredients.Select(x=>new Demand(x.ItemId,x.Quantity)).ToArray()));
@@ -240,10 +260,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
             var v=await s.One("SELECT version FROM erp_stock_balance WHERE branch_id=@b AND location_id=@loc AND item_id=@item FOR UPDATE",x=>x.GetInt64(0),("loc",group.Key.LocationId),("item",group.Key.ItemId));
             demands.Add(new StockDemand(group.Key,quantity,v));
         }
-        var line=lines[0];var component0=line.Components[0];
+        var line=lines[0];var component0=line.Components.FirstOrDefault()??new Component(firstLoc,firstItem,0m);
         var bill=new Bill(line.VariantId,line.Revision,lines.Count==1?line.Description:"Cart ("+lines.Count+" variants)",lines.Sum(x=>x.Quantity),lines.Count==1?line.UnitCentavos:0,checked(lines.Sum(x=>x.TotalCentavos)+(delivery?.FeeCentavos??0)),component0.LocationId,component0.ItemId,component0.Quantity,lines,delivery);
         await s.Change("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,version,bill_snapshot,confirmed_at) VALUES(@b,@id,@shift,'Confirmed',1,CAST(@bill AS jsonb),now())",("id",sale),("shift",sh.Id),("bill",JsonSerializer.Serialize(bill,Json)));
-        await erp.ReserveAsync(w,new ReserveStock(r.SourceId,sale,sale,demands),t);
+        if(demands.Count>0)await erp.ReserveAsync(w,new ReserveStock(r.SourceId,sale,sale,demands),t);
         return new SaleView(sale,1,"Confirmed",bill.Total);
     }
 
@@ -326,7 +346,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var o=await OrderBy(s,c.SaleId);Must(o.State=="Confirmed"&&o.Version==c.Version,"Order stale");await Paid(s,o);
         var sh=await ShiftBy(s,o.Shift);Must(sh.State=="Open","Shift not open");await NoPending(s,sh.Id);
         await s.One("SELECT sale_id FROM sales_ticket WHERE branch_id=@b AND sale_id=@id AND delivered_at IS NOT NULL AND delivered_by IS NOT NULL AND delivery_source IS NOT NULL FOR UPDATE",x=>x.GetGuid(0),("id",o.Id));
-        var consumed=await erp.ConsumeAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);Must(consumed.CostCentavos==0||consumed.JournalId.HasValue,"Missing COGS");
+        if(await HasStockReservation(s,o.Id))
+        {
+            var consumed=await erp.ConsumeAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);Must(consumed.CostCentavos==0||consumed.JournalId.HasValue,"Missing COGS");
+        }
         await Bump(s,o,"Preparing");await w.AppendEventAsync("sales.preparing",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);
         return new KitchenView(o.Id,checked(o.Version+1),"Preparing");
     },ct);
@@ -409,7 +432,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",VoidDigest(sh,o,tender,e.Id,reason),true);
         var rev=await erp.ReverseAsync(w,new ReverseTender(e.Id,tender.Journal,o.Id,e.Applied,c.ApprovalId,manager,reason,sh.Day),t);Must(rev.JournalId.HasValue,"Missing reversal journal");
         Must(r.SourceId!=e.Id,"Separate reversal and release sources required");
-        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
+        if(await HasStockReservation(s,o.Id))await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
         await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",e.Id),("tender",tender.Id),("amount",e.Applied),("actor",s.Actor),("manager",manager),("approval",c.ApprovalId),("reason",reason));
         await Move(s,sh,e.Id,"Refund",e.Applied,-1,reason);await Applied(s,e);await Bump(s,sh,"Open");await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
         await w.AppendEventAsync("sales.ticket-cancelled",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);return View(o,"Voided",rev.JournalId);
@@ -420,7 +443,8 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         Must(await PaidAmount(s,o.Id)==0,"Paid order requires physical refund");
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",o.Id)),"Pending payment");
         await CheckApproval(s,sh,o.Id,c.ApprovalId,"void",UnpaidDigest(sh,o,Reason(c.Reason)),true);
-        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
+        if(await HasStockReservation(s,o.Id))await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
+        await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);
         return View(o,"Voided");
     },ct);
 
@@ -603,7 +627,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         }
         var result=await finance.ReverseMixedAsync(w,command,t);
         Must(result.CashCentavos==cash&&result.ClearingCentavos==checked(command.Lines.Sum(x=>x.AmountCentavos)-cash)&&result.JournalIds.Count==command.Lines.Count,"ERP reversal mismatch");
-        await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
+        if(await HasStockReservation(s,o.Id))await erp.ReleaseAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);
         foreach(var line in command.Lines)
             await s.Change("INSERT INTO sales_reversal(branch_id,reversal_id,original_tender_id,amount_centavos,actor_id,approved_by,approval_id,reason) VALUES(@b,@id,@tender,@amount,@actor,@manager,@approval,@reason)",("id",command.SourceId),("tender",line.TenderId),("amount",line.AmountCentavos),("actor",s.Actor),("manager",manager),("approval",command.ApprovalId),("reason",command.Reason));
         await Bump(s,o,"Voided");await CancelDeliveryOnVoid(s,o);

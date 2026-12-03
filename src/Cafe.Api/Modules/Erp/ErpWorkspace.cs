@@ -241,6 +241,20 @@ public static class ErpWorkspace
             var result=await tx.ExecuteAsync(scope,(w,t)=>service.RenderOrderDocumentAsync(w,body.Command,t),ct);
             return Results.Ok(new{result,replayed=false});
         }));
+        e.MapGet("/variant-strategies",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_read",ct)??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.VariantStrategiesAsync(w,limit??50,offset??0,t),ct));
+        }));
+        Write<PublishVariantStrategy>(e,"variant-strategy","catalog_write",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishVariantStrategyAsync(w,c,t));
+        e.MapGet("/branch-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchPoliciesAsync(w,t),ct));
+        }));
+        e.MapGet("/branch-policy-history",(Guid branchId,string? policyKey,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchPolicyHistoryAsync(w,policyKey,limit??50,offset??0,t),ct));
+        }));
+        Write<SaveBranchPolicy>(e,"branch-policy","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveBranchPolicyAsync(w,c,t));
 #endif
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));

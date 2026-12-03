@@ -14,7 +14,9 @@ public sealed record PartyRow(Guid PartyId,string Name,bool Supplier,bool Custom
 public sealed record CatalogRow(Guid VariantId,Guid RevisionId,string Description,long UnitCentavos,Guid LocationId,Guid ItemId,decimal UnitsPerItem,bool Enabled)
 {
     public Guid? RecipeVersionId {get;init;}
-    public string StockStrategy => RecipeVersionId.HasValue?"recipe_driven":"packaged_tracked";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? StrategyOverride {get;init;}
+    public string StockStrategy => StrategyOverride ?? (RecipeVersionId.HasValue?"recipe_driven":"packaged_tracked");
     public bool Available {get;init;}
     public string AvailabilityStatus {get;init;}="not_evaluated";
     public int CheckedSaleQuantity=>1;
