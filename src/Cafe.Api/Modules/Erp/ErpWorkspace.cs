@@ -222,6 +222,25 @@ public static class ErpWorkspace
         Write<SetDocumentDueDate>(e,"document-due-date","settle_document",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SetDocumentDueDateAsync(w,c,t));
         Read<TreasuryMethodRow>(e,"treasury-methods","finance_read",(s,w,n,o,t)=>s.TreasuryMethodsAsync(w,n,o,t));
         Write<SaveTreasuryMethod>(e,"treasury-method","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveTreasuryMethodAsync(w,c,t));
+        e.MapGet("/setup-readiness",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchReadinessAsync(w,t),ct));
+        }));
+        e.MapGet("/setup-drafts",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.SetupDraftsAsync(w,t),ct));
+        }));
+        Write<SaveSetupDraft>(e,"setup-draft","stock_setup",c=>c.SourceId,c=>c.SourceId,(s,w,c,t)=>s.SaveSetupDraftAsync(w,c,t));
+        e.MapGet("/order-prints",(Guid branchId,Guid? saleId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"orders.read",ct,"sales")??await Access(http,access,branchId,"kitchen.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OrderPrintHistoryAsync(w,saleId,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/order-document-render",(Guid branchId,Envelope<RenderOrderDocument> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"orders.read",ct,"sales")??await Access(http,access,branchId,"kitchen.read",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await tx.ExecuteAsync(scope,(w,t)=>service.RenderOrderDocumentAsync(w,body.Command,t),ct);
+            return Results.Ok(new{result,replayed=false});
+        }));
 #endif
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
