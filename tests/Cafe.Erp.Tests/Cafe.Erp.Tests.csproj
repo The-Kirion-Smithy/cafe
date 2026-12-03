@@ -16,4 +16,7 @@
   <PropertyGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
     <DefineConstants>$(DefineConstants);ERP_PLATFORM</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CafeQualificationBusiness)' == 'true'">
+    <DefineConstants>$(DefineConstants);CAFE_PURCHASING_UNITS</DefineConstants>
+  </PropertyGroup>
 </Project>

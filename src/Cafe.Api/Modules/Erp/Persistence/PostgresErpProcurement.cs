@@ -39,7 +39,7 @@ public sealed partial class PostgresErpTransactions
         return Execute(w,"proc_request",c.SourceId,c,async s=>{
             await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@id AND supplier AND active FOR SHARE",r=>r.GetGuid(0),("id",c.SupplierId));
             await Load(s,c.Key);
-            var quantity=await EnteredQuantity(s,c.Key.ItemId,c.Quantity,c.Unit);
+            var quantity=await PurchasingQuantity(s,c.Key.ItemId,c.SupplierId,c.Quantity,c.Unit,c.PurchasingUnitRevisionId,c.SourceId,c.RequestId,"request");
             await s.Changed("INSERT INTO erp_purchase_request(branch_id,request_id,supplier_id,location_id,item_id,quantity,ceiling_centavos,requested_by,state,version,source_id,created_at) VALUES(@branch,@id,@supplier,@location,@item,@q,@cost,@actor,'requested',0,@source,now())",
                 ("id",c.RequestId),("supplier",c.SupplierId),("location",c.Key.LocationId),("item",c.Key.ItemId),("q",quantity),("cost",c.ApprovedCeilingCentavos),("actor",s.Actor),("source",c.SourceId));
             return Document();
@@ -76,6 +76,9 @@ public sealed partial class PostgresErpTransactions
             await s.Changed("INSERT INTO erp_purchase_order(branch_id,order_id,request_id,supplier_id,location_id,item_id,ordered_qty,total_centavos,received_qty,received_centavos,version,source_id,actor,created_at) VALUES(@branch,@id,@pr,@supplier,@location,@item,@q,@cost,0,0,0,@source,@actor,now())",
                 ("id",c.OrderId),("pr",c.RequestId),("supplier",pr.Supplier),("location",pr.Key.LocationId),("item",pr.Key.ItemId),("q",pr.Quantity),("cost",c.AgreedTotalCentavos),("source",c.SourceId),("actor",s.Actor));
             await s.Changed("UPDATE erp_purchase_request SET state='ordered',version=version+1 WHERE branch_id=@branch AND request_id=@id AND version=@version",("id",c.RequestId),("version",c.ExpectedRequestVersion));
+#if CAFE_QUALIFICATION_BUSINESS
+            await s.Run("INSERT INTO erp_purchasing_unit_use(branch_id,source_id,document_id,kind,item_id,revision_id,entered_quantity,base_quantity) SELECT branch_id,@source,@order,'order',item_id,revision_id,entered_quantity,base_quantity FROM erp_purchasing_unit_use WHERE branch_id=@branch AND document_id=@request AND kind='request'",("source",c.SourceId),("order",c.OrderId),("request",c.RequestId));
+#endif
             return Document();
         },ct);
     }
@@ -90,7 +93,7 @@ public sealed partial class PostgresErpTransactions
             await RequireUngrouped(s,c.OrderId,inBatch);
             var po=await LoadPo(s,c.OrderId);
             if(po.Version!=c.ExpectedOrderVersion) throw new InvalidOperationException("PO version conflict");
-            var quantity=await EnteredQuantity(s,po.Key.ItemId,c.Quantity,c.Unit);
+            var quantity=await PurchasingQuantity(s,po.Key.ItemId,po.Supplier,c.Quantity,c.Unit,c.PurchasingUnitRevisionId,c.SourceId,c.ReceiptId,"receipt",c.OrderId);
             var remaining=ProcurementRules.RemainingAfterReceipt(po.Quantity,po.Received,quantity);
             var cumulative=po.Quantity-remaining;
             // Cumulative exact rounding against original PO value; final RR takes residual.

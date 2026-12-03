@@ -12,6 +12,8 @@ public sealed record PurchaseRequest(Guid SourceId, Guid RequestId, Guid Supplie
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Unit {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? PurchasingUnitRevisionId {get;init;}
 }
 public sealed record ApprovePurchaseRequest(Guid SourceId, Guid RequestId, long ExpectedVersion);
 public sealed record CreatePurchaseOrder(Guid SourceId, Guid OrderId, Guid RequestId, long ExpectedRequestVersion, long AgreedTotalCentavos);
@@ -20,6 +22,8 @@ public sealed record ReceivePurchaseOrder(Guid SourceId, Guid ReceiptId, Guid Or
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Unit {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? PurchasingUnitRevisionId {get;init;}
 }
 public sealed record MatchSupplierInvoice(Guid SourceId, Guid InvoiceId, Guid ReceiptId, Guid SupplierId,
     string SupplierReference, long AmountCentavos, DateOnly BusinessDate);

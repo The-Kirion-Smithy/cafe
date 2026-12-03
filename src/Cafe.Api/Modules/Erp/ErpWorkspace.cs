@@ -41,6 +41,12 @@ public static class ErpWorkspace
     private static void MapWorkspace(RouteGroupBuilder e)
     {
         e.RequireAuthorization();
+#if CAFE_QUALIFICATION_BUSINESS
+        Read<PurchasingUnitRow>(e,"purchasing-units","stock_read",(s,w,n,o,t)=>s.PurchasingUnitsAsync(w,n,o,t));
+        Read<PurchasingUnitUse>(e,"purchasing-unit-history","procurement_read",(s,w,n,o,t)=>s.PurchasingUnitUsesAsync(w,n,o,t));
+        Write<PublishPurchasingUnit>(e,"purchasing-unit","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishPurchasingUnitAsync(w,c,t));
+        Write<RetirePurchasingUnit>(e,"retire-purchasing-unit","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.RetirePurchasingUnitAsync(w,c,t));
+#endif
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
         Read<SupplierReturnRow>(e,"supplier-returns","procurement_read",(s,w,n,o,t)=>s.SupplierReturnsAsync(w,n,o,t));

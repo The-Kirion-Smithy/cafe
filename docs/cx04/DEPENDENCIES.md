@@ -1,0 +1,5 @@
+# CX-04 development dependency manifest
+
+## Purchasing units
+Migration20261204000100_PurchasingUnits under ERP module, compiled only with CafeQualificationBusiness. Adds erp_purchasing_unit, erp_purchasing_unit_retirement, erp_purchasing_unit_use; immutable update/delete/truncate refusal; branch/item/supplier composite FKs. Down acquires exclusive locks and refuses any persisted revision, preventing historical data destruction.
+Existing catalog/stock/Sales tables and migrations unmodified. No grants issued. New qualification-only ERP endpoints: GET purchasing-units(stock_read), GET purchasing-unit-history(procurement_read), POST purchasing-unit and retire-purchasing-unit(stock_setup). Existing PR/RR optional purchasingUnitRevisionId is omitted when null; non-null fails closed outside qualification. Existing required permissions, receipt/audit/outbox transactions and independent purchasing approval unchanged. Any restricted nonowner runtime deployment requires legitimate new-table privilege disposition and separate activation; no equivalent denied binding INSERT operation is performed.

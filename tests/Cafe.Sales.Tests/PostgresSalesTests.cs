@@ -293,6 +293,31 @@ public sealed class PostgresSalesTests
     }
 
     [Fact]
+    public async Task Fractional_recipe_checkout_requires_real_custody_and_reserves_thirty_grams()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var ingredient=Id();var recipe=Id();var variant=Id();var revision=Id();
+        await f.Sql("INSERT INTO erp_location(branch_id,location_id,name,active,version) VALUES(@b,@l,'Bar',true,0); INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version) VALUES(@b,@i,'Beans','g',true,0)",("l",f.Stock.LocationId),("i",ingredient));
+        await f.Sql("INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@b,@l,@i,100,0,0,1000,0)",("l",f.Stock.LocationId),("i",ingredient));
+        var lines=JsonSerializer.Serialize(new[]{new{itemId=ingredient,quantity=3m}});
+        await f.Sql("INSERT INTO erp_recipe_version(branch_id,recipe_id,version_id,description,min_sale_increment,yield_qty,lines_json,source_id,actor,created_at) VALUES(@b,@r,@r,'Fractional',0.3,0.3,@lines,@r,@actor,now())",("r",recipe),("lines",lines),("actor",f.Manager));
+        await f.Sql("INSERT INTO sales_catalog(branch_id,variant_id,revision_id,description,unit_centavos,location_id,item_id,units_per_item,enabled,recipe_version_id) VALUES(@b,@v,@r,'Espresso',1000,@l,@i,1,true,@recipe)",("v",variant),("r",revision),("l",f.Stock.LocationId),("i",f.Stock.ItemId),("recipe",recipe));
+        var command=new ConfirmOrder(f.At(1),f.SaleId,variant,revision,3);
+        // Wave02c's quantity probes omitted these fields and failed before recipe validation.
+        var missing=command with{Custody=new(f.ShiftId,f.Terminal,0,0)};
+        var refusal=await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),missing)));
+        Assert.Contains("custody",refusal.Message);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),command with{Quantity=1})));
+        var request=Request();var confirmed=await f.Call("confirm",(s,a)=>s.ConfirmAsync(a,request,command));
+        Assert.Equal(3000L,Read<SaleView>(confirmed).TotalCentavos);
+        Assert.True((await f.Call("confirm",(s,a)=>s.ConfirmAsync(a,request,command))).Replayed);
+        Assert.Equal(30m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",ingredient)));
+        await f.Intent(3000);await f.Complete(Request());await f.Ack();await f.Prepare();
+        Assert.Equal(70m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b AND item_id=@i",("i",ingredient)));
+        Assert.Equal(300m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cogs)));
+    }
+
+    [Fact]
     public async Task RecipeCart_AggregatesSharedIngredient_FreezesPriceAndConsumesOriginalRecipe()
     {
         await using var f=await Fixture.Create();await f.Open();
