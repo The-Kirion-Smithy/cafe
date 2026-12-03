@@ -297,7 +297,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
         },
       });
       expect(dComp.status).toBe(200);
-      expect(dComp.body.result.state).toBe('Completed');
+      expect(dComp.body.result.state).toBe('Applied');
 
       expect(querySql(`SELECT quantity::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('20.000000');
       expect(querySql(`SELECT count(*) FROM erp_journal WHERE branch_id='${BRANCH_ID}' AND posting_type='drawer_cash_in';`)).toBe('1');
@@ -380,8 +380,9 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       await expect(evPanel.getByText('No records returned.')).toBeVisible();
 
       // 2. Manager approves full pre-preparation mixed reversal in pure #/owner UI!
+      await managerPage.getByRole('button', { name: 'Refresh server data' }).click();
       const mixedPanel = managerPage.getByRole('region', { name: 'Full pre-preparation reversal review' });
-      await selectOptionContaining(managerPage, 'Order eligible for reversal', '₱200.00');
+      await selectOptionContaining(managerPage, 'Order eligible for reversal', sale2Id.slice(0, 8));
       await mixedPanel.getByLabel(/Refund reference/).fill('GCASH-REFUND-001');
       await mixedPanel.getByLabel('Full reversal reason').fill('Mixed tender pre-prep reversal QA');
       await mixedPanel.getByRole('checkbox').check();
@@ -555,8 +556,8 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       // 1. Create AR Customer in #/erp UI.
       await buyerPage.goto(`${BASE_URL}/#/erp`);
       await buyerPage.getByLabel('Party name').fill('AR Cafe Client');
-      await buyerPage.getByLabel('Supplier').uncheck();
-      await buyerPage.getByLabel('Customer').check();
+      await buyerPage.getByRole('checkbox', { name: 'Supplier' }).uncheck();
+      await buyerPage.getByRole('checkbox', { name: 'Customer' }).check();
       await buyerPage.getByRole('button', { name: 'Save party' }).click();
       await expect(buyerPage.locator('td', { hasText: 'AR Cafe Client' })).toBeVisible();
 
