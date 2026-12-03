@@ -12,6 +12,8 @@ public sealed partial class PostgresErpTransactions
     }
 
     private static string IsoDay(DateOnly d)=>d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+    private static string PhpAmount(decimal centavos)=>string.Create(CultureInfo.InvariantCulture,$"PHP {centavos/100m:N2}");
+    private static string GeneratedUtc()=>DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture)+"Z";
 
     private static async Task<string> BranchLabelAsync(Sql s,Guid branchId)
     {
@@ -24,8 +26,8 @@ public sealed partial class PostgresErpTransactions
         DigitalExportsEnabled();
         var report=await TrialBalanceAsync(w,from,through,ct);
         var branch=await BranchLabelAsync(new Sql(w,ct),w.Scope.BranchId);
-        var meta=new[]{"Trial Balance",$"Branch: {branch}",$"Period: {IsoDay(from)} to {IsoDay(through)}",
-            $"Status: {report.OperatingSummary?.Status??"posted"} | Generated UTC: {DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss}Z"};
+        var meta=new[]{$"Branch: {branch} | Currency: PHP",$"Period: {IsoDay(from)} to {IsoDay(through)}",
+            $"Status: {report.OperatingSummary?.Status??"posted"} | Generated UTC: {GeneratedUtc()}"};
         var headers=new[]{"Account Code","Class","Active","Open Dr","Open Cr","Move Dr","Move Cr","Close Dr","Close Cr","Group","Operating"};
         var rows=report.Accounts.Select(r=>(IReadOnlyList<ReportCell>)[
             new(r.Code),new(r.Classification),new(r.Active?"Yes":"No"),
@@ -44,8 +46,11 @@ public sealed partial class PostgresErpTransactions
         DigitalExportsEnabled();
         var report=await FinancialPositionAsync(w,asOf,ct);
         var branch=await BranchLabelAsync(new Sql(w,ct),w.Scope.BranchId);
-        var meta=new[]{"Statement of Financial Position",$"Branch: {branch}",$"As Of: {IsoDay(asOf)}",
-            $"Status: {report.Status} | Assets PHP {report.ClassifiedAssetCentavos/100m:N2} | Liabilities PHP {report.ClassifiedLiabilityCentavos/100m:N2} | Equity PHP {report.ClassifiedEquityCentavos/100m:N2}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | As Of: {IsoDay(asOf)} | Generated UTC: {GeneratedUtc()}",
+            $"Status: {report.Status} | Unclassified Accounts: {report.UnclassifiedBalanceAccountCount.ToString(CultureInfo.InvariantCulture)}",
+            $"Assets {PhpAmount(report.ClassifiedAssetCentavos)} | Liabilities {PhpAmount(report.ClassifiedLiabilityCentavos)} | Equity {PhpAmount(report.ClassifiedEquityCentavos)} | Accumulated Result {PhpAmount(report.ClassifiedAccumulatedResultCentavos)}"
+        };
         var headers=new[]{"Account Code","Classification","Statement Group","Active","Posted Debit","Posted Credit","Signed Balance"};
         var rows=report.Accounts.Select(r=>(IReadOnlyList<ReportCell>)[
             new(r.Code),new(r.Classification),new(r.Group),new(r.Active?"Yes":"No"),
@@ -60,8 +65,10 @@ public sealed partial class PostgresErpTransactions
         DigitalExportsEnabled();
         var report=await IncomeStatementAsync(w,from,through,ct);
         var branch=await BranchLabelAsync(new Sql(w,ct),w.Scope.BranchId);
-        var meta=new[]{"Income Statement (Posted Classified Movements)",$"Branch: {branch}",$"Period: {IsoDay(from)} to {IsoDay(through)}",
-            $"Status: {report.Status} | Unclassified Accounts: {report.UnclassifiedMovementAccountCount}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | Period: {IsoDay(from)} to {IsoDay(through)}",
+            $"Status: {report.Status} | Unclassified Accounts: {report.UnclassifiedMovementAccountCount.ToString(CultureInfo.InvariantCulture)} | Generated UTC: {GeneratedUtc()}"
+        };
         var headers=new[]{"Account Code","Classification","Section","Active","Movement Debit","Movement Credit","Section Amount"};
         var rows=report.Accounts.Select(r=>(IReadOnlyList<ReportCell>)[
             new(r.Code),new(r.Classification),new(r.Section),new(r.Active?"Yes":"No"),
@@ -97,7 +104,10 @@ public sealed partial class PostgresErpTransactions
             SELECT journal_id,line_no,source_event_id,subject_id,posting_type,business_date,created_at,actor,reversal_of,debit_centavos,credit_centavos,balance
             FROM running WHERE business_date>=@from ORDER BY business_date,created_at,journal_id,line_no
             """,r=>new GeneralLedgerEntry(r.GetGuid(0),r.GetInt32(1),r.GetGuid(2),r.GetGuid(3),r.GetString(4),Day(r,5),new DateTimeOffset(r.GetDateTime(6),TimeSpan.Zero),r.GetGuid(7),NullableGuid(r,8),r.GetInt64(9),r.GetInt64(10),r.GetDecimal(11)),args);
-        var meta=new[]{"General Ledger",$"Branch: {branch}",$"Account: {chart.Code} ({chart.Classification}) | Active: {(chart.Active?"Yes":"No")}",$"Period: {IsoDay(from)} to {IsoDay(through)}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | Generated UTC: {GeneratedUtc()}",
+            $"Account: {chart.Code} ({chart.Classification}) | Active: {(chart.Active?"Yes":"No")} | Period: {IsoDay(from)} to {IsoDay(through)}"
+        };
         var headers=new[]{"Date","Journal","Line","Posting Type","Source","Debit","Credit","Running Balance"};
         var rows=new List<IReadOnlyList<ReportCell>>{new ReportCell[]{new(IsoDay(from)),new(""),new(null),new("OPENING_BALANCE"),new(""),new(null),new(null),new(totals.Opening,true)}};
         foreach(var e in glRows)
@@ -113,7 +123,10 @@ public sealed partial class PostgresErpTransactions
         DigitalExportsEnabled();
         var report=await HistoricalProfitabilityAsync(w,from,through,ct);
         var branch=await BranchLabelAsync(new Sql(w,ct),w.Scope.BranchId);
-        var meta=new[]{"Historical Order Profitability",$"Branch: {branch}",$"Period: {IsoDay(from)} to {IsoDay(through)}",$"Coverage Status: {report.CoverageStatus}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | Period: {IsoDay(from)} to {IsoDay(through)}",
+            $"Coverage Status: {report.CoverageStatus} | Generated UTC: {GeneratedUtc()}"
+        };
         var headers=new[]{"Metric","Value"};
         var rows=new List<IReadOnlyList<ReportCell>>
         {
@@ -159,7 +172,10 @@ public sealed partial class PostgresErpTransactions
             """,r=>new AgingDocumentRow(r.GetGuid(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetString(2),r.GetString(3),Day(r,4),NullableGuid(r,5),r.IsDBNull(6)?null:Day(r,6),
                 r.GetInt64(7),r.GetInt64(8),r.IsDBNull(9)?null:r.GetInt32(9),r.GetString(10)),("kind",kind),("day",asOf));
         var total=allRows.Sum(x=>(decimal)x.OutstandingCentavos);
-        var meta=new[]{$"{kind} Aging Report",$"Branch: {branch}",$"As Of: {IsoDay(asOf)} | Open Documents: {allRows.Count} | Total Outstanding: PHP {total/100m:N2}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | Generated UTC: {GeneratedUtc()}",
+            $"As Of: {IsoDay(asOf)} | Open Documents: {allRows.Count.ToString(CultureInfo.InvariantCulture)} | Total Outstanding: {PhpAmount(total)}"
+        };
         var headers=new[]{"Document","Party","Doc Date","Due Date","Days Overdue","Bucket","Principal","Outstanding"};
         var rows=allRows.Select(r=>(IReadOnlyList<ReportCell>)[
             new(r.DocumentId.ToString("D")),new(r.PartyName??r.PartyId.ToString("D")),new(IsoDay(r.BusinessDate)),
@@ -168,7 +184,7 @@ public sealed partial class PostgresErpTransactions
         ]).ToList();
         rows.Add([new("TOTAL"),new(""),new(""),new(""),new(null),new(""),new(null),new(total,true)]);
         const string limitation="Complete unpaginated open-document aging using explicit persisted due dates only. Documents without due dates remain in no_due_date.";
-        return RenderFormat(format,$"{kind} Aging",meta,headers,rows,limitation);
+        return RenderFormat(format,$"{kind} Aging Report",meta,headers,rows,limitation);
     }
 
     public async Task<byte[]> PartyStatementDigitalExportAsync(PlatformWork w,Guid party,string kind,DateOnly from,DateOnly through,string format,CancellationToken ct)
@@ -205,7 +221,10 @@ public sealed partial class PostgresErpTransactions
             SELECT document_id,source_id,journal_id,entry_kind,business_date,increase,decrease,balance
             FROM running WHERE business_date BETWEEN @from AND @through ORDER BY business_date,entry_kind,source_id
             """,r=>(Doc:r.GetGuid(0),Source:r.GetGuid(1),Journal:r.GetGuid(2),Kind:r.GetString(3),Day:Day(r,4),Inc:r.GetInt64(5),Dec:r.GetInt64(6),Bal:r.GetDecimal(7)),args);
-        var meta=new[]{$"{kind} Statement of Account",$"Branch: {branch}",$"Party: {name} ({party:D})",$"Period: {IsoDay(from)} to {IsoDay(through)}"};
+        var meta=new[]{
+            $"Branch: {branch} | Currency: PHP | Generated UTC: {GeneratedUtc()}",
+            $"Party: {name} ({party:D}) | Period: {IsoDay(from)} to {IsoDay(through)}"
+        };
         var headers=new[]{"Date","Entry Kind","Document","Journal","Charges","Settled","Running Balance"};
         var rows=new List<IReadOnlyList<ReportCell>>{new ReportCell[]{new(IsoDay(from)),new("OPENING_BALANCE"),new(""),new(""),new(null),new(null),new(totals.Opening,true)}};
         foreach(var e in stmtRows)
@@ -213,7 +232,7 @@ public sealed partial class PostgresErpTransactions
                 new(e.Inc,true),new(e.Dec,true),new(e.Bal,true)]);
         rows.Add([new(IsoDay(through)),new("CLOSING_BALANCE"),new(""),new(""),new(totals.Charges,true),new(totals.Settled,true),new(totals.Opening+totals.Charges-totals.Settled,true)]);
         const string limitation="Complete unpaginated persisted open-document and settlement statement for selected period.";
-        return RenderFormat(format,$"{kind} Statement",meta,headers,rows,limitation);
+        return RenderFormat(format,$"{kind} Statement of Account",meta,headers,rows,limitation);
     }
 
     private static byte[] RenderFormat(string format,string title,IReadOnlyList<string> meta,IReadOnlyList<string> headers,

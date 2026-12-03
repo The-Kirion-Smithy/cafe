@@ -4,25 +4,40 @@ using System.Security;
 using System.Text;
 namespace Cafe.Api.Modules.Erp;
 
-internal sealed record ReportCell(object? Value,bool IsMoney=false);
+public sealed record ReportCell(object? Value,bool IsMoney=false);
 
-internal static class DigitalReportRenderer
+public static class DigitalReportRenderer
 {
+    public const string NonFiscalBanner="INTERNAL NON-FISCAL REPORT - NOT A STATUTORY TAX FILING";
+
     public static string SanitizeSpreadsheetText(string value)
     {
         var clean=new StringBuilder(value.Length);
-        foreach(var ch in value)
+        for(var i=0;i<value.Length;i++)
+        {
+            var ch=value[i];
+            if(ch is '\uFFFE' or '\uFFFF')continue;
+            if(char.IsHighSurrogate(ch))
+            {
+                if(i+1<value.Length&&char.IsLowSurrogate(value[i+1]))
+                {
+                    clean.Append(ch);clean.Append(value[++i]);
+                }
+                continue;
+            }
+            if(char.IsLowSurrogate(ch))continue;
             if(ch>=0x20||ch is '\t' or '\n' or '\r')clean.Append(ch);
+        }
         var s=clean.ToString();
         var trimmed=s.TrimStart();
-        if(trimmed.Length>0&&"=+-@\t\r".Contains(trimmed[0]))return "'"+s;
+        if((s.Length>0&&s[0] is '\t' or '\r')||(trimmed.Length>0&&"=+-@".Contains(trimmed[0])))return "'"+s;
         return s;
     }
 
     public static byte[] RenderXlsx(string sheetTitle,IReadOnlyList<string> metadataLines,IReadOnlyList<string> headers,
         IReadOnlyList<IReadOnlyList<ReportCell>> rows,string limitation)
     {
-        var safeSheet=new string(sheetTitle.Where(c=>!":\\/?*[]".Contains(c)).Take(31).ToArray()).Trim();
+        var safeSheet=new string(sheetTitle.Where(c=>c>=0x20&&!":\\/?*[]".Contains(c)).Take(31).ToArray()).Trim().Trim('\'');
         if(string.IsNullOrEmpty(safeSheet))safeSheet="Report";
         using var ms=new MemoryStream();
         using(var zip=new ZipArchive(ms,ZipArchiveMode.Create,true))
@@ -108,7 +123,9 @@ internal static class DigitalReportRenderer
                 for(var i=0;i<vals.Count;i++)AppendTextCell(ColRef(i)+rowNum,vals[i],style);
                 sheet.Append("</row>");rowNum++;
             }
-            foreach(var meta in metadataLines)AppendTextRow([meta],rowNum==1?1:0);
+            AppendTextRow([sheetTitle],1);
+            AppendTextRow([NonFiscalBanner],1);
+            foreach(var meta in metadataLines)AppendTextRow([meta],0);
             AppendTextRow(headers,1);
             foreach(var row in rows)
             {
@@ -148,7 +165,8 @@ internal static class DigitalReportRenderer
             var sb=new StringBuilder(raw.Length+8);
             foreach(var ch in raw)
             {
-                var c=ch=='—'||ch=='–'?'-':ch=='·'?'|':ch=='₱'?'P':ch;
+                if(ch=='₱'){sb.Append("PHP ");continue;}
+                var c=ch=='—'||ch=='–'?'-':ch=='·'?'|':ch;
                 if(c<32||c>126)c=' ';
                 if(c is '\\' or '(' or ')')sb.Append('\\');
                 sb.Append(c);
@@ -158,46 +176,88 @@ internal static class DigitalReportRenderer
         static string FormatCell(ReportCell cell)
         {
             if(cell.Value is null)return "-";
-            if(cell.IsMoney&&cell.Value is decimal dm)return "PHP "+(dm/100m).ToString("#,##0.00",CultureInfo.InvariantCulture);
-            if(cell.IsMoney&&cell.Value is long lm)return "PHP "+(lm/100m).ToString("#,##0.00",CultureInfo.InvariantCulture);
+            if(cell.IsMoney&&cell.Value is decimal dm)return (dm/100m).ToString("#,##0.00",CultureInfo.InvariantCulture);
+            if(cell.IsMoney&&cell.Value is long lm)return (lm/100m).ToString("#,##0.00",CultureInfo.InvariantCulture);
             if(cell.Value is bool b)return b?"Yes":"No";
             return Convert.ToString(cell.Value,CultureInfo.InvariantCulture)??"-";
         }
-        var landscape=headers.Count>6;
-        var maxLineChars=landscape?144:96;
-        var fontSize=landscape?7:8;
-        var lineLeading=landscape?11:13;
-        var linesPerPage=landscape?44:54;
+        static IEnumerable<string> WrapLine(string text,int maxChars)
+        {
+            var rem=text;
+            while(rem.Length>maxChars)
+            {
+                var split=rem.LastIndexOf(' ',maxChars);
+                if(split<maxChars/2)split=maxChars;
+                yield return rem[..split].TrimEnd();
+                rem=rem[split..].TrimStart();
+            }
+            yield return rem;
+        }
+
+        var landscape=headers.Count>5;
+        // Landscape A4 [0 0 842 595] with 28pt margins = 786pt printable width.
+        // Courier 6.5pt = 3.9pt/char -> 196 chars/line; Portrait 7.5pt = 4.5pt/char -> 116 chars/line.
+        var maxLineChars=landscape?196:116;
+        var fontSize=landscape?"6.5":"7.5";
+        var lineLeading=landscape?10:12;
+        var linesPerPage=landscape?48:58;
         var mediaBox=landscape?"[0 0 842 595]":"[0 0 595 842]";
-        var startY=landscape?560:806;
+        var startY=landscape?562:808;
 
         var colCount=Math.Max(1,headers.Count);
-        var colWidth=Math.Max(9,maxLineChars/colCount);
-        string FormatRow(IReadOnlyList<string> cells)
+        var formattedRows=rows.Select(r=>r.Select(FormatCell).ToArray()).ToList();
+        var isNumericCol=new bool[colCount];
+        var widths=new int[colCount];
+        for(var c=0;c<colCount;c++)
+        {
+            widths[c]=headers[c].Length;
+            foreach(var r in rows)
+                if(c<r.Count&&(r[c].IsMoney||r[c].Value is decimal or long or int))
+                    isNumericCol[c]=true;
+            foreach(var fr in formattedRows)
+                if(c<fr.Length&&fr[c].Length>widths[c])
+                    widths[c]=fr[c].Length;
+        }
+        // Preserve full width on ALL numeric/money columns (never truncate financial amounts).
+        // If total width exceeds maxLineChars, shrink only non-numeric text columns proportionally.
+        var spacing=(colCount-1)*2;
+        var totalWidth=widths.Sum()+spacing;
+        if(totalWidth>maxLineChars)
+        {
+            var numericBudget=widths.Where((_,i)=>isNumericCol[i]).Sum()+spacing;
+            var textCols=Enumerable.Range(0,colCount).Where(i=>!isNumericCol[i]).ToArray();
+            var availableForText=Math.Max(textCols.Length*8,maxLineChars-numericBudget);
+            var textSum=Math.Max(1,textCols.Sum(i=>widths[i]));
+            foreach(var i in textCols)
+                widths[i]=Math.Max(8,widths[i]*availableForText/textSum);
+        }
+
+        string FormatRow(IReadOnlyList<string> cells,bool isHeader)
         {
             var sb=new StringBuilder();
-            for(var i=0;i<cells.Count;i++)
+            for(var i=0;i<colCount;i++)
             {
-                var s=cells[i];
-                if(s.Length>colWidth-1)s=s[..(colWidth-2)]+"~";
-                sb.Append(s.PadRight(colWidth));
+                if(i>0)sb.Append("  ");
+                var s=i<cells.Count?cells[i]:"";
+                var w=widths[i];
+                if(!isNumericCol[i]&&s.Length>w)s=s[..Math.Max(1,w-1)]+"~";
+                sb.Append(!isHeader&&isNumericCol[i]?s.PadLeft(w):s.PadRight(w));
             }
             return sb.ToString().TrimEnd();
         }
-        var headerLine=FormatRow(headers);
+
+        var headerLine=FormatRow(headers,true);
         var sepLine=new string('-',Math.Min(maxLineChars,Math.Max(headerLine.Length,60)));
-        var dataLines=rows.Select(r=>FormatRow(r.Select(FormatCell).ToArray())).ToList();
-        var wrappedLimitation=new List<string>();
-        var rem="Limitation: "+limitation;
-        while(rem.Length>maxLineChars){wrappedLimitation.Add(rem[..maxLineChars]);rem=rem[maxLineChars..];}
-        if(rem.Length>0)wrappedLimitation.Add(rem);
+        var dataLines=formattedRows.Select(r=>FormatRow(r,false)).ToList();
+        var wrappedMeta=metadataLines.SelectMany(m=>WrapLine(m,maxLineChars)).ToList();
+        var wrappedLimitation=WrapLine("Limitation: "+limitation,maxLineChars).ToList();
 
         var pages=new List<List<string>>();
         var idx=0;
         do
         {
-            var page=new List<string>{title,"INTERNAL NON-FISCAL REPORT - NOT A STATUTORY TAX FILING"};
-            page.AddRange(metadataLines);
+            var page=new List<string>{title,NonFiscalBanner};
+            page.AddRange(wrappedMeta);
             page.Add(sepLine);page.Add(headerLine);page.Add(sepLine);
             var bodyLimit=Math.Max(page.Count+1,linesPerPage-wrappedLimitation.Count-2);
             while(idx<dataLines.Count&&page.Count<bodyLimit)page.Add(dataLines[idx++]);
@@ -222,17 +282,17 @@ internal static class DigitalReportRenderer
         {
             var contentNum=pageObjNums[p]+1;
             var stream=new StringBuilder();
-            stream.Append($"BT\n/F2 10 Tf\n36 {startY} Td\n");
+            stream.Append($"BT\n/F2 10 Tf\n28 {startY} Td\n");
             var lines=pages[p];
             for(var i=0;i<lines.Count;i++)
             {
                 if(i==1)stream.Append($"/F1 {fontSize} Tf\n");
                 stream.Append('(').Append(PdfEscape(lines[i])).Append($") Tj\n0 -{lineLeading} Td\n");
             }
-            stream.Append($"(Page {p+1} of {pages.Count}) Tj\nET\n");
+            stream.Append($"(Page {p+1} of {pages.Count}) Tj\nET");
             var streamText=stream.ToString();
             objects.Add($"<< /Type /Page /Parent 2 0 R /MediaBox {mediaBox} /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {contentNum} 0 R >>");
-            objects.Add($"<< /Length {Encoding.ASCII.GetByteCount(streamText)} >>\nstream\n{streamText}endstream");
+            objects.Add($"<< /Length {Encoding.ASCII.GetByteCount(streamText)} >>\nstream\n{streamText}\nendstream");
         }
 
         using var ms=new MemoryStream();
