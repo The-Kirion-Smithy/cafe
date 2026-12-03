@@ -42,6 +42,10 @@ public static class ErpWorkspace
     {
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
+        e.MapGet("/historical-sale-costs",(Guid branchId,DateOnly from,DateOnly through,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalSaleCostsAsync(w,from,through,limit??50,offset??0,t),ct));
+        }));
         Read<PurchasingUnitRow>(e,"purchasing-units","stock_read",(s,w,n,o,t)=>s.PurchasingUnitsAsync(w,n,o,t));
         Read<PurchasingUnitUse>(e,"purchasing-unit-history","procurement_read",(s,w,n,o,t)=>s.PurchasingUnitUsesAsync(w,n,o,t));
         Write<PublishPurchasingUnit>(e,"purchasing-unit","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishPurchasingUnitAsync(w,c,t));
