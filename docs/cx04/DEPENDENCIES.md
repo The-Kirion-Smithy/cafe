@@ -7,3 +7,5 @@ Existing catalog/stock/Sales tables and migrations unmodified. No grants issued.
 Historical sale costs: qualification-only existing ERP route group; stock_read plus sales/report.read, no permission additions, no new tables. Scope by branch/sale shift inclusive business date, not journal posting date; cost lines expose their actual nullable journal business date separately.
 
 Trial-balance CSV: qualification-only GET trial-balance.csv, existing journal_read, no-store attachment; same complete server report, no additional permissions/schema.
+
+Booking stock: Sales-owned qualification-only migration20261204000200 adds immutable commitment/release facts. Development coordinator routes under existing ERP workspace: booking-stock GET uses sales/booking.read; POST uses sales/booking-reserve plus menu.read; release-booking-stock uses sales/booking-revise. Existing booking-cancel releases stock in same transaction. No restricted grant or catalog-binding writes.

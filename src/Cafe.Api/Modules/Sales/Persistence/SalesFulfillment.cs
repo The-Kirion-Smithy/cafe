@@ -131,6 +131,7 @@ public sealed partial class SalesTransactions
         return new BookingView(c.BookingId,c.ResourceId,1,c.Kind,"Reserved",c.StartsAt,c.EndsAt,c.Headcount);
     },ct);
     public Task<MutationOutcome> ReviseBookingAsync(BranchScope scope,SalesRequest r,ReviseBooking c,CancellationToken ct=default)=>Run(scope,r,"booking-revise",c.BookingId,c,async(w,s,t)=>{
+        await RequireBookingStockReleased(s,c.BookingId);
         await s.One("SELECT booking_id FROM sales_booking WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v AND starts_at>now() AND kind=@kind FOR UPDATE",x=>x.GetGuid(0),("id",c.BookingId),("v",c.Version),("kind",c.Kind));
         await ValidateBooking(s,c.BookingId,c.ResourceId,c.ResourceVersion,c.Kind,c.StartsAt,c.EndsAt,c.Headcount);
         await s.Change("UPDATE sales_booking SET resource_id=@resource,customer_name=@customer,contact=@contact,starts_at=@start,ends_at=@end,headcount=@count,location=@location,notes=@notes,version=version+1 WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v",("id",c.BookingId),("resource",c.ResourceId),("customer",Bounded(c.CustomerName,160)),("contact",Bounded(c.Contact,100)),("start",c.StartsAt.UtcDateTime),("end",c.EndsAt.UtcDateTime),("count",c.Headcount),("location",Bounded(c.Location,500)),("notes",c.Notes is null||c.Notes.Length>500?throw new ArgumentException("Notes limit"):c.Notes.Trim()),("v",c.Version));
@@ -138,6 +139,8 @@ public sealed partial class SalesTransactions
     },ct);
     public Task<MutationOutcome> CancelBookingAsync(BranchScope scope,SalesRequest r,CancelBooking c,CancellationToken ct=default)=>Run(scope,r,"booking-cancel",c.BookingId,c,async(w,s,t)=>{
         var reason=Reason(c.Reason);
+        await s.One("SELECT booking_id FROM sales_booking WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v AND starts_at>now() FOR UPDATE",x=>x.GetGuid(0),("id",c.BookingId),("v",c.Version));
+        await ReleaseBookingStockCore(w,s,c.BookingId,r.SourceId,reason,t);
         await s.Change("UPDATE sales_booking SET state='Cancelled',version=version+1 WHERE branch_id=@b AND booking_id=@id AND state='Reserved' AND version=@v AND starts_at>now()",("id",c.BookingId),("v",c.Version));
         w.AppendAudit("sales.booking-cancellation",c.BookingId.ToString("D"),reason,r.SourceId.ToString("D"));
         return new{c.BookingId,version=checked(c.Version+1),state="Cancelled"};

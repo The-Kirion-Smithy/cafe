@@ -293,6 +293,33 @@ public sealed class PostgresSalesTests
     }
 
     [Fact]
+#if CAFE_BOOKING_STOCK
+    public async Task Booking_stock_commitment_blocks_competing_sale_and_cancellation_releases_exactly_once()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        await f.Sql("""INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'sales','menu.read')""",("id",Id()),("actor",f.Cashier));
+        var resource=Id();await f.Call("booking-resource-save",(s,a)=>s.SaveBookingResourceAsync(a,Request(),new(resource,null,"Coffee cart","CoffeeCart",10,true)),f.Manager);
+        var booking=Id();var start=DateTimeOffset.UtcNow.AddDays(2);
+        await f.Call("booking-reserve",(s,a)=>s.ReserveBookingAsync(a,Request(),new(booking,resource,0,"CoffeeCart","Customer","555",start,start.AddHours(1),2,"Event venue","No deposit")));
+        var request=Request();var command=new CommitBookingStock(request.SourceId,booking,1,Id(),f.Variant,f.Revision,8);
+        await f.Call("booking-reserve",(s,a)=>s.CommitBookingStockAsync(a,request,command));
+        Assert.True((await f.Call("booking-reserve",(s,a)=>s.CommitBookingStockAsync(a,request,command))).Replayed);
+        Assert.Equal(8m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Confirm(3));
+        var revise=new ReviseBooking(booking,2,resource,0,"CoffeeCart","Customer","555",start.AddHours(1),start.AddHours(2),2,"Elsewhere","Revise");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("booking-revise",(s,a)=>s.ReviseBookingAsync(a,Request(),revise)));
+        var cancel=Request();
+        await f.Call("booking-cancel",(s,a)=>s.CancelBookingAsync(a,cancel,new(booking,2,"Customer cancellation")));
+        Assert.True((await f.Call("booking-cancel",(s,a)=>s.CancelBookingAsync(a,cancel,new(booking,2,"Customer cancellation")))).Replayed);
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(10m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(1000L,await f.Scalar<long>("SELECT value_centavos FROM erp_stock_balance WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_booking_stock_release WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b"));
+    }
+
+    [Fact]
+#endif
     public async Task Fractional_recipe_checkout_requires_real_custody_and_reserves_thirty_grams()
     {
         await using var f=await Fixture.Create();await f.Open();

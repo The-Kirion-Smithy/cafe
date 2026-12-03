@@ -102,6 +102,11 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         {
             await using var c=Command(sql,args);Must(await c.ExecuteNonQueryAsync(ct)==1,"Sales state/version conflict");
         }
+        public async Task<List<T>> Read<T>(string sql,Func<DbDataReader,T> map,params (string,object?)[] args)
+        {
+            await using var c=Command(sql,args);await using var r=await c.ExecuteReaderAsync(ct);
+            var rows=new List<T>();while(await r.ReadAsync(ct))rows.Add(map(r));return rows;
+        }
     }
     private Task<MutationOutcome> Run<T>(BranchScope scope,SalesRequest r,string action,Guid resource,T command,Func<PlatformWork,Sql,CancellationToken,Task<object>> effect,CancellationToken ct)
     {

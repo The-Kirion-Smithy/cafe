@@ -14,6 +14,9 @@
   <PropertyGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
     <DefineConstants>$(DefineConstants);SALES_PLATFORM</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CafeQualificationBusiness)' == 'true'">
+    <DefineConstants>$(DefineConstants);CAFE_BOOKING_STOCK</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
     <ProjectReference Include="../../src/Cafe.Api/Cafe.Api.csproj" />
   </ItemGroup>
