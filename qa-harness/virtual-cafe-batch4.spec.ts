@@ -538,7 +538,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       const regs = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/register-admin`)).json();
       const activeDrawer = Array.isArray(regs) ? regs[0] : (regs.registers?.[0] ?? regs);
       const activeDrawerId = activeDrawer.drawerId ?? activeDrawer.drawer_id;
-      const activeTermId = activeDrawer.terminalId ?? activeDrawer.terminal_id ?? querySql(`SELECT terminal_id::text FROM sales_register WHERE branch_id='${BRANCH_ID}' AND drawer_id='${activeDrawerId}';`);
+      const activeTermId = querySql(`SELECT terminal_id::text FROM sales_register WHERE branch_id='${BRANCH_ID}' AND drawer_id='${activeDrawerId}';`);
       const conflictReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${activeDrawerId}`, {
         headers,
         data: { sourceId: randomUuid(), key: randomUuid(), terminalId: activeTermId, enabled: false, label: 'Should Conflict' },
