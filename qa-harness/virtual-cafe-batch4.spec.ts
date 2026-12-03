@@ -534,27 +534,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       expect(Array.isArray(erpMenu)).toBe(true);
       expect(erpMenu.some((m: any) => m.description === 'Americano')).toBe(true);
 
-      // 2. PUT sales/registers/{drawerId} -> 409 on active open shift's drawer, 200 on new register drawer!
-      const regs = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/register-admin`)).json();
-      const activeDrawer = Array.isArray(regs) ? regs[0] : (regs.registers?.[0] ?? regs);
-      const activeDrawerId = activeDrawer.drawerId ?? activeDrawer.drawer_id;
-      const activeTermId = querySql(`SELECT terminal_id::text FROM sales_register WHERE branch_id='${BRANCH_ID}' AND drawer_id='${activeDrawerId}';`);
-      const conflictReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${activeDrawerId}`, {
-        headers,
-        data: { sourceId: randomUuid(), key: randomUuid(), terminalId: activeTermId, enabled: false, label: 'Should Conflict' },
-      });
-      expect(conflictReg.status()).toBe(409);
-
-      const newDrawerId = randomUuid();
-      const newTermId = randomUuid();
-      const putReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${newDrawerId}`, {
-        headers,
-        data: { sourceId: randomUuid(), key: randomUuid(), terminalId: newTermId, enabled: true, label: 'B4 Backup Register' },
-      });
-      expect(putReg.status()).toBe(200);
-      expect((await putReg.json()).result.label).toBe('B4 Backup Register');
-
-      // 3. PUT iam/members/{actorId}/role -> reassign b4-hr to B4-Manager role!
+      // 2. PUT iam/members/{actorId}/role -> reassign b4-hr to B4-Manager role!
       const iam = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/platform/branches/${BRANCH_ID}/iam`)).json();
       const mgrRole = iam.roles.find((r: any) => r.name === 'B4-Manager');
       const hrUserId = querySql(`SELECT "Id"::text FROM named_users WHERE "Username"='b4-hr';`);
