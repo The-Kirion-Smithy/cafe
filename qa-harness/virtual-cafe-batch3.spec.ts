@@ -407,9 +407,11 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
         },
       });
       expect(cashIntent.status).toBe(200);
-      expect(cashIntent.body.result.state).toBe('Pending');
+      expect(cashIntent.body.result.exchangeId).toBe(ex2Id);
+      expect(cashIntent.body.result.receivedCentavos).toBe(15000);
       expect(cashIntent.body.result.appliedCentavos).toBe(12000);
       expect(cashIntent.body.result.changeCentavos).toBe(3000);
+      expect(querySql(`SELECT state FROM sales_exchange WHERE branch_id='${BRANCH_ID}' AND exchange_id='${ex2Id}';`)).toBe('Pending');
       expect(querySql(`SELECT count(*) FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${sale2Id}';`)).toBe('0');
 
       const s4Res = await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`);
