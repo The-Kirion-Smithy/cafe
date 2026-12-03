@@ -28,7 +28,11 @@ public sealed record LocationRow(Guid LocationId,string Name,bool Active,long Ve
 public sealed record ItemRow(Guid ItemId,string Name,string BaseUnit,bool Active,long Version);
 public sealed record SaveLocation(Guid SourceId,Guid LocationId,string Name,bool Active,long? ExpectedVersion);
 public sealed record SaveItem(Guid SourceId,Guid ItemId,string Name,string BaseUnit,bool Active,long? ExpectedVersion);
-public sealed record RecipeIngredient(Guid ItemId,decimal Quantity);
+public sealed record RecipeIngredient(Guid ItemId,decimal Quantity)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Unit {get;init;}
+}
 public sealed record PublishRecipe(Guid SourceId,Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients);
 public sealed record RecipeRow(Guid RecipeId,Guid VersionId,string Description,decimal MinimumSaleIncrement,decimal Yield,IReadOnlyList<RecipeIngredient> Ingredients,DateTimeOffset CreatedAt);
 public sealed record SupplierInvoiceRow(Guid InvoiceId,Guid ReceiptId,Guid SupplierId,string Reference,long PrincipalCentavos,long OutstandingCentavos,long Version,Guid JournalId,DateOnly BusinessDate);
