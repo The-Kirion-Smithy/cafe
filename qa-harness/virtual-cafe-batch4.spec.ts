@@ -1,25 +1,38 @@
-import { test, expect } from '@playwright/test';
-import * as fs from 'fs';
-import * as path from 'path';
+import { test, expect } from '../work/w03-src/web/node_modules/@playwright/test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
   BASE_URL,
   BRANCH_ID,
   EVIDENCE_DIR,
   MANILA_DATE,
+  OWNER_USER,
+  OWNER_PASSWORD,
+  OPERATOR_PASSWORD,
   SESSIONS_DIR,
   attachStaticOperationalBundle,
   createRoleViaUi,
   createUserViaUi,
+  ensureDirs,
   issueAndPairViaUi,
   loginViaUi,
   openPage,
   postBusinessApi,
+  queryDbSnapshot,
   querySql,
   randomUuid,
   selectOptionContaining,
 } from './qa-helpers';
 
 test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', () => {
+  test.beforeAll(() => {
+    ensureDirs();
+  });
+
+  test.afterAll(() => {
+    queryDbSnapshot();
+  });
+
   test('VQ25 [Remaining Sales & Bookings Lifecycle]: Delivery-Rate-Disable + Booking Resource/Reserve/Revise/Cancel', async ({ browser }) => {
     const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     const cashierCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 860 } });
@@ -35,7 +48,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       ]);
 
       const ownerPage = await openPage(ownerCtx);
-      await loginViaUi(ownerPage, 'owner', 'admin');
+      await loginViaUi(ownerPage, OWNER_USER, OWNER_PASSWORD);
 
       await createRoleViaUi(ownerPage, 'B4-Cashier', [
         ['sales', 'menu.read'],
@@ -98,9 +111,9 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         ['people', 'incident.write'],
       ]);
 
-      await createUserViaUi(ownerPage, 'b4-cashier', 'B4 Cashier', 'B4Pass!1234', 'B4-Cashier');
-      await createUserViaUi(ownerPage, 'b4-manager', 'B4 Manager', 'B4Pass!1234', 'B4-Manager');
-      await createUserViaUi(ownerPage, 'b4-hr', 'B4 HR', 'B4Pass!1234', 'B4-HR');
+      await createUserViaUi(ownerPage, 'b4-cashier', 'B4 Cashier', OPERATOR_PASSWORD, 'B4-Cashier');
+      await createUserViaUi(ownerPage, 'b4-manager', 'B4 Manager', OPERATOR_PASSWORD, 'B4-Manager');
+      await createUserViaUi(ownerPage, 'b4-hr', 'B4 HR', OPERATOR_PASSWORD, 'B4-HR');
 
       const regBtn = ownerPage.getByRole('button', { name: 'Create register' });
       await expect(regBtn).toBeEnabled({ timeout: 10_000 });
@@ -110,13 +123,13 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await expect(ownerPage.getByText('Register created on server.')).toBeVisible();
 
       const cashierPage = await openPage(cashierCtx);
-      await loginViaUi(cashierPage, 'b4-cashier', 'B4Pass!1234');
+      await loginViaUi(cashierPage, 'b4-cashier', OPERATOR_PASSWORD);
       await issueAndPairViaUi(ownerPage, cashierPage, 'b4-cashier', 'B4 Tablet');
 
       const managerPage = await openPage(managerCtx);
-      await loginViaUi(managerPage, 'b4-manager', 'B4Pass!1234');
+      await loginViaUi(managerPage, 'b4-manager', OPERATOR_PASSWORD);
       const hrPage = await openPage(hrCtx);
-      await loginViaUi(hrPage, 'b4-hr', 'B4Pass!1234');
+      await loginViaUi(hrPage, 'b4-hr', OPERATOR_PASSWORD);
 
       // Seed stock (20 Coffee Beans @ ₱1.00) + Americano (₱100.00) + Recipe Binding.
       await managerPage.goto(`${BASE_URL}/#/erp`);
