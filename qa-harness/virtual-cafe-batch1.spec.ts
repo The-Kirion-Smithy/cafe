@@ -90,6 +90,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
         ['sales', 'close-review'],
         ['sales', 'approve-close'],
         ['sales', 'evidence-resolve'],
+        ['sales', 'approve_void'],
         ['erp', 'approve_purchase'],
         ['erp', 'approve_finance'],
         ['erp', 'stock_read'],
@@ -203,6 +204,22 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       expect(blindRes.status).toBe(200);
       expect(JSON.stringify(blindRes.body)).not.toContain('expectedCentavos');
 
+      const managerPage = await openPage(managerCtx);
+      await loginViaUi(managerPage, 'b1-manager', OPERATOR_PASSWORD);
+
+      const voidApprovalId = randomUuid();
+      const approveVoidRes = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'approve_void', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: {
+          saleId: orderA.saleId,
+          saleVersion: orderA.version,
+          exchangeId: '00000000-0000-0000-0000-000000000000',
+          approvalId: voidApprovalId,
+          reason: 'Customer cancelled before payment',
+        },
+      });
+      expect(approveVoidRes.status).toBe(200);
+
       const voidRes = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'void-unpaid', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: {
@@ -214,6 +231,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
           },
           saleId: orderA.saleId,
           saleVersion: orderA.version,
+          approvalId: voidApprovalId,
           reason: 'Customer cancelled before payment',
         },
       });
@@ -245,8 +263,6 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 1 Extension (VQ09-VQ13)', () => {
       await expect(kitchenPage.getByText('No qualified tickets returned.')).toBeVisible();
 
       // 6. Independent Manager confirms GCASH evidence in pure #/owner UI.
-      const managerPage = await openPage(managerCtx);
-      await loginViaUi(managerPage, 'b1-manager', OPERATOR_PASSWORD);
       await managerPage.goto(`${BASE_URL}/#/owner`);
       const evPanel = managerPage.getByRole('region', { name: 'Independent payment evidence review' });
       await expect(evPanel).toContainText('GCASH-B1-001');
