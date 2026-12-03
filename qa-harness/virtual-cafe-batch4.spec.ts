@@ -310,7 +310,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       ]);
 
       // 1. Create employee record for b4-cashier, save roster, read my-attendance, record incident.
-      const cashierId = querySql(`SELECT "Id" FROM users WHERE "Username"='b4-cashier';`);
+      const cashierId = querySql(`SELECT "Id" FROM "Users" WHERE "Username"='b4-cashier';`);
       const empId = randomUuid();
       const empRes = await postBusinessApi(hrCtx, BRANCH_ID, 'people', 'employee-save', {
         sourceId: randomUuid(),
