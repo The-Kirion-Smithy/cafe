@@ -360,3 +360,152 @@ test('actual integrated full-day operator and ledger reconciliation',async({brow
  });
  }finally{await Promise.allSettled(sessions.map(s=>s.context.close()));}
 });
+
+
+// This opt-in selects a test, not an application capability. Run the alternate
+// scenario only on the separately authorized isolated test build with the
+// reviewed source gate enabled; the ordinary production candidate stays closed.
+for(const alternate of [false,true]){
+ test(alternate?'actual alternate-unit UI and exact replay (controlled qualification only)':'actual fractional single and grouped receipts C03-A with closed unit gate',async({browser},info)=>{
+  if(alternate)test.skip(process.env.CAFE_QUALIFY_ALTERNATE_UNITS!=='1','Requires separately authorized enabled test build and exact W02 host; never opens the application gate');
+  if(process.env.CAFE_REQUIRE_BUSINESS!=='1')throw new Error('Actual synthetic HTTPS business host required');
+  test.setTimeout(300000);
+  const sessions:Awaited<ReturnType<typeof login>>[]=[];
+  const tag='UOM-'+Date.now()+'-'+(alternate?'ALT':'BASE');
+  const combo=(p:Page,label:string)=>p.getByRole('combobox',{name:label,exact:true});
+  const input=(p:Page,label:string)=>p.getByLabel(label,{exact:true});
+  const button=(p:Page,label:string)=>p.getByRole('button',{name:label,exact:true});
+  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const part=(k:string)=>parts.find(x=>x.type===k)?.value??'';
+  const day=part('year')+'-'+part('month')+'-'+part('day');
+  try{
+   const owner=await login(browser,process.env.CAFE_TEST_OWNER_USERNAME,process.env.CAFE_TEST_OWNER_PASSWORD);sessions.push(owner);
+   const buyer=await login(browser,process.env.CAFE_TEST_BUYER_USERNAME,process.env.CAFE_TEST_OPERATOR_PASSWORD);sessions.push(buyer);
+   const o=owner.page,b=buyer.page;
+   await o.goto('/#/erp');await b.goto('/#/erp');
+   const branch=await o.getByLabel('Authorized branch').inputValue();
+   expect(await b.getByLabel('Authorized branch').inputValue()).toBe(branch);
+   const root='/api/v1/qualification/branches/'+branch+'/erp/';
+   const get=async(p:Page,path:string)=>{const res=await p.request.get(root+path);expect(res.status(),path).toBe(200);return res.json();};
+   const choose=async(p:Page,label:string,value:string)=>{const pick=combo(p,label);await expect(pick.locator('option').filter({hasText:/./}).and(pick.locator('option[value="'+value+'"]'))).toHaveCount(1);await pick.selectOption(value);};
+   const submit=async(p:Page,action:string,label:string,status=200)=>{
+    const pending=p.waitForResponse(x=>new URL(x.url()).pathname===root+action&&x.request().method()==='POST');
+    await button(p,label).click();const res=await pending;expect(res.status(),action).toBe(status);
+    return {body:res.request().postDataJSON(),receipt:await res.json()};
+   };
+   const stable=async()=>{const result:Record<string,unknown>={};for(const path of ['stock','purchase-requests','purchase-orders','receiving-reports','purchase-batches','journals','recipes'])result[path]=await get(o,path);return result;};
+   // No mocked responses: forward the exact request to the real server,
+   // drop only its successful response, reload, and replay through the real UI.
+   const mutate=async(p:Page,action:string,label:string)=>{
+    if(!alternate)return submit(p,action,label);
+    let original:string|null=null,body:any,receipt:any,committed=0,requests=0;
+    const pattern='**/erp/'+action;
+    await p.route(pattern,async route=>{
+     requests++;original=route.request().postData();body=route.request().postDataJSON();
+     const real=await route.fetch();committed=real.status();receipt=await real.json();await route.abort('failed');
+    });
+    try{await button(p,label).click();await expect(p.getByText('Commit status uncertain',{exact:true})).toBeVisible();expect(committed,action).toBe(200);expect(requests).toBe(1);expect(original).toBeTruthy();}
+    finally{await p.unroute(pattern);}
+    const before=await stable();await p.reload();await expect(p.getByText('Commit status uncertain',{exact:true})).toBeVisible();
+    const pending=p.waitForResponse(x=>new URL(x.url()).pathname===root+action&&x.request().method()==='POST');
+    await button(p,'Recheck exact request').click();const replay=await pending;
+    expect(replay.status()).toBe(200);expect(replay.request().postData()).toBe(original);
+    expect(await replay.json()).toMatchObject({replayed:true,result:receipt.result});
+    await expect(p.getByText('Existing server receipt',{exact:true})).toBeVisible();
+    expect(await stable()).toEqual(before);
+    await p.screenshot({path:info.outputPath('uom-replay-'+action+'-'+body.command.sourceId+'.png'),fullPage:true});
+    return {body,receipt};
+   };
+   const selectUnit=async(p:Page,label:string,unit:string)=>{
+    const control=combo(p,label);
+    await expect(control.locator('option')).toHaveCount(2);
+    await expect(control.locator('option').nth(1)).toHaveAttribute('value',unit);
+    if(alternate){await expect(control).toBeEnabled();await control.selectOption(unit);}
+    else{await expect(control).toBeDisabled();await expect(control).toHaveValue('');}
+   };
+   const entered=(quantity:number,unit:string)=>alternate?{quantity,unit}:{quantity};
+   const assertEntered=(command:any,quantity:number,unit:string)=>{expect(command).toMatchObject(entered(quantity,unit));if(!alternate)expect(command).not.toHaveProperty('unit');};
+   await button(o,'New location').click();await input(o,'Location name').fill(tag+' shelf');
+   const loc=await submit(o,'location','Save location');const locationId=loc.body.command.locationId;
+   const entries=alternate?[{base:'g',unit:'kg',factor:1000},{base:'ml',unit:'L',factor:1000},{base:'each',unit:'piece',factor:1}]:[{base:'g',unit:'kg',factor:1},{base:'ml',unit:'L',factor:1}];
+   const items:{itemId:string;name:string;base:string;unit:string;factor:number;key:string}[]=[];
+   for(const entry of entries){
+    const name=tag+' '+entry.base;
+    await button(o,'New ingredient or item').click();await input(o,'Item name').fill(name);await combo(o,'Base unit').selectOption(entry.base);
+    const saved=await submit(o,'item','Save item');const itemId=saved.body.command.itemId;
+    await choose(o,'Location',locationId);await choose(o,'Inventory item',itemId);
+    await submit(o,'stock-key','Create stock balance');items.push({...entry,itemId,name,key:locationId+'/'+itemId});
+   }
+   await refresh(b);
+   const suppliers=await get(o,'parties');const supplier=suppliers.find((x:any)=>x.name==='Synthetic supplier'&&x.active===true&&x.supplier===true);
+   expect(supplier).toBeTruthy();const supplierId=supplier.partyId;
+   if(alternate){
+    await button(o,'New recipe').click();await input(o,'Recipe name').fill(tag+' recipe');await input(o,'Yield').fill('1');await input(o,'Minimum sale increment').fill('1');
+    for(const item of items){await choose(o,'Ingredient',item.itemId);await selectUnit(o,'Ingredient entered unit',item.unit);await input(o,'Ingredient quantity').fill('1');await button(o,'Add ingredient').click();await expect(o.getByRole('region',{name:'Recipes',exact:true}).getByText(item.name+' · 1 '+item.unit,{exact:true})).toBeVisible();}
+    const published=await mutate(o,'recipe-version','Publish immutable recipe version');
+    expect(published.body.command.ingredients).toEqual(items.map(item=>({itemId:item.itemId,quantity:1,unit:item.unit})));
+    const recipes=await get(o,'recipes');const recipe=recipes.find((x:any)=>x.versionId===published.body.command.versionId);
+    expect(recipe.ingredients).toEqual(expect.arrayContaining(items.map(item=>expect.objectContaining({itemId:item.itemId,quantity:item.factor}))));
+    expect(recipe.ingredients).toHaveLength(items.length);
+   }
+   const ordered=alternate?3:0.3,partial=alternate?2:0.2,final=alternate?1:0.1,over=alternate?2:0.100001;
+   const orders=async()=>get(o,'purchase-orders');
+   const orderRow=async(id:string)=>(await orders()).find((x:any)=>x.orderId===id);
+   const receiptRows=async(ids:string[])=>(await get(o,'receiving-reports')).filter((x:any)=>ids.includes(x.orderId));
+   const assertOrder=async(id:string,quantity:number,value:number)=>{await expect.poll(async()=>await orderRow(id)).toMatchObject({receivedQuantity:quantity,receivedCentavos:value,totalCentavos:300});};
+   const refusal=async(p:Page,action:string,label:string)=>{
+    const before=await stable();const refused=await submit(p,action,label,409);expect(refused.receipt.code).toBe('state_conflict');
+    expect(await stable()).toEqual(before);await expect(p.getByText('Refresh and review the refused command before proceeding.',{exact:true})).toBeVisible();await p.reload();
+   };
+   for(const item of alternate?items:items.slice(0,1)){
+    await choose(b,'Supplier',supplierId);await choose(b,'Purchase stock balance',item.key);await selectUnit(b,'Purchase request unit',item.unit);
+    await input(b,'Purchase request quantity').fill(String(ordered));await input(b,'Request budget (PHP)').fill('3');
+    const pr=await mutate(b,'purchase-request','Create purchase request');assertEntered(pr.body.command,ordered,item.unit);
+    const requestId=pr.body.command.requestId;
+    expect((await get(o,'purchase-requests')).find((x:any)=>x.requestId===requestId)).toMatchObject({quantity:alternate?3*item.factor:0.3,ceilingCentavos:300});
+    await choose(b,'Purchase request',requestId);await expect(button(b,'Approve request')).toBeDisabled();
+    await refresh(o);await choose(o,'Purchase request',requestId);const approved=await submit(o,'approve-purchase','Approve request');expect(approved.body.command).not.toHaveProperty('unit');
+    await refresh(b);await choose(b,'Purchase request',requestId);await input(b,'Agreed order total (PHP)').fill('3');
+    const po=await submit(b,'purchase-order','Issue purchase order');expect(po.body.command).not.toHaveProperty('unit');const orderId=po.body.command.orderId;
+    expect(await orderRow(orderId)).toMatchObject({orderedQuantity:alternate?3*item.factor:0.3,totalCentavos:300});
+    const fillReceipt=async(q:number)=>{await choose(b,'Purchase order',orderId);await selectUnit(b,'Receiving entered unit',item.unit);await input(b,'Receiving quantity').fill(String(q));await input(b,'Receiving business date').fill(day);};
+    await fillReceipt(partial);const first=await mutate(b,'receiving-report','Receive against purchase order');assertEntered(first.body.command,partial,item.unit);
+    await assertOrder(orderId,alternate?2*item.factor:0.2,200);
+    await fillReceipt(over);await refusal(b,'receiving-report','Receive against purchase order');
+    await fillReceipt(final);const last=await mutate(b,'receiving-report','Receive against purchase order');assertEntered(last.body.command,final,item.unit);
+    await assertOrder(orderId,alternate?3*item.factor:0.3,300);
+    const rr=await receiptRows([orderId]);expect(rr).toHaveLength(2);expect(rr).toEqual(expect.arrayContaining([expect.objectContaining({receiptId:first.body.command.receiptId,quantity:alternate?2*item.factor:0.2,costCentavos:200}),expect.objectContaining({receiptId:last.body.command.receiptId,quantity:alternate?item.factor:0.1,costCentavos:100})]));
+   }
+   await refresh(b);await choose(b,'Batch supplier',supplierId);
+   for(const item of items){await choose(b,'Batch stock item',item.key);await selectUnit(b,'Batch line unit',item.unit);await input(b,'Batch line quantity').fill(String(ordered));await input(b,'Batch line ceiling (PHP)').fill('3');await button(b,'Add purchase line').click();}
+   const batch=await mutate(b,'purchase-batch-request','Create purchase batch');
+   expect(batch.body.command.lines).toHaveLength(items.length);
+   for(let i=0;i<items.length;i++)assertEntered(batch.body.command.lines[i],ordered,items[i].unit);
+   const requestBatchId=batch.body.command.batchId;await refresh(o);await choose(o,'Purchase batch',requestBatchId);
+   const approval=await submit(o,'purchase-batch-approve','Approve entire batch');for(const line of approval.body.command.lines)expect(line).not.toHaveProperty('unit');
+   await refresh(b);await choose(b,'Purchase batch',requestBatchId);
+   const amounts=b.getByLabel(/Agreed amount \(PHP\)/);await expect(amounts).toHaveCount(items.length);for(const field of await amounts.all())await field.fill('3');
+   const orderBatch=await submit(b,'purchase-batch-order','Issue complete purchase order batch');
+   for(const line of orderBatch.body.command.lines)expect(line).not.toHaveProperty('unit');
+   const batchId=orderBatch.body.command.batchId;
+   const orderIds=orderBatch.body.command.lines.map((line:any)=>line.orderId);
+   for(let i=0;i<items.length;i++)expect(await orderRow(orderIds[i])).toMatchObject({itemId:items[i].itemId,orderedQuantity:alternate?3*items[i].factor:0.3,totalCentavos:300});
+   const fillBatch=async(quantities:number[])=>{await choose(b,'Purchase batch',batchId);for(let i=0;i<items.length;i++){const item=items[i];const label=item.name+' · '+tag+' shelf';await selectUnit(b,'Receiving unit · '+label,item.unit);await input(b,'Receive quantity · '+label+' · '+item.base).fill(String(quantities[i]));}await input(b,'Receipt batch business date').fill(day);};
+   await fillBatch(items.map(()=>partial));const firstBatch=await mutate(b,'purchase-batch-receive','Receive selected batch lines');
+   for(let i=0;i<items.length;i++){assertEntered(firstBatch.body.command.lines[i],partial,items[i].unit);await assertOrder(orderIds[i],alternate?2*items[i].factor:0.2,200);}
+   // Valid line first, invalid later: real server must refuse the entire batch.
+   await fillBatch(items.map((_,i)=>i===items.length-1?over:final));await refusal(b,'purchase-batch-receive','Receive selected batch lines');
+   await fillBatch(items.map(()=>final));const finalBatch=await mutate(b,'purchase-batch-receive','Receive selected batch lines');
+   for(let i=0;i<items.length;i++){
+    assertEntered(finalBatch.body.command.lines[i],final,items[i].unit);
+    await assertOrder(orderIds[i],alternate?3*items[i].factor:0.3,300);
+    const rr=await receiptRows([orderIds[i]]);expect(rr).toHaveLength(2);
+    expect(rr).toEqual(expect.arrayContaining([expect.objectContaining({quantity:alternate?2*items[i].factor:0.2,costCentavos:200}),expect.objectContaining({quantity:alternate?items[i].factor:0.1,costCentavos:100})]));
+    const stock=(await get(o,'stock')).find((row:any)=>row.itemId===items[i].itemId&&row.locationId===locationId);
+    const receivedTwice=alternate||i===0;
+    expect(stock).toMatchObject({onHand:alternate?(receivedTwice?6:3)*items[i].factor:receivedTwice?0.6:0.3,valueCentavos:receivedTwice?600:300});
+   }
+   await choose(b,'Purchase batch',batchId);await b.screenshot({path:info.outputPath('uom-completed-batch.png'),fullPage:true});
+  }finally{await Promise.allSettled(sessions.map(s=>s.context.close()));}
+ });
+}
