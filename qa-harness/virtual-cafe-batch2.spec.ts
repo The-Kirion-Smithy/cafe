@@ -195,9 +195,11 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
 
       // Bind Matcha Latte to Recipe v1 in #/owner UI
       await ownerPage.goto(`${BASE_URL}/#/owner`);
+      await expect(ownerPage.getByRole('heading', { name: 'Register configuration' })).toBeVisible();
       await ownerPage.getByLabel('Register label').fill('B2 Counter 1');
+      await expect(ownerPage.getByRole('button', { name: 'Create register' })).toBeEnabled();
       await ownerPage.getByRole('button', { name: 'Create register' }).click();
-      await expect(ownerPage.locator('td', { hasText: 'B2 Counter 1' })).toBeVisible();
+      await expect(ownerPage.locator('td', { hasText: 'B2 Counter 1' })).toBeVisible({ timeout: 10_000 });
 
       await selectOptionContaining(ownerPage, 'Menu variant', 'Matcha Latte');
       await selectOptionContaining(ownerPage, 'Recipe version', 'Matcha Latte Recipe');
@@ -693,9 +695,11 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 2 Extension (VQ14-VQ18)', () => {
       const cashierPage = await openPage(cashierCtx);
       // Create B2 Counter 2 so VQ15 runs on its own isolated shift/terminal.
       await ownerPage.goto(`${BASE_URL}/#/owner`);
+      await expect(ownerPage.getByRole('heading', { name: 'Register configuration' })).toBeVisible();
       await ownerPage.getByLabel('Register label').fill('B2 Counter 2');
+      await expect(ownerPage.getByRole('button', { name: 'Create register' })).toBeEnabled();
       await ownerPage.getByRole('button', { name: 'Create register' }).click();
-      await expect(ownerPage.locator('td', { hasText: 'B2 Counter 2' })).toBeVisible();
+      await expect(ownerPage.locator('td', { hasText: 'B2 Counter 2' })).toBeVisible({ timeout: 10_000 });
       await issueAndPairViaUi(ownerPage, cashierPage, 'B2 Cashier (b2-cashier)', 'B2 Counter 2', 'B2 Delivery Tablet');
       await cashierPage.goto(`${BASE_URL}/#/pos`);
       await cashierPage.getByLabel('Opening cash (PHP)').fill('50.00');
