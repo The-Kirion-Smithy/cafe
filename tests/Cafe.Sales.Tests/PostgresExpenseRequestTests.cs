@@ -1,0 +1,50 @@
+#if SALES_PLATFORM && CAFE_BOOKING_STOCK
+using Cafe.Api.Modules.Sales;
+using Cafe.Api.Platform;
+using Xunit;
+namespace Cafe.Sales.Tests;
+
+public sealed partial class PostgresSalesTests
+{
+    [Fact]
+    public async Task Expense_request_approval_is_not_cash_and_original_execution_posts_once()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var category=Id();var categoryRequest=new SalesRequest(category,Id().ToString("N"));
+        await f.Call("approve-cash-operation",(s,a)=>s.PublishExpenseCategoryAsync(a,categoryRequest,new(category,category,"Supplies")),f.Manager);
+        var request=Request();var expense=Id();
+        var submit=new SubmitExpenseRequest(request.SourceId,expense,f.At(1),category,250,"Cleaning supplies","synthetic-receipt");
+        await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,request,submit));
+        Assert.True((await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,request,submit))).Replayed);
+        await f.Sql("""INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'sales','approve-cash-operation')""",("id",Id()),("actor",f.Cashier));
+        var self=Request();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("approve-cash-operation",(s,a)=>s.DecideExpenseRequestAsync(a,self,new(self.SourceId,expense,1,Id(),true,"Self"),new())));
+        var decision=Request();var approval=Id();var context=new ApprovalContext();
+        var approve=new DecideExpenseRequest(decision.SourceId,expense,1,approval,true,"Receipt checked");
+        await f.Call("approve-cash-operation",(s,a)=>s.DecideExpenseRequestAsync(a,decision,approve,context),f.Manager,approval:context);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND posting_type='cash_expense'"));
+        Assert.Equal("Approved",Assert.Single(await f.Expenses()).State);
+        var reason=await f.Scalar<string>("SELECT reason FROM sales_expense_request WHERE branch_id=@b AND request_id=@id",("id",expense));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),expense,"Expense",251,approval,reason))));
+        await f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(1),expense,"Expense",250,approval,reason)));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        var completion=Request();
+        Task<MutationOutcome> Finish()=>f.Call("drawer-operation-complete",(s,a)=>s.CompleteDrawerOperationAsync(a,completion,new(f.At(2),expense)));
+        Assert.NotNull(Read<DrawerOperationView>(await Finish()).JournalId);Assert.True((await Finish()).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b AND source_id=@id AND amount_centavos=250 AND direction=-1",("id",expense)));
+        Assert.Equal(250m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Expense)));
+        Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b"));
+
+        var rejectId=Id();var r=Request();await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,r,submit with{SourceId=r.SourceId,RequestId=rejectId,Custody=f.At(3)}));
+        var reject=Request();await f.Call("approve-cash-operation",(s,a)=>s.DecideExpenseRequestAsync(a,reject,new(reject.SourceId,rejectId,3,null,false,"Unsupported expense"),new()),f.Manager);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("drawer-operation-intent",(s,a)=>s.BeginDrawerOperationAsync(a,Request(),new(f.At(3),rejectId,"Expense",250,approval,reason))));
+        var withdrawn=Id();var w=Request();await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,w,submit with{SourceId=w.SourceId,RequestId=withdrawn,Custody=f.At(3)}));
+        var withdraw=Request();await f.Call("drawer-operation-complete",(s,a)=>s.WithdrawExpenseRequestAsync(a,withdraw,new(withdraw.SourceId,withdrawn,f.At(3),"No longer required")));
+        Assert.Equal("Executed",(await f.Expenses()).Single(x=>x.RequestId==expense).State);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_decision WHERE branch_id=@b AND kind='Rejected'"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_decision WHERE branch_id=@b AND kind='Withdrawn'"));
+    }
+}
+#endif

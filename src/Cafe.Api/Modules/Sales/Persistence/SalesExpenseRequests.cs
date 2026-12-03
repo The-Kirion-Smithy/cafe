@@ -1,0 +1,128 @@
+using System.Text.Json;
+using Cafe.Api.Platform;
+namespace Cafe.Api.Modules.Sales;
+
+public sealed record ExpenseCategoryCommand(Guid SourceId,Guid CategoryId,string Name);
+public sealed record RetireExpenseCategory(Guid SourceId,Guid CategoryId);
+public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,Guid CategoryId,long AmountCentavos,string Description,string EvidenceReference);
+public sealed record DecideExpenseRequest(Guid SourceId,Guid RequestId,long ShiftVersion,Guid? ApprovalId,bool Approve,string Reason);
+public sealed record WithdrawExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,string Reason);
+public sealed record ExpenseCategoryRow(Guid CategoryId,string Name,bool Retired);
+public sealed record ExpenseRequestRow(Guid RequestId,Guid CategoryId,string Category,Guid ShiftId,long ShiftVersion,Guid RequestedBy,long AmountCentavos,string Description,string EvidenceReference,string MovementReason,string State,Guid? ApprovalId,Guid? JournalId);
+
+public sealed partial class SalesTransactions
+{
+    private static void ExpenseRequestsEnabled()
+    {
+#if !CAFE_QUALIFICATION_BUSINESS
+        throw new InvalidOperationException("Expense requests require the development/qualification profile");
+#endif
+    }
+    // Existing execution privilege is required even for submission. Distinct receipt operation names
+    // keep request metadata separate from the original physical intent/completion protocol.
+    private Task<MutationOutcome> RunExpense<T>(BranchScope scope,SalesRequest r,string permission,string operation,Guid resource,T command,Func<PlatformWork,Sql,CancellationToken,Task<object>> effect,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(scope.Feature!="sales"||scope.Action!=permission)throw new UnauthorizedAccessException();
+        return tx.ExecuteMutationAsync(scope,new(operation,r.Key,Id(r.SourceId),Id(resource).ToString("D"),Digest(command)),async(w,t)=>{
+            var result=await effect(w,new Sql(w,t),t);
+            w.AppendAudit("sales."+operation,resource.ToString("D"),"Expense workflow metadata; physical effects use original drawer authority",r.SourceId.ToString("D"));
+            await w.AppendEventAsync("sales."+operation,JsonSerializer.Serialize(new{resourceId=resource},Json),t);
+            return JsonSerializer.Serialize(result,Json);
+        },ct);
+    }
+    public Task<MutationOutcome> PublishExpenseCategoryAsync(BranchScope scope,SalesRequest r,ExpenseCategoryCommand c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"approve-cash-operation","expense-category",c.CategoryId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId&&c.SourceId==c.CategoryId,"Source-bound category required");
+            var name=Bounded(c.Name,160);
+            await s.Change("INSERT INTO sales_expense_category(branch_id,category_id,name,actor) VALUES(@b,@id,@name,@actor)",("id",c.CategoryId),("name",name),("actor",s.Actor));
+            return new{c.CategoryId,name};
+        },ct);
+    public Task<MutationOutcome> RetireExpenseCategoryAsync(BranchScope scope,SalesRequest r,RetireExpenseCategory c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"approve-cash-operation","retire-expense-category",c.CategoryId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId,"Source identity required");
+            await s.Change("INSERT INTO sales_expense_category_retirement(branch_id,category_id,source_id,actor) VALUES(@b,@id,@source,@actor)",("id",Id(c.CategoryId)),("source",r.SourceId),("actor",s.Actor));
+            return new{c.CategoryId,state="Retired"};
+        },ct);
+    public Task<MutationOutcome> SubmitExpenseRequestAsync(BranchScope scope,SalesRequest r,SubmitExpenseRequest c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"drawer-operation-complete","expense-request",c.RequestId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId&&c.AmountCentavos>0,"Source and positive amount required");
+            var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id) OR EXISTS(SELECT 1 FROM sales_approval_context WHERE branch_id=@b AND operation_id=@id)",x=>x.GetBoolean(0),("id",c.RequestId)),"Expense submission must precede approval and physical intent");
+            var category=await s.One("SELECT c.name FROM sales_expense_category c LEFT JOIN sales_expense_category_retirement r USING(branch_id,category_id) WHERE c.branch_id=@b AND c.category_id=@id AND r.category_id IS NULL",x=>x.GetString(0),("id",Id(c.CategoryId)));
+            var description=Bounded(c.Description,160);var evidence=Bounded(c.EvidenceReference,160);
+            var reason=Reason(category+": "+description+" [ref: "+evidence+"]");
+            await s.Change("INSERT INTO sales_expense_request(branch_id,request_id,category_id,shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,description,evidence_reference,reason) VALUES(@b,@id,@category,@shift,@epoch,@terminal,@actor,@amount,@description,@evidence,@reason)",
+                ("id",c.RequestId),("category",c.CategoryId),("shift",sh.Id),("epoch",sh.Epoch),("terminal",sh.Terminal),("actor",s.Actor),("amount",c.AmountCentavos),("description",description),("evidence",evidence),("reason",reason));
+            return new{c.RequestId,state="Pending"};
+        },ct);
+    private sealed record Expense(Guid Shift,long Epoch,Guid Terminal,Guid Requester,long Amount,string Reason);
+    private static Task<Expense> ExpenseBy(Sql s,Guid request)=>s.One("SELECT shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,reason FROM sales_expense_request WHERE branch_id=@b AND request_id=@id",
+        x=>new Expense(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2),x.GetGuid(3),x.GetInt64(4),x.GetString(5)),("id",Id(request)));
+    public Task<MutationOutcome> DecideExpenseRequestAsync(BranchScope scope,SalesRequest r,DecideExpenseRequest c,ApprovalContext approval,CancellationToken ct=default)=>
+        RunExpense(scope,r,"approve-cash-operation","expense-decision",c.RequestId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId,"Source identity required");
+            if(c.Approve!=c.ApprovalId.HasValue)throw new ArgumentException("Approval identity required only for approval");
+            var request=await ExpenseBy(s,c.RequestId);var sh=await ShiftBy(s,request.Shift);
+            Must(request.Requester!=s.Actor&&sh.Cashier==request.Requester&&sh.Epoch==request.Epoch&&sh.Terminal==request.Terminal&&sh.State=="Open"&&sh.Version==c.ShiftVersion,"Independent current custody decision required");
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id) OR EXISTS(SELECT 1 FROM sales_expense_decision WHERE branch_id=@b AND request_id=@id AND kind IN ('Rejected','Withdrawn'))",x=>x.GetBoolean(0),("id",c.RequestId)),"Expense already terminal or in physical execution");
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_decision d JOIN sales_approval a USING(branch_id,approval_id) JOIN sales_approval_context c USING(branch_id,approval_id) WHERE d.branch_id=@b AND d.request_id=@id AND a.expires_at>now() AND a.consumed_at IS NULL AND c.shift_version=@version)",x=>x.GetBoolean(0),("id",c.RequestId),("version",sh.Version)),"Live approval already exists");
+            if(c.Approve)
+            {
+                await ApproveDrawerOperationCore(s,new(sh.Id,sh.Version,c.RequestId,"Expense",request.Amount,Id(c.ApprovalId??Guid.Empty),request.Reason));
+                approval.Pending=new(c.ApprovalId!.Value,sh.Id,sh.Version,request.Reason,c.RequestId,"Expense",request.Amount);
+            }
+            await s.Change("INSERT INTO sales_expense_decision(branch_id,source_id,request_id,kind,approval_id,actor,reason) VALUES(@b,@source,@id,@kind,@approval,@actor,@reason)",
+                ("source",r.SourceId),("id",c.RequestId),("kind",c.Approve?"Approved":"Rejected"),("approval",c.Approve?c.ApprovalId:null),("actor",s.Actor),("reason",Bounded(c.Reason,160)));
+            return new{c.RequestId,state=c.Approve?"Approved":"Rejected",approvalId=c.Approve?c.ApprovalId:null};
+        },ct);
+    public Task<MutationOutcome> WithdrawExpenseRequestAsync(BranchScope scope,SalesRequest r,WithdrawExpenseRequest c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"drawer-operation-complete","expense-withdrawal",c.RequestId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId,"Source identity required");var sh=await Own(s,c.Custody);var request=await ExpenseBy(s,c.RequestId);
+            Must(request.Requester==s.Actor&&request.Shift==sh.Id&&request.Epoch==sh.Epoch&&request.Terminal==sh.Terminal,"Original request custody required");
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_decision WHERE branch_id=@b AND request_id=@id) OR EXISTS(SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id)",x=>x.GetBoolean(0),("id",c.RequestId)),"Only undecided requests may be withdrawn");
+            await s.Change("INSERT INTO sales_expense_decision(branch_id,source_id,request_id,kind,approval_id,actor,reason) VALUES(@b,@source,@id,'Withdrawn',NULL,@actor,@reason)",("source",r.SourceId),("id",c.RequestId),("actor",s.Actor),("reason",Bounded(c.Reason,160)));
+            return new{c.RequestId,state="Withdrawn"};
+        },ct);
+    private static async Task RequireExpenseRequestApproval(Sql s,Shift sh,Guid operation,Guid approval,string kind,long amount,string reason)
+    {
+#if CAFE_QUALIFICATION_BUSINESS
+        if(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_request WHERE branch_id=@b AND request_id=@id)",x=>x.GetBoolean(0),("id",operation)))return;
+        var request=await ExpenseBy(s,operation);
+        Must(kind=="Expense"&&request.Shift==sh.Id&&request.Epoch==sh.Epoch&&request.Terminal==sh.Terminal&&request.Requester==s.Actor&&request.Amount==amount&&request.Reason==reason,"Exact original expense request required");
+        Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_decision WHERE branch_id=@b AND request_id=@id AND kind='Approved' AND approval_id=@approval) AND NOT EXISTS(SELECT 1 FROM sales_expense_decision WHERE branch_id=@b AND request_id=@id AND kind IN ('Rejected','Withdrawn'))",x=>x.GetBoolean(0),("id",operation),("approval",approval)),"Expense request not approved for this intent");
+#else
+        await Task.CompletedTask;
+#endif
+    }
+    public Task<List<ExpenseCategoryRow>> ExpenseCategoriesAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
+        if(limit is <1 or >100||offset<0)throw new ArgumentException("Valid page required");
+        return new Sql(w,ct).Read("SELECT c.category_id,c.name,r.category_id IS NOT NULL FROM sales_expense_category c LEFT JOIN sales_expense_category_retirement r USING(branch_id,category_id) WHERE c.branch_id=@b ORDER BY c.name,c.category_id LIMIT @limit OFFSET @offset",x=>new ExpenseCategoryRow(x.GetGuid(0),x.GetString(1),x.GetBoolean(2)),("limit",limit),("offset",offset));
+    }
+    public Task<List<ExpenseRequestRow>> ExpenseRequestsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
+        if(limit is <1 or >100||offset<0)throw new ArgumentException("Valid page required");
+        return new Sql(w,ct).Read("""
+            SELECT r.request_id,r.category_id,c.name,r.shift_id,sh.version,r.requested_by,r.amount_centavos,r.description,r.evidence_reference,r.reason,
+              CASE WHEN o.state='Applied' THEN CASE WHEN j.journal_id IS NOT NULL THEN 'Executed' ELSE 'AccountingPending' END
+                WHEN o.state='Pending' THEN 'PhysicalPending' WHEN o.state='Cancelled' THEN 'Cancelled'
+                WHEN d.kind IN ('Rejected','Withdrawn') THEN d.kind WHEN d.kind='Approved' THEN
+                    CASE WHEN a.expires_at>now() AND a.consumed_at IS NULL AND ac.shift_version=sh.version AND sh.state='Open' THEN 'Approved' ELSE 'ApprovalStale' END
+                ELSE 'Pending' END,d.approval_id,j.journal_id
+            FROM sales_expense_request r JOIN sales_expense_category c ON c.branch_id=r.branch_id AND c.category_id=r.category_id
+            JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
+            LEFT JOIN LATERAL (SELECT d.kind,d.approval_id FROM sales_expense_decision d WHERE d.branch_id=r.branch_id AND d.request_id=r.request_id ORDER BY d.created_at DESC,d.source_id DESC LIMIT 1) d ON true
+            LEFT JOIN sales_approval a ON a.branch_id=r.branch_id AND a.approval_id=d.approval_id
+            LEFT JOIN sales_approval_context ac ON ac.branch_id=a.branch_id AND ac.approval_id=a.approval_id
+            LEFT JOIN sales_drawer_operation o ON o.branch_id=r.branch_id AND o.operation_id=r.request_id
+            LEFT JOIN erp_journal j ON j.branch_id=r.branch_id AND j.source_event_id=r.request_id AND j.subject_id=r.request_id AND j.posting_type='cash_expense'
+            WHERE r.branch_id=@b AND (@manager OR r.requested_by=@actor)
+            ORDER BY r.created_at DESC,r.request_id LIMIT @limit OFFSET @offset
+            """,x=>new ExpenseRequestRow(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetInt64(4),x.GetGuid(5),x.GetInt64(6),x.GetString(7),x.GetString(8),x.GetString(9),x.GetString(10),x.IsDBNull(11)?null:x.GetGuid(11),x.IsDBNull(12)?null:x.GetGuid(12)),("manager",w.Scope.Action=="approve-cash-operation"),("actor",w.Scope.ActorId),("limit",limit),("offset",offset));
+    }
+}

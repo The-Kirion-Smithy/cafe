@@ -1,0 +1,8 @@
+# R11 — corrected document-replay source freeze / acceptance HOLD
+Authority Kirch-Nairu 291564617. Sole parent 29f29209d62e284df5dbab92bdec0201df68df9e. R10 immutable a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e; R09 immutable f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39.
+W01 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b tree 1e4162524778916121865b233f2dc5fa30c3f659 (12 paths).
+W02 bd8361058d1cf719e11ea695911914f8cdeaa7e8 tree 10c57993ec9b35cb644dbb2e85ae64017f5c1a61 (31).
+W03 31f1593c7a3a10ca56598dba78791e0c21c4027b tree 611692d5f73691c92011e27ae3d83607fe1efa91 (37).
+W04 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 tree d8b107c43787f07b86af64a77cf8efe1d9c6fc31 (89).
+169 exact disjoint changed paths relative common base, plus manifest. R10 independently verified union 166/166; 11 W04 changes verified against R10 exact old donor, zero collisions/deletions, only rehearsal manifest replaced. No worker source edits.
+R10 fresh raw 46439077661 79/79, 46439077821 advanced named HTTP, jobs141918927104/141918927482 8/8. R01 7281561021 bounded closed P01/P02/P06, D12-U01; P03/P04/P05 partial. W04 final 7281744257: R10 + corrective W04 overlay 79/79,8/8, advanced HTTP/restore, launcher, restricted host, EF and native compile. Actual populated R09 upgrade 46440620234 job141924333962 demonstrated legacy AP/PR issue/replay then 22->23 migration and refusal; legitimate minimized replay and immutable history. Independent final corrective disposition pending; no evidence transferred to exact R11 runtime. W02 final pause 7281524490. C04-S01, revoked driver, postrestore activation, full-day #35, installed native/offline, physical/fiscal/production remain open. No merge/deployment/release.
