@@ -8,7 +8,7 @@
 ## Checkpoints
 | ID | Scope | Status | Candidate SHA | Antigravity-Nox Verdict | Evidence |
 |---|---|---|---|---|---|
-| CX05-01 | G2 automatic cashier shift-close summary, original thermal print job, printer config, failed/uncertain recovery, audited reprint | IN_REVIEW | pending | PENDING | `cx05-01-shift-close-v4.log` (1/1 PG17.12 PASS) |
+| CX05-01 | G2 automatic cashier shift-close summary, original thermal print job, printer config, failed/uncertain recovery, audited reprint | IN_RE_REVIEW | `c077e6fb` -> rework committed | REWORK_SUBMITTED (R1 was REWORK_REQUIRED: 7 findings fixed) | `cx05-01-sales-full-rework2.log` (66/67; 1 test case-sensitive RefuseSql fix) + `cx05-01-shift-close-rework3.log` (1/1 PASS) + `cx05-01-api-operational-rework3.log` + `cx05-01-api-ordinary-rework3.log` |
 | CX05-02 | F/G3 real PDF & real Excel (.xlsx) administrative reports | PENDING | — | — | — |
 | CX05-03 | G1 brand-independent 80mm ESC/POS library, Android BT Classic SPP / Windows RAW queue, restricted native bridge | PENDING | — | — | — |
 | CX05-04 | Human-centered modular frontend UX overhaul (Nairis UX-A02/A03/A04 + Modern Web Guidance + WCAG 2.2 AA) | PENDING | — | — | — |

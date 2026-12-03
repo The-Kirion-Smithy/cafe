@@ -260,37 +260,46 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftCloseSummariesAsync(w,shiftId,limit??50,offset??0,t),ct));
         }));
         e.MapGet("/thermal-print-jobs",(Guid branchId,Guid? terminalId,string? status,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales")??await Access(http,access,branchId,"register.manage",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ThermalPrintJobsAsync(w,terminalId,status,limit??50,offset??0,t),ct));
         }));
-        e.MapPost("/thermal-print-job-report",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ReportPrintOutcome> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+        static async Task<(BranchScope? Scope,Guid? BoundTerminal)> ResolvePrintWriteAsync(HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Guid branchId,bool allowApproveClose,CancellationToken ct)
+        {
+            var sup=await Access(http,access,branchId,"register.manage",ct,"sales")??(allowApproveClose?await Access(http,access,branchId,"approve-close",ct,"sales"):null);
+            if(sup is not null)return (sup,null);
+            var cashier=await Access(http,access,branchId,"close",ct,"sales");
+            if(cashier is null)return (null,null);
+            var bound=await DeviceCustody.ResolveAsync(http,db,cfg,cashier,ct);
+            return bound is Guid term?(cashier,term):(null,null);
+        }
+        e.MapPost("/thermal-print-job-report",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ReportPrintOutcome> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var (scope,bound)=await ResolvePrintWriteAsync(http,access,db,cfg,branchId,true,ct);
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.ReportPrintOutcomeAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var result=await service.ReportPrintOutcomeAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
-        e.MapPost("/thermal-print-job-retry",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RetryPrintJob> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+        e.MapPost("/thermal-print-job-retry",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RetryPrintJob> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var (scope,bound)=await ResolvePrintWriteAsync(http,access,db,cfg,branchId,true,ct);
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.RetryPrintJobAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var result=await service.RetryPrintJobAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
-        e.MapPost("/thermal-print-job-resolve",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ResolveUncertainPrintJob> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+        e.MapPost("/thermal-print-job-resolve",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ResolveUncertainPrintJob> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var (scope,bound)=await ResolvePrintWriteAsync(http,access,db,cfg,branchId,true,ct);
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.ResolveUncertainPrintJobAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var result=await service.ResolveUncertainPrintJobAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
-        e.MapPost("/shift-close-reprint",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestShiftCloseReprint> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+        e.MapPost("/shift-close-reprint",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestShiftCloseReprint> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var (scope,bound)=await ResolvePrintWriteAsync(http,access,db,cfg,branchId,true,ct);
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.RequestShiftCloseReprintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var result=await service.RequestShiftCloseReprintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
-        e.MapPost("/thermal-test-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestThermalTestPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"register.manage",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+        e.MapPost("/thermal-test-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestThermalTestPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var (scope,bound)=await ResolvePrintWriteAsync(http,access,db,cfg,branchId,false,ct);
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.RequestThermalTestPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var result=await service.RequestThermalTestPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
         e.MapGet("/printer-configs",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{

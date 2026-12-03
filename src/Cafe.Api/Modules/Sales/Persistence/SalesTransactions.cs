@@ -406,7 +406,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         else Must(c.ApprovalId is null,"Unexpected approval");
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by) VALUES(@b,@id,@v,now(),@manager)",("id",sh.Id),("v",count.Version),("manager",manager));
         await Bump(s,sh,"Closed");
-        await CreateShiftCloseSummaryAndPrintJobAsync(w,s,sh,count,manager,r.SourceId,Reason(c.Reason),t);
+        await CreateShiftCloseSummaryAndPrintJobAsync(w,s,sh,count,manager,r.SourceId,string.IsNullOrWhiteSpace(c.Reason)?"Balanced shift close":Reason(c.Reason),t);
         return View(sh,"Closed");
     },ct);
 
