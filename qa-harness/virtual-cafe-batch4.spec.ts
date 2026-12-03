@@ -72,6 +72,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         ['sales', 'mixed-reversal-complete'],
         ['sales', 'delivery-rates.read'],
         ['sales', 'delivery.read'],
+        ['sales', 'fulfill'],
         ['sales', 'count'],
         ['sales', 'close'],
         ['people', 'attendance.self'],
@@ -749,7 +750,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         expect(p.status).toBe(200);
         const r = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: p.body.result.version } });
         expect(r.status).toBe(200);
-        const f = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'fulfill', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: r.body.result.version } });
+        const f = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'fulfill', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: r.body.result.version } });
         expect(f.status).toBe(200);
       }
 
