@@ -745,7 +745,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
         const outboxId = querySql(`SELECT outbox_id::text FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${ord.saleId}';`);
         const ack = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'kitchen-ack', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: ord.version, outboxId } });
         expect(ack.status).toBe(200);
-        const p = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: ord.version } });
+        const p = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: ack.body.result.version } });
         expect(p.status).toBe(200);
         const r = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId: ord.saleId, version: p.body.result.version } });
         expect(r.status).toBe(200);

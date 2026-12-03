@@ -437,7 +437,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       const netCashAfterPay = Number(querySql(`SELECT COALESCE(SUM(direction * amount_centavos),0) FROM sales_cash_movement WHERE branch_id='${BRANCH_ID}' AND shift_id='${shiftId}';`));
       expect(netCashAfterPay - netCashBefore).toBe(12000);
 
-      const origJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NULL GROUP BY ej.journal_id, ej.posting_type ORDER BY ej.created_at) j;`));
+      const origJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NULL GROUP BY ej.journal_id, ej.posting_type, ej.created_at ORDER BY ej.created_at) j;`));
       expect(origJournals.length).toBe(2);
       const origJournalIds = origJournals.map((j: any) => j.journal_id).sort();
       expect(origJournals.reduce((s: number, j: any) => s + Number(j.debit_centavos), 0)).toBe(20000);
@@ -500,7 +500,7 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
       expect(querySql(`SELECT quantity::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('20.000000');
       expect(querySql(`SELECT reserved::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('0.000000');
 
-      const revJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, ej.reversal_of, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NOT NULL GROUP BY ej.journal_id, ej.posting_type, ej.reversal_of ORDER BY ej.created_at) j;`));
+      const revJournals = JSON.parse(querySql(`SELECT COALESCE(json_agg(row_to_json(j)),'[]'::json)::text FROM (SELECT ej.journal_id, ej.posting_type, ej.reversal_of, SUM(ejl.debit_centavos) AS debit_centavos, SUM(ejl.credit_centavos) AS credit_centavos FROM erp_journal ej JOIN erp_journal_line ejl USING(branch_id, journal_id) WHERE ej.branch_id='${BRANCH_ID}' AND ej.subject_id='${sale2Id}' AND ej.reversal_of IS NOT NULL GROUP BY ej.journal_id, ej.posting_type, ej.reversal_of, ej.created_at ORDER BY ej.created_at) j;`));
       expect(revJournals.length).toBe(2);
       expect(revJournals.map((j: any) => j.reversal_of).sort()).toEqual(origJournalIds);
       expect(revJournals.reduce((s: number, j: any) => s + Number(j.debit_centavos), 0)).toBe(20000);

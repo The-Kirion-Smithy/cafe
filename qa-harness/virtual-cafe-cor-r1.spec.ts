@@ -302,8 +302,9 @@ test.describe('CAFE-ERP-R1 Corrective Regression Fixtures (COR-DEVICE / COR-ROLE
       // Kitchen ack -> prepare -> ready
       const o3 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
       const outboxId = querySql(`SELECT outbox_id::text FROM sales_ticket WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`);
-      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'kitchen-ack', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o3.version, outboxId } })).status).toBe(200);
-      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o3.version } })).status).toBe(200);
+      const ack = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'kitchen-ack', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o3.version, outboxId } });
+      expect(ack.status).toBe(200);
+      expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'prepare', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: ack.body.result.version } })).status).toBe(200);
       const o4 = (await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`)).json()).find((o: any) => o.saleId === saleId);
       expect((await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'ready', { request: { sourceId: randomUuid(), key: randomUuid() }, command: { saleId, version: o4.version } })).status).toBe(200);
 
