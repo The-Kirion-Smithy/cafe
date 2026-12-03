@@ -17,7 +17,13 @@ public sealed record SalesRequest(Guid SourceId,string Key);
 public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos);
 public sealed record Custody(Guid ShiftId,Guid TerminalId,long Epoch,long Version);
 public sealed record ConfirmOrder(Custody Custody,Guid SaleId,Guid VariantId,Guid Revision,int Quantity);
-public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity);
+public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ModifierRevisionId {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModifierSelection>? Modifiers {get;init;}
+}
 public sealed record ConfirmCart(Custody Custody,Guid SaleId,IReadOnlyList<CartLine> Lines);
 public sealed record SubmitEvidence(Custody Custody,Guid SaleId,long SaleVersion,Guid TenderId,string Channel,string EvidenceReference,long AmountCentavos);
 public sealed record ResolveEvidence(Guid SaleId,long SaleVersion,Guid TenderId,bool Confirm,string Reason);
@@ -55,7 +61,13 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private sealed record Shift(Guid Id,Guid Drawer,Guid Terminal,Guid Cashier,DateOnly Day,long Version,long Epoch,string State,long Opening);
     private sealed record Component(Guid LocationId,Guid ItemId,decimal Quantity);
-    private sealed record BillLine(Guid VariantId,Guid Revision,string Description,int Quantity,long UnitCentavos,long TotalCentavos,Guid? RecipeVersionId,IReadOnlyList<Component> Components);
+    private sealed record BillLine(Guid VariantId,Guid Revision,string Description,int Quantity,long UnitCentavos,long TotalCentavos,Guid? RecipeVersionId,IReadOnlyList<Component> Components)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Guid? ModifierRevisionId {get;init;}
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<FrozenModifier>? Modifiers {get;init;}
+    }
     private sealed record Bill(Guid Variant,Guid Revision,string Description,int Quantity,long Unit,long Total,Guid Location,Guid Item,decimal Demand,IReadOnlyList<BillLine>? Lines=null,DeliveryFee? Delivery=null);
     private sealed record Order(Guid Id,Guid Shift,string State,long Version,Bill Bill);
     private sealed record Catalog(Guid Revision,string Description,long Unit,Guid Location,Guid Item,decimal PerItem,Guid? RecipeVersion);
@@ -196,7 +208,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         foreach(var group in requested.GroupBy(x=>Id(x.VariantId)).OrderBy(x=>x.Key))
         {
             var first=group.First();Id(first.Revision);
-            Must(group.All(x=>x.Quantity>0&&x.Revision==first.Revision),"Invalid quantities or conflicting revisions");
+            Must(group.All(x=>x.Quantity>0&&x.Revision==first.Revision&&SelectionKey(x)==SelectionKey(first)),"Invalid quantities or conflicting revisions");
             int sold=group.Sum(x=>x.Quantity);Must(sold<=10000,"Quantity limit exceeded");
             var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5),x.IsDBNull(6)?null:x.GetGuid(6)),("id",first.VariantId));
             Must(item.Revision==first.Revision&&item.Unit>0,"Invalid/stale catalog revision");
@@ -210,7 +222,9 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
                     Must(await s.One("SELECT EXISTS(SELECT 1 FROM erp_location l JOIN erp_item i ON i.branch_id=l.branch_id WHERE l.branch_id=@b AND l.location_id=@loc AND i.item_id=@item AND l.active AND i.active)",x=>x.GetBoolean(0),("loc",component.LocationId),("item",component.ItemId)),"Inactive recipe component");
             }
             else components=new[]{new Component(item.Location,item.Item,Quantity(checked(item.PerItem*sold)))};
-            lines.Add(new BillLine(first.VariantId,first.Revision,item.Description,sold,item.Unit,checked(item.Unit*sold),item.RecipeVersion,components));
+            var modifiers=await FreezeModifiers(s,first,sold);var unit=checked(item.Unit+modifiers.UnitCentavos);
+            lines.Add(new BillLine(first.VariantId,first.Revision,item.Description+modifiers.Suffix,sold,unit,checked(unit*sold),item.RecipeVersion,components.Concat(modifiers.Components).ToArray())
+                {ModifierRevisionId=modifiers.RevisionId,Modifiers=modifiers.RevisionId is null?null:modifiers.Options});
         }
         var demands=new List<StockDemand>();
         foreach(var group in lines.SelectMany(x=>x.Components).GroupBy(x=>new StockKey(x.LocationId,x.ItemId)).OrderBy(x=>x.Key.LocationId).ThenBy(x=>x.Key.ItemId))

@@ -43,6 +43,20 @@ public static class ErpWorkspace
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
         MapExpenseRequests(e);
+        e.MapGet("/modifier-configuration/{variantId:guid}",(Guid branchId,Guid variantId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReadModifierConfigurationAsync(w,variantId,t),ct));
+        }));
+        e.MapGet("/modifier-choices/{variantId:guid}",(Guid branchId,Guid variantId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReadModifierChoicesAsync(w,variantId,t),ct));
+        }));
+        e.MapPost("/menu-modifiers",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.PublishModifiers> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_write",ct);
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.PublishModifiersAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
         Read<ReplenishmentRow>(e,"replenishment","stock_read",(s,w,n,o,t)=>s.ReplenishmentAsync(w,n,o,t));
         Write<SaveReplenishment>(e,"replenishment-policy","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveReplenishmentAsync(w,c,t));
         Read<DisbursementRow>(e,"disbursements","finance_read",(s,w,n,o,t)=>s.DisbursementsAsync(w,n,o,t));
