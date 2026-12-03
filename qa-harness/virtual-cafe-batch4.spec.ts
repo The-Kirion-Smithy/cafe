@@ -179,20 +179,26 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       await cashierPage.getByRole('button', { name: 'Open shift' }).click();
       await expect(cashierPage.locator('.scope-summary strong', { hasText: 'Open' })).toBeVisible();
 
-      // 1. Publish delivery rate -> Disable it -> Verify confirm-delivery rejects disabled rate!
+      // 1. Verify nonowner manager gets 403 on owner-only delivery-rate-publish; owner publishes & disables rate; confirm-delivery rejects disabled rate!
       const rateRevId = randomUuid();
-      const pubRate = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'delivery-rate-publish', {
+      const nonOwnerPub = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'delivery-rate-publish', {
         request: { sourceId: randomUuid(), key: randomUuid() },
-        command: { revisionId: rateRevId, label: 'Express B4', feeCentavos: 3500 },
+        command: { revisionId: rateRevId, description: 'Express B4', feeCentavos: 3500 },
+      });
+      expect(nonOwnerPub.status).toBe(403);
+
+      const pubRate = await postBusinessApi(ownerCtx, BRANCH_ID, 'sales', 'delivery-rate-publish', {
+        request: { sourceId: randomUuid(), key: randomUuid() },
+        command: { revisionId: rateRevId, description: 'Express B4', feeCentavos: 3500 },
       });
       expect(pubRate.status).toBe(200);
 
-      const disRate = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'delivery-rate-disable', {
+      const disRate = await postBusinessApi(ownerCtx, BRANCH_ID, 'sales', 'delivery-rate-disable', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: { revisionId: rateRevId },
       });
       expect(disRate.status).toBe(200);
-      expect(disRate.body.result.active).toBe(false);
+      expect(disRate.body.result.enabled).toBe(false);
 
       const shiftNow = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
       const disabledDeliv = await postBusinessApi(cashierCtx, BRANCH_ID, 'sales', 'confirm-delivery', {
@@ -209,9 +215,9 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       });
       expect([400, 409]).toContain(disabledDeliv.status);
 
-      // 2. Full Bookings Lifecycle: Save Resource -> List -> Reserve -> List -> Revise -> Cancel -> Double-Cancel Conflict.
+      // 2. Full Bookings Lifecycle: Owner Saves Resource -> Manager Lists -> Reserves -> Lists -> Revises -> Cancels -> Double-Cancel Conflict.
       const resId = randomUuid();
-      const saveRes = await postBusinessApi(managerCtx, BRANCH_ID, 'sales', 'booking-resource-save', {
+      const saveRes = await postBusinessApi(ownerCtx, BRANCH_ID, 'sales', 'booking-resource-save', {
         request: { sourceId: randomUuid(), key: randomUuid() },
         command: { resourceId: resId, expectedVersion: null, name: 'Window Booth', kind: 'Booking', capacity: 4, enabled: true },
       });
