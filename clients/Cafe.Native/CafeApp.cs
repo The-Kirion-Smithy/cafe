@@ -1,3 +1,4 @@
+using Cafe.Printing;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Storage;
@@ -6,6 +7,20 @@ namespace Cafe.Native;
 public sealed class CafeApp : Application
 {
     private const string OriginPreference = "cafe.approved-origin";
+    private readonly NativePrintBridge _printBridge = new(CreatePlatformTransport());
+
+    private static IThermalPrinterTransport? CreatePlatformTransport()
+    {
+#if ANDROID
+        var ctx = Android.App.Application.Context;
+        return ctx is null ? null : new BluetoothClassicPrinterTransport(ctx);
+#elif WINDOWS
+        return new WindowsRawPrinterTransport();
+#else
+        return null;
+#endif
+    }
+
     internal static bool TryOrigin(string? raw, out Uri? origin)
     {
         origin = null;
@@ -17,11 +32,17 @@ public sealed class CafeApp : Application
         origin = new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
         return true;
     }
+
     internal static bool SameOrigin(Uri? approved, string? target) =>
-        approved is not null && Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
-        uri.Scheme == Uri.UriSchemeHttps && string.IsNullOrEmpty(uri.UserInfo) &&
-        string.Equals(approved.IdnHost, uri.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-        approved.Port == uri.Port;
+        NativePrintBridgeGuard.IsApprovedOrigin(approved, target);
+
+    /// <summary>
+    /// Restricted entry point for platform handlers invoking the native thermal printer bridge.
+    /// Every request is validated against the approved HTTPS origin, bound branch/terminal identity,
+    /// and strict action allowlist before touching Bluetooth SPP or Windows RAW queues.
+    /// </summary>
+    internal Task<string> DispatchPrintBridgeAsync(Uri? approved, string? callerUrl, Guid branchId, string terminalId, string requestJson, CancellationToken ct = default) =>
+        _printBridge.HandleAsync(approved, callerUrl, branchId, terminalId, requestJson, ct);
 
     protected override Window CreateWindow(IActivationState? activationState)
     {
@@ -76,8 +97,8 @@ public sealed class CafeApp : Application
             status.Text = "Opening server workspace; operational authority is not yet established.";
             web.Source = new UrlWebViewSource { Url = approved!.AbsoluteUri };
         };
-        // No local transaction authority, script injection, credential storage, TLS
-        // overrides or native printing bridge. Server-issued cookies remain in WebView.
+        // No local transaction authority, arbitrary script injection, credential storage, or TLS
+        // overrides. Thermal printing is strictly bounded to approved HTTPS origin via NativePrintBridgeGuard.
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Star });
