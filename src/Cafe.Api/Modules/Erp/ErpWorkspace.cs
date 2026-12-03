@@ -43,6 +43,10 @@ public static class ErpWorkspace
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
         MapExpenseRequests(e);
+        e.MapGet("/general-ledger",(Guid branchId,Guid accountId,DateOnly from,DateOnly through,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.GeneralLedgerAsync(w,accountId,from,through,limit??50,offset??0,t),ct));
+        }));
         e.MapGet("/booking-conversions",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"booking.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BookingConversionsAsync(w,limit??50,offset??0,t),ct));
