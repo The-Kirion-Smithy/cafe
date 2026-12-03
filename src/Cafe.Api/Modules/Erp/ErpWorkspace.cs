@@ -157,6 +157,12 @@ public static class ErpWorkspace
         Read<PurchasingUnitUse>(e,"purchasing-unit-history","procurement_read",(s,w,n,o,t)=>s.PurchasingUnitUsesAsync(w,n,o,t));
         Write<PublishPurchasingUnit>(e,"purchasing-unit","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishPurchasingUnitAsync(w,c,t));
         Write<RetirePurchasingUnit>(e,"retire-purchasing-unit","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.RetirePurchasingUnitAsync(w,c,t));
+        e.MapGet("/stock-lots",(Guid branchId,DateOnly asOf,int? expiringWithinDays,bool? includeDepleted,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.StockLotsAsync(w,asOf,expiringWithinDays??7,includeDepleted??false,limit??50,offset??0,t),ct));
+        }));
+        Write<RecordStockLot>(e,"stock-lot","stock_manage",c=>c.SourceId,c=>c.LotId,(s,w,c,t)=>s.RecordStockLotAsync(w,c,t));
+        Write<RecordLotDepletion>(e,"stock-lot-depletion","stock_manage",c=>c.SourceId,c=>c.DepletionId,(s,w,c,t)=>s.RecordLotDepletionAsync(w,c,t));
 #endif
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
