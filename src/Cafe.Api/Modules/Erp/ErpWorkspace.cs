@@ -163,6 +163,13 @@ public static class ErpWorkspace
         }));
         Write<RecordStockLot>(e,"stock-lot","stock_manage",c=>c.SourceId,c=>c.LotId,(s,w,c,t)=>s.RecordStockLotAsync(w,c,t));
         Write<RecordLotDepletion>(e,"stock-lot-depletion","stock_manage",c=>c.SourceId,c=>c.DepletionId,(s,w,c,t)=>s.RecordLotDepletionAsync(w,c,t));
+        e.MapGet("/aging",(Guid branchId,string kind,DateOnly asOf,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.AgingReportAsync(w,kind,asOf,limit??50,offset??0,t),ct));
+        }));
+        Write<SetDocumentDueDate>(e,"document-due-date","settle_document",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SetDocumentDueDateAsync(w,c,t));
+        Read<TreasuryMethodRow>(e,"treasury-methods","finance_read",(s,w,n,o,t)=>s.TreasuryMethodsAsync(w,n,o,t));
+        Write<SaveTreasuryMethod>(e,"treasury-method","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveTreasuryMethodAsync(w,c,t));
 #endif
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
         Read<StockOperationRow>(e,"stock-approval-queue","approve_finance",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,true,t));
