@@ -875,7 +875,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       // 4. POST /api/v1/auth/logout — verify valid session before logout, logout invalidation, and 401 denial after logout.
       const logoutPage = await openPage(logoutCtx);
       await loginViaUi(logoutPage, 'b4-hr', OPERATOR_PASSWORD);
-      const meBefore = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/me`);
+      const meBefore = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/session`);
       expect(meBefore.status()).toBe(200);
       const { token: logoutCsrf } = await (await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/csrf`)).json();
       const logoutRes = await logoutCtx.request.post(`${BASE_URL}/api/v1/auth/logout`, {
@@ -883,7 +883,7 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       });
       expect([200, 204]).toContain(logoutRes.status());
 
-      const meAfter = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/me`);
+      const meAfter = await logoutCtx.request.get(`${BASE_URL}/api/v1/auth/session`);
       expect(meAfter.status()).toBe(401);
       const protectedAfter = await logoutCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/orders`);
       expect(protectedAfter.status()).toBe(401);
