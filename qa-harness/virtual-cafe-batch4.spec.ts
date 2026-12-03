@@ -399,7 +399,8 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       expect(c2.status).toBe(200);
       expect(c2.body.replayed).toBe(true);
       expect(querySql(`SELECT count(*) FROM sales_order WHERE branch_id='${BRANCH_ID}' AND sale_id='${saleId}';`)).toBe('1');
-      expect(querySql(`SELECT quantity::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('19.000000');
+      expect(querySql(`SELECT quantity::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('20.000000');
+      expect(querySql(`SELECT reserved::text FROM erp_stock_balance sb JOIN erp_item i USING(branch_id,item_id) WHERE sb.branch_id='${BRANCH_ID}' AND i.name='Coffee Beans';`)).toBe('1.000000');
 
       // 2. Concurrent dual cash-intent race on exact same saleVersion -> exactly ONE 200, ONE 409!
       const sNow = await (await cashierCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/current-shift`)).json();
