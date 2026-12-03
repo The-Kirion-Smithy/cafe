@@ -8,9 +8,9 @@
 ## Checkpoints
 | ID | Scope | Status | Candidate SHA | Antigravity-Nox Verdict | Evidence |
 |---|---|---|---|---|---|
-| CX05-01 | G2 automatic cashier shift-close summary, original thermal print job, printer config, failed/uncertain recovery, audited reprint | IN_RE_REVIEW | `c077e6fb` -> rework committed | REWORK_SUBMITTED (R1 was REWORK_REQUIRED: 7 findings fixed) | `cx05-01-sales-full-rework2.log` (66/67; 1 test case-sensitive RefuseSql fix) + `cx05-01-shift-close-rework3.log` (1/1 PASS) + `cx05-01-api-operational-rework3.log` + `cx05-01-api-ordinary-rework3.log` |
-| CX05-02 | F/G3 real PDF & real Excel (.xlsx) administrative reports | PENDING | — | — | — |
-| CX05-03 | G1 brand-independent 80mm ESC/POS library, Android BT Classic SPP / Windows RAW queue, restricted native bridge | PENDING | — | — | — |
+| CX05-01 | G2 automatic cashier shift-close summary, original thermal print job, printer config, failed/uncertain recovery, audited reprint | VERIFIED_PUBLISHED | `fabbe4fc89cc61478cb4a95f2c91e6352619914e` | `PASS` (Round 2 after 7 R1 fixes) | `cx05-01-sales-full-rework2.log` (66/67) + `cx05-01-shift-close-rework3.log` (1/1 PASS) + operational/ordinary strict builds |
+| CX05-02 | F/G3 real PDF & real Excel (.xlsx) administrative reports | IN_PROGRESS | pending | PENDING | `cx05-02-digital-exports-v2.log` |
+| CX05-03 | G1 brand-independent 80mm ESC/POS library, Android BT Classic SPP / Windows RAW queue, restricted native bridge | IN_PROGRESS | pending | PENDING | `cx05-03-printing-unit.log` (4/4 PASS) |
 | CX05-04 | Human-centered modular frontend UX overhaul (Nairis UX-A02/A03/A04 + Modern Web Guidance + WCAG 2.2 AA) | PENDING | — | — | — |
 | CX05-05 | Connected Playwright qualification (desktop + tablet), visual screenshot inspection, polish & full regression suites | PENDING | — | — | — |
 
