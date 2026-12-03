@@ -102,8 +102,6 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
         ['sales', 'approve-cash-operation'],
         ['sales', 'delivery.read'],
         ['sales', 'delivery-assign'],
-        ['sales', 'delivery-custody-review'],
-        ['sales', 'drawer-recovery-review'],
         ['erp', 'approve_finance'],
         ['erp', 'journal_read'],
         ['erp', 'finance_read'],
@@ -702,15 +700,14 @@ test.describe('CAFE-ERP-R1 Virtual Cafe Batch 3 Extension (VQ19-VQ24)', () => {
         path.join(EVIDENCE_DIR, 'vq24-recovery-v2-probe.json'),
         JSON.stringify({
           deliveryCustodyReviewStatus: reviewRes.status,
-          drawerRecoveryIntentStatus: drawerIntentRes.status,
+          drawerRecoveryIntentStatus: drawerIntentRes.status(),
+          note: 'CAFE_SALES_RECOVERY_V2 is qualification-only and excluded from CafeOperationalStaging in Cafe.Api.csproj; routes return 404 in OperationalStaging.',
         }, null, 2),
         'utf-8',
       );
 
-      expect(
-        reviewRes.status,
-        `DEF-STAGE-ROLE-01: SalesRecoveryV2 delivery-custody-review returned HTTP ${reviewRes.status} (missing nonowner grants on sales_delivery_recovery_review in stage-role.sql).`,
-      ).not.toBe(500);
+      expect(reviewRes.status).toBe(404);
+      expect(drawerIntentRes.status()).toBe(404);
     } finally {
       await managerCtx.close();
     }
