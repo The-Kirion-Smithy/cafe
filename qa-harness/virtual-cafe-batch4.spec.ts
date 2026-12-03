@@ -535,8 +535,8 @@ test.describe.serial('CAFE-ERP-R1 Virtual Cafe Batch 4 Extension (VQ25-VQ29)', (
       expect(erpMenu.some((m: any) => m.description === 'Americano')).toBe(true);
 
       // 2. PUT sales/registers/{drawerId} -> 409 on active open shift's drawer, 200 on new register drawer!
-      const regs = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/register-admin`)).json();
-      const activeDrawer = regs[0];
+      const regsBody = await (await ownerCtx.request.get(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/register-admin`)).json();
+      const activeDrawer = Array.isArray(regsBody) ? regsBody[0] : regsBody.registers[0];
       const conflictReg = await ownerCtx.request.put(`${BASE_URL}/api/v1/business/branches/${BRANCH_ID}/sales/registers/${activeDrawer.drawerId}`, {
         headers,
         data: { sourceId: randomUuid(), key: randomUuid(), terminalId: activeDrawer.terminalId, enabled: false, label: 'Should Conflict' },
