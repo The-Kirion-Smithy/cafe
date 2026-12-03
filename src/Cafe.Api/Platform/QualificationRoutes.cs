@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -26,13 +26,20 @@ public static class QualificationRoutes
   catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "23P01" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
  }
  private static IResult Outcome(MutationOutcome m)=>Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(m.Json),m.Replayed});
+#if CAFE_QUALIFICATION_BUSINESS
  public static void Map(RouteGroupBuilder api)
  {
   var q=api.MapGroup("/qualification/branches/{branchId:guid}").RequireAuthorization();
+  MapBusiness(q);
+ }
+#endif
+ internal static void MapBusiness(RouteGroupBuilder q)
+ {
   PeopleDocuments.Map(q);
 #if CAFE_SALES_MODULE
   var s=q.MapGroup("/sales");
   OperatorProjections.Map(s);
+  MapFirstSliceCommands(s);
 #if CAFE_SALES_FULFILLMENT
   FulfillmentProjections.Map(s);
   Sale<PublishDeliveryRate>(s,"delivery-rate-publish",(x,a,r,c,t)=>x.PublishDeliveryRateAsync(a,r,c,t));
@@ -43,6 +50,16 @@ public static class QualificationRoutes
   Sale<RecoverDelivery>(s,"delivery-recover",(x,a,r,c,t)=>x.RecoverDeliveryAsync(a,r,c,t));
   Sale<ReviewPhysicalRecovery>(s,"physical-recovery-review",(x,a,r,c,t)=>x.ReviewPhysicalRecoveryAsync(a,r,c,t));
   RecoveryProjections.Map(s);
+#if CAFE_SALES_RECOVERY_V2
+  Sale<ReviewDispatchedCustody>(s,"delivery-custody-review",(x,a,r,c,t)=>x.ReviewDispatchedCustodyAsync(a,r,c,t));
+  Sale<ApproveRevokedDispatch>(s,"delivery-custody-approve",(x,a,r,c,t)=>x.ApproveRevokedDispatchAsync(a,r,c,t));
+  Sale<ResolveRevokedDispatch>(s,"delivery-custody-resolve",(x,a,r,c,t)=>x.ResolveRevokedDispatchAsync(a,r,c,t));
+  Sale<ReviewDrawerEffect>(s,"drawer-recovery-review",(x,a,r,c,t)=>x.ReviewDrawerEffectAsync(a,r,c,t));
+  s.MapGet("/drawer-recovery-intent/{shiftId:guid}/{operationId:guid}",(Guid branchId,Guid shiftId,Guid operationId,long expectedVersion,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","drawer-recovery-review",ct);
+   return scope is null?Results.Forbid():Results.Ok(await service.ReadDrawerRecoveryIntentAsync(scope,shiftId,operationId,expectedVersion,ct));
+  }));
+#endif
 #endif
   Sale<DeliveryStep>(s,"delivery-dispatch",(x,a,r,c,t)=>x.DispatchDeliveryAsync(a,r,c,t));
   Sale<DeliveryStep>(s,"delivery-deliver",(x,a,r,c,t)=>x.DeliverAsync(a,r,c,t));
@@ -59,40 +76,19 @@ public static class QualificationRoutes
 #endif
 #if CAFE_SALES_CART
   CartProjections.Map(s);
-  Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<SubmitEvidence>(s,"evidence-submit",(x,a,r,c,t)=>x.SubmitEvidenceAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
   Sale<ApproveDrawerOperation>(s,"approve-cash-operation",(x,a,r,c,t)=>x.ApproveDrawerOperationAsync(a,r,c,t));
   Sale<BeginDrawerOperation>(s,"drawer-operation-intent",(x,a,r,c,t)=>x.BeginDrawerOperationAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<FinishDrawerOperation>(s,"drawer-operation-complete",(x,a,r,c,t)=>x.CompleteDrawerOperationAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<CancelDrawerOperation>(s,"drawer-operation-cancel",(x,a,r,c,t)=>x.CancelDrawerOperationAsync(a,r,c,t));
 #endif
-  Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
   Sale<ConfirmOrder>(s,"confirm",(x,a,r,c,t)=>x.ConfirmAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<KitchenDelivery>(s,"kitchen-ack",(x,a,r,c,t)=>x.AcknowledgeAsync(a,r,c,t));
-  Sale<KitchenStep>(s,"prepare",(x,a,r,c,t)=>x.PrepareAsync(a,r,c,t));
-  Sale<KitchenStep>(s,"ready",(x,a,r,c,t)=>x.ReadyAsync(a,r,c,t));
-  Sale<KitchenStep>(s,"fulfill",(x,a,r,c,t)=>x.FulfillAsync(a,r,c,t));
-  Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  Sale<ApproveClose>(s,"approve-close",(x,a,r,c,t)=>x.ApproveCloseAsync(a,r,c,t));
-  Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveVoid>(s,"approve_void",(x,a,r,c,t)=>x.ApproveVoidAsync(a,r,c,t));
   Sale<VoidCash>(s,"void-intent",(x,a,r,c,t)=>x.BeginVoidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<VoidCash>(s,"void-complete",(x,a,r,c,t)=>x.CompleteVoidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<UnpaidVoid>(s,"void-unpaid",(x,a,r,c,t)=>x.VoidUnpaidAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveExchangeCancel>(s,"approve-exchange-cancel",(x,a,r,c,t)=>x.ApproveExchangeCancelAsync(a,r,c,t));
   Sale<CancelExchange>(s,"exchange-cancel",(x,a,r,c,t)=>x.CancelExchangeAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
-  s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-   var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
-   if(scope is null||!await Terminal(http,db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
-   return Results.Ok(await service.BlindViewAsync(scope,command,ct));
-  }));
-  s.MapGet("/close-review/{shiftId:guid}",(Guid branchId,Guid shiftId,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-   var scope=await Scope(http,access,branchId,"sales","close-review",ct);
-   return scope is null?Results.Forbid():Results.Ok(await service.ReviewCountAsync(scope,shiftId,ct));
-  }));
+  // first-slice blind count and review mapped above
 #endif
 #if CAFE_ERP_MODULE
   var e=q.MapGroup("/erp");
@@ -104,7 +100,9 @@ public static class QualificationRoutes
    return result;
   },ct)));
 #endif
-#if CAFE_ERP_WORKSPACE
+#if CAFE_ERP_WORKSPACE && CAFE_OPERATIONAL_STAGING
+  ErpWorkspace.MapOperational(e);
+#elif CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
   ErpWorkspace.MapQualification(e);
 #endif
   Erp<ReceiveStock>(e,"receive","execute",c=>c.SourceId,c=>c.Key?.ItemId??Guid.Empty,(x,w,c,t)=>x.ReceiveAsync(w,c,t));
@@ -117,6 +115,33 @@ public static class QualificationRoutes
 #endif
  }
 #if CAFE_SALES_MODULE
+ internal static void MapFirstSliceCommands(RouteGroupBuilder s)
+ {
+#if CAFE_SALES_CART
+  Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<SubmitEvidence>(s,"evidence-submit",(x,a,r,c,t)=>x.SubmitEvidenceAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
+#endif
+  Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
+  Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<KitchenDelivery>(s,"kitchen-ack",(x,a,r,c,t)=>x.AcknowledgeAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"prepare",(x,a,r,c,t)=>x.PrepareAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"ready",(x,a,r,c,t)=>x.ReadyAsync(a,r,c,t));
+  Sale<KitchenStep>(s,"fulfill",(x,a,r,c,t)=>x.FulfillAsync(a,r,c,t));
+  Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<ApproveClose>(s,"approve-close",(x,a,r,c,t)=>x.ApproveCloseAsync(a,r,c,t));
+  Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
+   if(scope is null||!await Terminal(http,db,cfg,scope,command.TerminalId,ct))return Results.Forbid();
+   return Results.Ok(await service.BlindViewAsync(scope,command,ct));
+  }));
+  s.MapGet("/close-review/{shiftId:guid}",(Guid branchId,Guid shiftId,HttpContext http,IBranchAccess access,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+   var scope=await Scope(http,access,branchId,"sales","close-review",ct);
+   return scope is null?Results.Forbid():Results.Ok(await service.ReviewCountAsync(scope,shiftId,ct));
+  }));
+ }
  public sealed record SaleEnvelope<T>(SalesRequest Request,T Command);
  private static async Task<bool> Terminal(HttpContext http,CafeDbContext db,IConfiguration cfg,BranchScope scope,Guid requested,CancellationToken ct)
   => requested!=Guid.Empty && await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)==requested;

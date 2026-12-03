@@ -15,9 +15,9 @@ iam=f"/api/v1/platform/branches/{branch}/iam"
 grants=[("documents",x) for x in ("read","issue","reprint","void")]+[("erp","procurement_read")]
 def stamp():
     queries=[
-        f"""SELECT row_to_json(t)::text FROM mutation_receipts t WHERE "BranchId"='{branch}' AND "Operation" LIKE 'documents.%' ORDER BY "Operation","Key" """,
-        f"""SELECT row_to_json(t)::text FROM audit_entries t WHERE "BranchId"='{branch}' AND "Feature"='documents' ORDER BY "Id" """,
-        f"""SELECT row_to_json(t)::text FROM outbox t WHERE "BranchId"='{branch}' AND "Type" LIKE 'documents.%' ORDER BY "Id" """]
+        f"""SELECT (to_jsonb(t)-'recovery_xid')::text FROM mutation_receipts t WHERE "BranchId"='{branch}' AND "Operation" LIKE 'documents.%' ORDER BY "Operation","Key" """,
+        f"""SELECT (to_jsonb(t)-'recovery_xid')::text FROM audit_entries t WHERE "BranchId"='{branch}' AND "Feature"='documents' ORDER BY "Id" """,
+        f"""SELECT (to_jsonb(t)-'recovery_xid')::text FROM outbox t WHERE "BranchId"='{branch}' AND "Type" LIKE 'documents.%' ORDER BY "Id" """]
     for table in ("platform_document","platform_document_print","platform_document_void"):
         queries.append(f"SELECT row_to_json(t)::text FROM {table} t WHERE branch_id='{branch}' ORDER BY row_to_json(t)::text")
     return [hashlib.sha256(db(sql).encode()).hexdigest() for sql in queries]
@@ -56,7 +56,9 @@ if phase=="seed":
     print("Exact R09: real AP and PR full-row HTML issued and replayed; 22 migrations; historic receipt/audit/outbox hashes captured")
 elif phase=="verify":
     old=json.loads(state.read_text());assert old["branch"]==branch and old["hashes"]==stamp()
-    assert db('SELECT count(*) FROM "__EFMigrationsHistory"')=="23"
+    assert db('SELECT count(*) FROM "__EFMigrationsHistory"')=="25"
+    for table in ("mutation_receipts","audit_entries","outbox"):
+        assert db(f"SELECT count(*) FROM {table} WHERE recovery_xid IS NOT NULL")=="0",table
     clerk=login("ci-upgrade-clerk",http["PASSWORD"]);other=login("ci-upgrade-other",http["PASSWORD"])
     for x in old["legacy"]:
         denied(clerk,"reprint",x["print"])

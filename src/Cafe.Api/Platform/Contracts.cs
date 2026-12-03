@@ -14,7 +14,10 @@ public interface IBranchAccess
 {
     Task<BranchScope?> RequireAsync(Guid sessionId, Guid branchId, string feature, string action, CancellationToken ct);
 }
-public sealed record MutationIdentity(string Operation, string Key, Guid SourceId, string Resource, string Digest);
+public sealed record MutationIdentity(string Operation, string Key, Guid SourceId, string Resource, string Digest)
+{
+    public string? RecoveryCommandJson { get; init; }
+}
 public sealed class MutationConflictException() : Exception("Conflicting mutation identity.");
 public sealed record MutationOutcome(string Json, bool Replayed);
 public interface IPlatformTransactions
@@ -26,6 +29,16 @@ public sealed class PlatformWork(CafeDbContext db, BranchScope scope)
 {
     public CafeDbContext Db { get; } = db;
     public BranchScope Scope { get; } = scope;
+    internal string? RecoveryEvidenceJson { get; private set; }
+    internal string? RecoveryIntentJson { get; private set; }
+    public void BindRecoveryEvidence(string canonicalJson,string? originalIntentJson=null)
+    {
+        if(Scope.Feature!="sales" || Scope.Action is not ("delivery-custody-review" or "delivery-custody-approve" or "delivery-custody-resolve" or "drawer-recovery-review") || RecoveryEvidenceJson is not null)
+            throw new InvalidOperationException("Invalid recovery evidence binding");
+        using var evidence=System.Text.Json.JsonDocument.Parse(canonicalJson);
+        if(originalIntentJson is not null){using var intent=System.Text.Json.JsonDocument.Parse(originalIntentJson);}
+        RecoveryEvidenceJson=canonicalJson;RecoveryIntentJson=originalIntentJson;
+    }
     public void AppendAudit(string entity, string entityId, string reason, string correlation)
         => Db.Audits.Add(new AuditEntry(Guid.NewGuid(), Scope.ActorId, Scope.BranchId, Scope.Feature, Scope.Action, entity, entityId, reason, correlation, DateTimeOffset.UtcNow));
     public async Task AppendEventAsync(string type, string payload, CancellationToken ct)

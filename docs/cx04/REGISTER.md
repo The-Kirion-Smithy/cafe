@@ -1,0 +1,74 @@
+# CX-04 implementation register
+
+Authority: Engineering Hub #7386841049. Exclusive writer: Codex, authenticated Kirch-Nairu291564617. Branch forge/cafe-r1-cx04-full-feature. Development only; release/BETA HOLD. Checkpoints are recovery points, not acceptance.
+
+## Frozen composition
+R11 06c28a610bdc7a7527e5c912e62a72cf3301815b; W01 141895c591c9f3ae448b3993948b643840ac94b9; W02 f3025767412b4174b3bd99d7c3bf579a8b126fce; W03 bbac3bed7f1488b74f21f5fce3394d50917b5652; W04 05c2481ab455e3e7e9b52861bade7d26470794fa. Four nonoverlapping change manifests relative to approved dispatch base29f29209d62e284df5dbab92bdec0201df68df9e:20/47/48/121 files. Merge retains all exact donor ancestry; source composition applies those manifests onto R11. Original branches preserved.
+
+## Restrictions and evidence
+I01: restricted Platform corrections/operations and denied grant equivalents remain BLOCKED, including COR-HOST/DEVICE/ROLE/SYNC and binding INSERT privilege. No substitute endpoints or relocated authority. New development authority does not resolve these. New features remain fail-closed outside authorized development/qualification. No production DB, main promotion, release/deployment, fiscal or UOM activation. standardUnitSubmissionQualified=false. Independent Nox/Antigravity acceptance separate; old candidate evidence never transfers automatically.
+
+Actual installed Forge adapter0.3.0-rc.2 (upstream0e8765de6e0e87ea9b4503714f08fa650e1a79c6), Ponytail5.3.3 loaded. Private Track Z provenance stays outside public source. Existing architecture/transactions/ledger only.
+
+## Package navigation
+|Package|Implementation status|Current missing work/dependency|Canonical decision|Developer evidence / checkpoint|
+|---|---|---|---|---|
+|A recipe/product|PARTIAL|Binding write denied privilege BLOCKED; investigate actual3-unit confirmation without changing restricted Platform|ADAPT C1/C2; CX03 retained|Incoming demand/cost/readiness source retained|
+|B inventory/procurement|PARTIAL|Existing normalization/PR/PO/RR/returns/count/waste/transfer retained; packaging, lots/expiry and replenishment residuals|ADAPT C3 where compatible|Baseline pending|
+|C menu/POS|PARTIAL|Cashier menu Platform mismatch BLOCKED; modifiers/categories/barcode residuals; preserve actual sales custody|ADAPT C1/C2|Baseline pending|
+|D expenses|PARTIAL|Existing approved drawer execution retained; request/category lifecycle absent; new persistence must respect I01|ADAPT C6|Baseline pending|
+|E disbursements|PARTIAL|Existing direct settlement retained; voucher approval/evidence lifecycle absent|ADAPT actual payment evidence|Baseline pending|
+|F financial reporting|PARTIAL|CX02/CX03 retained; historical cost/profit/export residuals, historical guarded recovery remains restricted|ADAPT C11, no inferred cost|Baseline pending|
+|G documents/setup|PARTIAL|Existing IAM/people/internal documents retained; original physical/native/fiscal requirements unqualified|REUSE existing document authorities|Baseline pending|
+|H bookings/events|PARTIAL|Calendar-only baseline; real stock commitments/deposits/convert absent|NEW stock-aware behavior; reuse reservation|Baseline pending|
+|I remaining original requirements|PARTIAL|Track each original issue below; I01 excludes specified corrections, not unrelated source work|Targeted consultation only|Baseline pending|
+
+## Original requirement index
+States describe implementation, not runtime acceptance. PARTIAL is an intake state where the baseline contains relevant implementations but residual coverage has not yet been reconciled by targeted work. No completeness claim from an issue title or closed status. Runtime/physical qualification remains separate for every row.
+
+|ID|Requirement|State|Missing behavior / dependency / source checkpoint|
+|---|---|---|---|
+|#1|[EPIC][P0] CAFE ERP — clean-room rebuild, five-hour engineering sprint|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#2|[P0][REGRESSION F1] Paid order must reach kitchen exactly once|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#3|[P0][REGRESSION F2] Stock strategy is authoritative and editable|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#4|[P0][REGRESSION F3] Recipe readiness and stock consumption fail closed|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#5|[P1][REGRESSION F4] Preserve multi-step setup drafts and recovery|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#6|[P0][REGRESSION F5] Delivery schema and state transitions verified against real DB|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#7|[P0][REGRESSION F6] Delivery fees cannot diverge from frozen bill|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#8|[P1][REGRESSION F7] Handoff, final invoice and print workflow|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#9|[P1][REGRESSION F8] Refund and settlement work queue|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#10|[P0][FOUNDATION] Modular monolith, database, API contracts and reproducible setup|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#11|[P0][SECURITY] Branch feature switches and role permission matrix|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#12|[P0][SECURITY] Authentication, session, audit and privacy|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#13|[P0][UX] Premium design system and responsive application shell|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#14|[P0][UX] First-run setup, readiness and operational navigation|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#15|[P0][CATALOG] Menu, variants, modifiers, prices and product availability|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#16|[P0][POS] Counter, dine-in, takeout, tables and order lifecycle|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#17|[P0][PAYMENTS] Tender, discounts, fees, credit and settlement ledger|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#18|[P0][KITCHEN] Station routing, preparation display and handoff|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#19|[P0][INVENTORY] Ingredient and packaged stock ledger|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#20|[P0][PROCUREMENT] Supplier master, PR, PO, RR and returns|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#21|[P0][ERP] Accounts payable, disbursement and supplier settlement|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#22|[P0][ERP] Customers, accounts receivable, collection and credit limits|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#23|[P0][ERP] Double-entry ledger, accounting periods and financial statements|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#24|[P0][CASH] Shift drawers, expenses and cash reconciliation|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#25|[P1][FULFILLMENT] Delivery, bookings, events and coffee-cart operations|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#26|[P1][PEOPLE] Employees, attendance, schedules and incidents|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#27|[P1][REPORTING] Owner dashboards, operational and ERP reports|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#28|[P1][DOCUMENTS] Document registry, printable forms and numbering|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#29|[P0][COMPLIANCE] Philippine MSME fiscal and privacy policy validation|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#30|[P0][POLICY][LEGACY] Debit and credit merchant payout accounting|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#31|[P0][CONFIG] Business policy, settings inheritance and safe change history|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#32|[P0][RUNTIME] LAN operation, deployment and backup/restore|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#33|[P1][SYNC] Multi-branch replication and offline capability boundary|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#34|[P0][CI] GitHub Actions build/test/evidence pipeline|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#35|[P0][QA] Full-day operator acceptance and ledger reconciliation|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#36|[P0][QUALITY] Code quality, skill discipline and independent acceptance|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#37|[P0][GOVERNANCE] Worker permissions, lane custody and dependency handoff|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#38|[P1][MIGRATION] Data import, export and legacy transition|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#39|[P1][PRODUCT] Customer experience and optional hospitality capabilities|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+|#40|[P0][RELEASE] Deployment evidence, release candidate and explicit blockers|PARTIAL|Baseline retained; map residuals during relevant vertical; independent qualification pending|
+
+## Resume
+Current action: compile exact composed baseline once, then trace checkout3-unit refusal and implement highest-value unblocked vertical. No dirty application edits at composition. Preserve raw local build evidence and original diagnostics. Next checkpoint updates this section with exact actions and implementation limits.
+

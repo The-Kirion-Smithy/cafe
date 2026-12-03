@@ -1,0 +1,114 @@
+name: W04 D28 narrow disposable 02600 syntax discovery
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+    paths:
+      - 'docs/contracts/platform/02600/**'
+      - '.github/workflows/d27-disposable-discovery.yml'
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: combined
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: df19a70b6cc2f09898491dda82c1f1aea92e759b
+          path: erp-donor
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f96c649d57327aef33656a13522bc73662d10b8e
+          path: sales-donor
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Overlay W04-owned runtime files on disposable R11 checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C donor rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C erp-donor rev-parse HEAD)" = df19a70b6cc2f09898491dda82c1f1aea92e759b
+          test "$(git -C sales-donor rev-parse HEAD)" = f96c649d57327aef33656a13522bc73662d10b8e
+          mkdir evidence-discovery
+          git -C donor rev-parse HEAD > evidence-discovery/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-discovery/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f96c649d57327aef33656a13522bc73662d10b8e df19a70b6cc2f09898491dda82c1f1aea92e759b 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-discovery/donor-trees.txt
+          git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-discovery/w03-sha.txt
+          rm -rf combined/web combined/tests/browser combined/clients
+          git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy tests/Cafe.Platform.Tests > evidence-discovery/overlay.txt
+          while IFS= read -r p; do
+            test -f "donor/$p"
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-discovery/overlay-hashes.txt
+          done < evidence-discovery/overlay.txt
+          git -C erp-donor rev-parse HEAD > evidence-discovery/w02-sha.txt
+          cp -R erp-donor/src/Cafe.Api/Modules/Erp/. combined/src/Cafe.Api/Modules/Erp/
+          cp -R erp-donor/tests/Cafe.Erp.Tests/. combined/tests/Cafe.Erp.Tests/
+          find combined/src/Cafe.Api/Modules/Erp combined/tests/Cafe.Erp.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-discovery/erp-source-hashes.txt
+          git -C sales-donor rev-parse HEAD > evidence-discovery/w01-sha.txt
+          cp -R sales-donor/src/Cafe.Api/Modules/Sales/. combined/src/Cafe.Api/Modules/Sales/
+          cp -R sales-donor/tests/Cafe.Sales.Tests/. combined/tests/Cafe.Sales.Tests/
+          find combined/src/Cafe.Api/Modules/Sales combined/tests/Cafe.Sales.Tests -type f -print0 | sort -z | xargs -0 sha256sum > evidence-discovery/sales-source-hashes.txt
+          cd combined
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_qualification;Username=cafe;Password=synthetic_ci_only'
+          export PGPASSWORD=synthetic_ci_only
+          export PGHOST=127.0.0.1 PGUSER=cafe PGDATABASE=cafe_qualification
+          packet="$PWD/../donor/docs/contracts/platform/02600"
+          test "$(git -C ../donor rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C ../donor diff 28062b37742d4bf6673e13e72011ca7b3fafe990 HEAD -- docs/contracts/platform/02600 > ../evidence-discovery/packet-diff.txt
+          sha256sum "$packet"/*.sql > ../evidence-discovery/sql-hashes.txt
+          cp "$packet"/*.sql ../evidence-discovery/
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -o "$RUNNER_TEMP/discovery-api"
+          dotnet "$RUNNER_TEMP/discovery-api/Cafe.Api.dll" --migrate
+          psql -X -v ON_ERROR_STOP=1 -f "$packet/QualificationDatabasePrepare.sql"
+          psql -X -Atc 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY 1' > ../evidence-discovery/migrations-before.txt
+          test "$(wc -l < ../evidence-discovery/migrations-before.txt)" = 25
+          docker run --rm --network host -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD postgres:17 pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/before.sql
+          psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -a -f "$packet/Up.sql" 2>&1 | tee ../evidence-discovery/up.log
+          psql -X -Atc "SELECT proname,pg_get_function_identity_arguments(oid) FROM pg_proc WHERE pronamespace='public'::regnamespace AND proname LIKE 'historical_%' ORDER BY 1" > ../evidence-discovery/functions.txt
+          export CAFE_HISTORICAL_QUALIFICATION_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$CAFE_HISTORICAL_QUALIFICATION_PASSWORD"
+          psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -f "$packet/QualificationRole.sql" 2>&1 | tee ../evidence-discovery/role.log
+          PGPASSWORD="$CAFE_HISTORICAL_QUALIFICATION_PASSWORD" PGUSER=cafe_historical_qualification psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -a -f "$packet/QualificationRoleVerify.sql" 2>&1 | tee ../evidence-discovery/role-verify.log
+          psql -X -v ON_ERROR_STOP=1 -f "$packet/CleanupRole.sql"
+          psql -X -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -a -f "$packet/Down.sql" 2>&1 | tee ../evidence-discovery/down.log
+          psql -X -Atc 'SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY 1' > ../evidence-discovery/migrations-after.txt
+          diff -u ../evidence-discovery/migrations-before.txt ../evidence-discovery/migrations-after.txt
+          docker run --rm --network host -e PGHOST -e PGDATABASE -e PGUSER -e PGPASSWORD postgres:17 pg_dump --schema-only --no-owner --no-privileges > ../evidence-discovery/after.sql
+          # New pg_dump versions generate a random restrict token.
+          sed -i '/^\\restrict /d;/^\\unrestrict /d' ../evidence-discovery/{before,after}.sql
+          diff -u ../evidence-discovery/before.sql ../evidence-discovery/after.sql > ../evidence-discovery/schema-diff.txt || { cat ../evidence-discovery/schema-diff.txt; exit 1; }
+          echo 'Clean Up, real-login denials, clean Down and migration registry parity PASS; discovery only' | tee ../evidence-discovery/result.txt
+      - name: Capture final database state
+        if: always()
+        run: |
+          mkdir -p evidence-discovery
+          PGPASSWORD=synthetic_ci_only psql -X -h 127.0.0.1 -U cafe -d cafe_qualification -Atc "SELECT to_regclass('public.platform_historical_fence')" > evidence-discovery/final-fence.txt || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: d27-disposable-discovery-${{ github.sha }}
+          path: evidence-discovery/
+          if-no-files-found: error

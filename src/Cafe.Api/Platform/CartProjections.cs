@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS && CAFE_SALES_MODULE && CAFE_SALES_CART
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE && CAFE_SALES_CART
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -8,8 +8,31 @@ public static class CartProjections
 {
  private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
  public sealed record RecipeBinding(Guid SourceId,string Key,Guid ExpectedRevisionId,Guid RevisionId,Guid? RecipeVersionId);
+ public static void MapFirstSlice(RouteGroupBuilder s)
+ {
+  s.MapGet("/evidence-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"evidence-resolve",(w,t)=>OperatorProjections.Query(w,$"""
+   SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+   (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.channel,t.evidence_reference AS "evidenceReference",t.applied_centavos AS "amountCentavos"
+   FROM sales_tender t JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
+   WHERE t.branch_id={branchId} AND t.kind='ManualClearing' AND t.state='Pending' AND s.state='Open' AND s.cashier_id<>{w.Scope.ActorId}
+   ORDER BY t.tender_id LIMIT 200) q
+   """,t),ct));
+
+  s.MapGet("/tenders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
+   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   return await OperatorProjections.Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.kind,t.state,t.channel,t.applied_centavos AS "amountCentavos"
+    FROM sales_tender t JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
+    WHERE t.branch_id={branchId} AND s.state='Open' AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} ORDER BY t.tender_id LIMIT 200) q
+    """,t);
+  },ct));
+
+ }
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
  public static void Map(RouteGroupBuilder s)
  {
+  MapFirstSlice(s);
   s.MapGet("/approvals",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    var raw=await w.Db.Database.SqlQuery<string>($"""
@@ -30,22 +53,7 @@ public static class CartProjections
    }
    return Results.Json(result);
   },ct));
-  s.MapGet("/evidence-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"evidence-resolve",(w,t)=>OperatorProjections.Query(w,$"""
-   SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-   (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.channel,t.evidence_reference AS "evidenceReference",t.applied_centavos AS "amountCentavos"
-   FROM sales_tender t JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
-   WHERE t.branch_id={branchId} AND t.kind='ManualClearing' AND t.state='Pending' AND s.state='Open' AND s.cashier_id<>{w.Scope.ActorId}
-   ORDER BY t.tender_id LIMIT 200) q
-   """,t),ct));
-  s.MapGet("/tenders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
-   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
-   return await OperatorProjections.Query(w,$"""
-    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.kind,t.state,t.channel,t.applied_centavos AS "amountCentavos"
-    FROM sales_tender t JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
-    WHERE t.branch_id={branchId} AND s.state='Open' AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} ORDER BY t.tender_id LIMIT 200) q
-    """,t);
-  },ct));
+
   s.MapGet("/drawer-operations",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await OperatorProjections.Query(w,$"""
@@ -55,15 +63,19 @@ public static class CartProjections
     WHERE d.branch_id={branchId} AND s.state='Open' AND d.actor_id={w.Scope.ActorId} AND d.terminal_id={terminal.Value} ORDER BY d.created_at DESC LIMIT 100) q
     """,t);
   },ct));
+
   s.MapGet("/drawer-review",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"approve-cash-operation",(w,t)=>OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
     (SELECT s.shift_id AS "shiftId",s.version AS "shiftVersion",s.cashier_id AS "cashierId",u."DisplayName" AS "cashierName",
     (SELECT jsonb_build_object('operationId',d.operation_id,'kind',d.kind,'amountCentavos',d.amount_centavos,'reason',d.reason) FROM sales_drawer_operation d WHERE d.branch_id=s.branch_id AND d.shift_id=s.shift_id AND d.state='Pending') AS "pendingOperation"
     FROM sales_shift s JOIN named_users u ON u."Id"=s.cashier_id WHERE s.branch_id={branchId} AND s.state='Open' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.opened_at LIMIT 100) q
     """,t),ct));
+
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
   s.MapGet("/recipe-bindings",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"recipe.manage",(w,t)=>OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM (SELECT variant_id AS "variantId",revision_id AS "revisionId",description,location_id AS "locationId",recipe_version_id AS "recipeVersionId",enabled FROM sales_catalog WHERE branch_id={branchId} ORDER BY description LIMIT 200) q
     """,t),ct,true));
+
   s.MapPut("/recipe-bindings/{variantId:guid}",async(Guid branchId,Guid variantId,RecipeBinding c,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
    var scope=await a.RequireAsync(session,branchId,"sales","recipe.manage",ct);if(scope is null)return Results.Forbid();
@@ -94,6 +106,8 @@ public static class CartProjections
    catch(InvalidOperationException){return Results.Conflict(new{code="recipe_binding_conflict"});}
    catch(Npgsql.PostgresException e) when(e.SqlState is "23505" or "23503" or "P0001" or "40001" or "40P01"){return Results.Conflict(new{code="recipe_binding_conflict"});}
   });
+#endif
  }
+#endif
 }
 #endif

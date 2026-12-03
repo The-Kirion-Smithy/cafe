@@ -13,6 +13,9 @@ public static class ProductionDatabase
     AND NOT has_database_privilege(current_user,current_database(),'CREATE')
     AND NOT has_database_privilege(current_user,current_database(),'TEMP')
     AND NOT EXISTS(SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND has_schema_privilege(current_user,n.oid,'CREATE'))
+    AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+     WHERE n.nspname='public' AND left(p.proname,11)='historical_' AND p.proname<>'historical_fence_begin'
+     AND has_function_privilege(current_user,p.oid,'EXECUTE'))
     AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m') AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))
     AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p') AND
      (has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR

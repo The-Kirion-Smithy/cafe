@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate" && a != "--bootstrap-owner").ToArray());
 var connection = builder.Configuration.GetConnectionString("Cafe") ?? throw new InvalidOperationException("ConnectionStrings:Cafe required");
 QualificationHost.Configure(builder,connection);
+OperationalStage.Configure(builder,connection,args);
 ProductionHost.Configure(builder);
 builder.Services.AddDbContext<CafeDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddScoped<IBranchAccess,BranchAccess>();
@@ -29,12 +30,13 @@ modules.Add(new Cafe.Api.Modules.Sales.SalesModule());
 #endif
 // Only internal service registration. Business routes remain disabled until explicit qualification.
 foreach(var module in modules) module.Register(builder.Services);
-#if CAFE_QUALIFICATION_BUSINESS && CAFE_ERP_MODULE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
 builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules.Erp.PostgresErpTransactions>();
 #endif
 var app = builder.Build();
 app.UseExceptionHandler();
 ProductionHost.Use(app);
+OperationalStage.Use(app);
 QualificationHost.StaticWeb(app);
 app.UseAuthentication();
 app.UseAuthorization();
@@ -76,6 +78,7 @@ app.MapGet("/health/ready",async (CafeDbContext db,CancellationToken ct)=> await
 var api = app.MapGroup("/api/v1").RequireAuthorization();
 IamEndpoints.Map(app,api);
 DeviceCustody.Map(api);
+#if !CAFE_OPERATIONAL_STAGING
 app.MapHub<PlatformHub>("/hubs/platform").RequireAuthorization();
 api.MapGet("/platform/access/{branchId:guid}/{feature}/{action}",async (Guid branchId,string feature,string action,HttpContext context,IBranchAccess access,CancellationToken ct) =>
 {
@@ -93,6 +96,12 @@ api.MapGet("/platform/outbox/{branchId:guid}",async (Guid branchId,long after,Ht
  if(page.Where((e,i)=>e.Sequence!=after+1+i).Any() || (page.Count==0 && after<watermark)) return Results.Conflict(new {code="cursor_gap"});
  return Results.Ok(new {events=page,next=page.Count==0?after:page[^1].Sequence});
 });
+#endif
+#if CAFE_OPERATIONAL_STAGING
+await OperationalStage.VerifyAsync(app);
+OperationalStage.Map(api);
+OperationalStage.VerifyRoutes(app);
+#endif
 // Ordinary binary has no operational endpoints, even when modules are present.
 #if CAFE_QUALIFICATION_BUSINESS
 QualificationRoutes.Map(api);

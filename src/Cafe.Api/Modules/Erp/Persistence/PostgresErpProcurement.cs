@@ -39,8 +39,9 @@ public sealed partial class PostgresErpTransactions
         return Execute(w,"proc_request",c.SourceId,c,async s=>{
             await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@id AND supplier AND active FOR SHARE",r=>r.GetGuid(0),("id",c.SupplierId));
             await Load(s,c.Key);
+            var quantity=await EnteredQuantity(s,c.Key.ItemId,c.Quantity,c.Unit);
             await s.Changed("INSERT INTO erp_purchase_request(branch_id,request_id,supplier_id,location_id,item_id,quantity,ceiling_centavos,requested_by,state,version,source_id,created_at) VALUES(@branch,@id,@supplier,@location,@item,@q,@cost,@actor,'requested',0,@source,now())",
-                ("id",c.RequestId),("supplier",c.SupplierId),("location",c.Key.LocationId),("item",c.Key.ItemId),("q",c.Quantity),("cost",c.ApprovedCeilingCentavos),("actor",s.Actor),("source",c.SourceId));
+                ("id",c.RequestId),("supplier",c.SupplierId),("location",c.Key.LocationId),("item",c.Key.ItemId),("q",quantity),("cost",c.ApprovedCeilingCentavos),("actor",s.Actor),("source",c.SourceId));
             return Document();
         },ct);
     }
@@ -89,18 +90,19 @@ public sealed partial class PostgresErpTransactions
             await RequireUngrouped(s,c.OrderId,inBatch);
             var po=await LoadPo(s,c.OrderId);
             if(po.Version!=c.ExpectedOrderVersion) throw new InvalidOperationException("PO version conflict");
-            var remaining=ProcurementRules.RemainingAfterReceipt(po.Quantity,po.Received,c.Quantity);
+            var quantity=await EnteredQuantity(s,po.Key.ItemId,c.Quantity,c.Unit);
+            var remaining=ProcurementRules.RemainingAfterReceipt(po.Quantity,po.Received,quantity);
             var cumulative=po.Quantity-remaining;
             // Cumulative exact rounding against original PO value; final RR takes residual.
             var cumulativeCost=StockRules.ConsumeReserved(new(po.Quantity,cumulative,po.Total),cumulative).CostCentavos;
             var cost=checked(cumulativeCost-po.ReceivedCost);
             if(cost<0) throw new InvalidOperationException("Receipt cost budget conflict");
             var b=await Load(s,po.Key);Expect(b,c.ExpectedStockVersion);
-            var next=StockRules.Receive(b.Stock,c.Quantity,cost);
+            var next=StockRules.Receive(b.Stock,quantity,cost);
             var j=await Automatic(s,c.SourceId,c.ReceiptId,"inventory_receipt",c.BusinessDate,cost);
             var effect=await Move(s,po.Key,b,next,c.SourceId,"receive",c.ReceiptId,null,j);
             await s.Changed("INSERT INTO erp_receiving_report(branch_id,receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date,created_at) VALUES(@branch,@id,@po,@supplier,@q,@cost,@movement,@source,@actor,@day,now())",
-                ("id",c.ReceiptId),("po",c.OrderId),("supplier",po.Supplier),("q",c.Quantity),("cost",cost),("movement",effect.MovementId),("source",c.SourceId),("actor",s.Actor),("day",c.BusinessDate));
+                ("id",c.ReceiptId),("po",c.OrderId),("supplier",po.Supplier),("q",quantity),("cost",cost),("movement",effect.MovementId),("source",c.SourceId),("actor",s.Actor),("day",c.BusinessDate));
             await s.Changed("UPDATE erp_purchase_order SET received_qty=@qty,received_centavos=@cost,version=version+1 WHERE branch_id=@branch AND order_id=@id AND version=@version",
                 ("qty",cumulative),("cost",cumulativeCost),("id",c.OrderId),("version",c.ExpectedOrderVersion));
             return new(new[]{effect},j,cost);

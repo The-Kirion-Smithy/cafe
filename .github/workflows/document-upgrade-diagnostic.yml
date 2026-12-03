@@ -30,7 +30,7 @@ jobs:
           path: legacy
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: a9cf7f91b8f93aa6f8896582ec5e1bc5f2cb9d5e
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
           path: successor
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
@@ -41,8 +41,8 @@ jobs:
           set -euo pipefail
           mkdir evidence-upgrade
           for p in legacy successor donor; do printf '%s %s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" "$(git -C "$p" rev-parse HEAD^{tree})"; done | tee evidence-upgrade/pins.txt
-          for pin in 9bd914efbf940ea7d31efc8ff7bcdca3d8df745b bd8361058d1cf719e11ea695911914f8cdeaa7e8 31f1593c7a3a10ca56598dba78791e0c21c4027b; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done >> evidence-upgrade/pins.txt
-          git -C donor diff --name-only c55367a7cb20ca0c648eecb637b85446d843c415 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Persistence deploy > evidence-upgrade/overlay.txt
+          for pin in f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done >> evidence-upgrade/pins.txt
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Persistence deploy > evidence-upgrade/overlay.txt
           while IFS= read -r p; do
             mkdir -p "successor/$(dirname "$p")"
             cp "donor/$p" "successor/$p"

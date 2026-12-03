@@ -46,6 +46,14 @@ public static class StockRules
         return s.OnHand == 0 ? 0 : s.ValueCentavos / s.OnHand;
     }
 
+    // Current-stock preview only; identical exact allocation to actual consumption.
+    public static long CurrentCost(StockBalance s,decimal quantity)
+    {
+        Validate(s);Positive(quantity);
+        if(quantity>s.OnHand)throw new InvalidOperationException("Insufficient on-hand cost evidence");
+        return AllocateCost(s.ValueCentavos,quantity,s.OnHand);
+    }
+
     public static StockBalance Reserve(StockBalance s, decimal quantity)
     {
         Validate(s); Positive(quantity);

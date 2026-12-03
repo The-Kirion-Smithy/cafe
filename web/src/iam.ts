@@ -1,3 +1,4 @@
+import {operational} from './qualification-mode';
 // W04 c3fbe1b7 IAM-API.md; no bearer token or persistent credential.
 export type Session={actorId:string;username:string;displayName:string;expiresAt:string};
 export type Branch={branchId:string;name:string;isOwner:boolean};
@@ -25,13 +26,22 @@ export async function change<T>(path:string,method:string,body?:unknown):Promise
  if(typeof token!=='string'||!token)throw new ApiError(502);
  return request<T>(path,method,body,token);
 }
+// Named cookie session is shared across same-origin tabs. Serialize auth/pairing with business requests.
+export async function withSessionLock<T>(work:()=>Promise<T>):Promise<T>{
+ if(!operational)return work();
+ if(!navigator.locks)throw new Error('Browser session serialization unavailable.');
+ return navigator.locks.request('cafe-operational/session',{mode:'exclusive',ifAvailable:true},async lock=>{
+  if(!lock)throw Error('Another tab is handling this session. Refresh and retry.');
+  return work();
+ });
+}
 const scoped=(branch:string)=>'/platform/branches/'+encodeURIComponent(branch);
 const admin=(branch:string)=>scoped(branch)+'/iam';
 export const iam={
  session:(signal?:AbortSignal)=>request<Session>('/auth/session','GET',undefined,undefined,signal),
- login:(username:string,password:string)=>change<Session>('/auth/login','POST',{username,password}),
- logout:()=>change<void>('/auth/logout','POST'),
- revoke:()=>change<void>('/auth/revoke-all','POST'),
+ login:(username:string,password:string)=>withSessionLock(()=>change<Session>('/auth/login','POST',{username,password})),
+ logout:()=>withSessionLock(()=>change<void>('/auth/logout','POST')),
+ revoke:()=>withSessionLock(()=>change<void>('/auth/revoke-all','POST')),
  branches:(signal?:AbortSignal)=>request<Branch[]>('/platform/branches','GET',undefined,undefined,signal),
  effective:(branch:string,signal?:AbortSignal)=>request<Effective>(scoped(branch)+'/permissions','GET',undefined,undefined,signal),
  admin:(branch:string,signal?:AbortSignal)=>request<Admin>(admin(branch),'GET',undefined,undefined,signal),

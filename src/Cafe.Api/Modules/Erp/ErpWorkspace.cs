@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -13,8 +13,9 @@ using Npgsql;
 
 namespace Cafe.Api.Modules.Erp;
 
-// W04 invokes this ONLY from its isolated qualification route mapper.
-// Ordinary ErpModule.Map remains empty. W04 owns HTTPS, cookie, CSRF and build gates.
+// W04 explicitly mounts this same named, branch-scoped workspace in the isolated
+// qualification or operational staging profile. Ordinary ErpModule.Map remains empty.
+// W04 owns HTTPS, cookie, CSRF, exact route/privilege manifests and host build gates.
 public static class ErpWorkspace
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
@@ -31,7 +32,13 @@ public static class ErpWorkspace
         catch(InvalidOperationException){return Results.Conflict(new{code="state_conflict"});}
         catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
     }
-    public static void MapQualification(RouteGroupBuilder e)
+    #if CAFE_QUALIFICATION_BUSINESS
+    public static void MapQualification(RouteGroupBuilder e) => MapWorkspace(e);
+    #endif
+    #if CAFE_OPERATIONAL_STAGING
+    public static void MapOperational(RouteGroupBuilder e) => MapWorkspace(e);
+    #endif
+    private static void MapWorkspace(RouteGroupBuilder e)
     {
         e.RequireAuthorization();
         Read<StockOperationRow>(e,"stock-operations","stock_manage",(s,w,n,o,t)=>s.StockOperationsAsync(w,n,o,false,t));
