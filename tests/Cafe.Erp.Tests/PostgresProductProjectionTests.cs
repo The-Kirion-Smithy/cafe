@@ -105,7 +105,7 @@ public sealed partial class PostgresErpTests
         Assert.Equal(70m,await f.Scalar<decimal>("SELECT quantity FROM erp_stock_balance WHERE branch_id=@b"));
         var noInteger=Id();
         await f.Tx("erp",(w,t)=>f.Service.PublishRecipeAsync(w,new(noInteger,Id(),noInteger,"No supported checkout quantity",0.999983m,0.999983m,new[]{new RecipeIngredient(key.ItemId,1)}),t),"catalog_write");
-        var invalid=Assert.Single((await f.Tx("erp",(w,t)=>f.Service.RecipesAsync(w,50,0,t),"catalog_read")).Where(x=>x.VersionId==noInteger));
+        var invalid=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.RecipesAsync(w,50,0,t),"catalog_read"),x=>x.VersionId==noInteger);
         Assert.Equal("ready",invalid.ReadinessStatus);Assert.Null(invalid.MinimumCheckoutQuantity);Assert.Equal("unsupported_checkout_quantity",invalid.CheckoutReadinessStatus);
     }
 
