@@ -43,6 +43,8 @@ public static class ErpWorkspace
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
         MapExpenseRequests(e);
+        Read<ReplenishmentRow>(e,"replenishment","stock_read",(s,w,n,o,t)=>s.ReplenishmentAsync(w,n,o,t));
+        Write<SaveReplenishment>(e,"replenishment-policy","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveReplenishmentAsync(w,c,t));
         Read<DisbursementRow>(e,"disbursements","finance_read",(s,w,n,o,t)=>s.DisbursementsAsync(w,n,o,t));
         Write<RequestDisbursement>(e,"disbursement-request","settle_document",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.RequestDisbursementAsync(w,c,t));
         Write<DecideDisbursement>(e,"disbursement-decision","approve_finance",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.DecideDisbursementAsync(w,c,t));
