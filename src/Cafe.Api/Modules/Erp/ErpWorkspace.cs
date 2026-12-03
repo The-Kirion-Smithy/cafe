@@ -42,6 +42,10 @@ public static class ErpWorkspace
     {
         e.RequireAuthorization();
 #if CAFE_QUALIFICATION_BUSINESS
+        Read<DisbursementRow>(e,"disbursements","finance_read",(s,w,n,o,t)=>s.DisbursementsAsync(w,n,o,t));
+        Write<RequestDisbursement>(e,"disbursement-request","settle_document",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.RequestDisbursementAsync(w,c,t));
+        Write<DecideDisbursement>(e,"disbursement-decision","approve_finance",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.DecideDisbursementAsync(w,c,t));
+        Write<RecordDisbursement>(e,"disbursement-record","settle_document",c=>c.SourceId,c=>c.VoucherId,(s,w,c,t)=>s.RecordDisbursementAsync(w,c,t));
         e.MapGet("/booking-stock",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"booking.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BookingStockAsync(w,limit??50,offset??0,t),ct));
