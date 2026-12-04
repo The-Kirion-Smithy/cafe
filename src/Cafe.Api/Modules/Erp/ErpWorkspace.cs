@@ -275,6 +275,21 @@ public static class ErpWorkspace
         Write<SetDocumentDueDate>(e,"document-due-date","settle_document",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SetDocumentDueDateAsync(w,c,t));
         Read<TreasuryMethodRow>(e,"treasury-methods","finance_read",(s,w,n,o,t)=>s.TreasuryMethodsAsync(w,n,o,t));
         Write<SaveTreasuryMethod>(e,"treasury-method","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveTreasuryMethodAsync(w,c,t));
+        e.MapGet("/merchant-settlement-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.MerchantSettlementPoliciesAsync(w,t),ct));
+        }));
+        Write<SaveMerchantSettlementPolicy>(e,"merchant-settlement-policy","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveMerchantSettlementPolicyAsync(w,c,t));
+        e.MapGet("/merchant-clearing-queue",(Guid branchId,string? channel,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.UnsettledClearingTendersAsync(w,channel,limit??50,offset??0,t),ct));
+        }));
+        e.MapGet("/merchant-settlement-batches",(Guid branchId,string? state,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.MerchantSettlementBatchesAsync(w,state,limit??50,offset??0,t),ct));
+        }));
+        Write<PrepareMerchantSettlement>(e,"merchant-settlement-prepare","settle_document",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.PrepareMerchantSettlementAsync(w,c,t));
+        Write<DecideMerchantSettlement>(e,"merchant-settlement-decide","approve_finance",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.DecideMerchantSettlementAsync(w,c,t));
         e.MapGet("/setup-readiness",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"stock_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchReadinessAsync(w,t),ct));
