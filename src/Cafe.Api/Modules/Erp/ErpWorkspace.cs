@@ -646,6 +646,27 @@ public static class ErpWorkspace
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.CreateCafeReservation>(e,"cafe-reservation","booking-reserve",c=>c.SourceId,(s,a,r,c,approval,t)=>s.CreateCafeReservationAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.UpdateCafeReservation>(e,"cafe-reservation-update","booking-revise",c=>c.SourceId,(s,a,r,c,approval,t)=>s.UpdateCafeReservationAsync(a,r,c,t));
+        // CX-08 Vertical 4: R04-D33, R04-D34, R04-D35 (External payroll working-hour CSV/XLSX exports & attendance/custody link separation)
+        e.MapGet("/payroll-working-hours",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PayrollWorkingHoursAsync(w,from,through,t),ct));
+        }));
+        e.MapGet("/payroll-working-hours.csv",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var file=await tx.ExecuteAsync(scope,(w,t)=>service.ExportPayrollWorkingHoursCsvAsync(w,from,through,t),ct);
+            return Results.File(file.Bytes,file.ContentType,file.FileName);
+        }));
+        e.MapGet("/payroll-working-hours.xlsx",(Guid branchId,DateOnly from,DateOnly through,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
+            if(scope is null)return Results.Forbid();
+            var file=await tx.ExecuteAsync(scope,(w,t)=>service.ExportPayrollWorkingHoursXlsxAsync(w,from,through,t),ct);
+            return Results.File(file.Bytes,file.ContentType,file.FileName);
+        }));
+        e.MapGet("/shift-attendance-links",(Guid branchId,Guid? shiftId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"shift.read",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftAttendanceLinksAsync(w,shiftId,limit??50,offset??0,t),ct));
+        }));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class

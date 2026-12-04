@@ -198,6 +198,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var epoch=await s.One("SELECT COALESCE(max(custody_epoch),0)+1 FROM sales_shift WHERE branch_id=@b AND drawer_id=@drawer",x=>x.GetInt64(0),("drawer",c.DrawerId));
         await s.Change("INSERT INTO sales_shift(branch_id,shift_id,drawer_id,terminal_id,cashier_id,business_date,opened_at,version,custody_epoch,state,opening_centavos) VALUES(@b,@id,@drawer,@terminal,@actor,(now() AT TIME ZONE 'Asia/Manila')::date,now(),1,@epoch,'Open',@opening)",("id",c.ShiftId),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor),("epoch",epoch),("opening",c.OpeningCentavos));
         await RecordOpeningFunding(s,c,funding);
+        await RecordShiftAttendanceLink(s,c.ShiftId);
         return new ShiftView(c.ShiftId,epoch,1,"Open");
     },ct);
 
