@@ -62,3 +62,27 @@
     - `cx05-04-r2-files.txt` & `cx05-04-r2-diffstat.txt` (8 files strictly in `web/src/` and `tests/browser/client-recovery.spec.ts`).
   - **Antigravity-Nox Round 3 Verdict:** **`PASS`** (0 findings).
 - **Non-Goals / Independence Note:** Internal Antigravity-Nox PASS is a developer quality gate, NOT independent R01 Kirion-Nox, Jane UX, or live visual screenshot qualification (visual screenshots follow in CX05-05).
+
+---
+
+## CX05-05 — Connected Desktop/Tablet Playwright Qualification, Visual Polish & Full Single-Pass Regressions
+- **Verified Candidate:** `3e1e6eacdb7a0128dcc3b174b16122c1b099a9b8` (tree `28d4b97d5f8b444cc6ba7bc84131818ba9a68381`)
+- **Scope Delivered:**
+  - Added real connected HTTPS Playwright qualification suite `tests/browser/cx05-qualification-ux.spec.ts` (zero `page.route()` mocks) exercising Desktop (`1440×900`) and Tablet (`768×1024`, `1024×768`) role journeys: Owner sign-in & overview, First-run setup checklist (`#/setup`), multi-branch Tablet inline `BranchPicker` + overlay drawer + `Escape` dismiss & focus restore, Cashier POS auto-tab to `Shift & Blind Count`, opening cash decimal validation, side-by-side `Sell & Tender`, cart + cash payment, Kitchen Display Accept/Prepare/Ready, blind-count confidentiality (`Expected` never shown to cashier), Manager selected-row variance review (`-₱5.00`), shift close automatic summary + `ORIGINAL` thermal print job, Inventory & Receiving (`Receive stock` at top `y < 500`), Financial Reports `ExportBar` + real binary HTTP `200` verification of `.pdf` (`%PDF-1.4`/`%%EOF`, `application/pdf`, `no-store`, `nosniff`) and `.xlsx` (`PK\x03\x04`, `spreadsheetml.sheet`, `no-store`, `nosniff`) across `trial-balance`, `financial-position`, and `income-statement`, plus negative HTTP `403` cashier auth check.
+  - Visual & UX defects caught during live screenshot inspection and fixed before final commit:
+    1. Fixed invisible green-on-green text on `Download PDF` (`web/src/style.css`: added `.qualification a.primary { color: #fff; text-decoration: none; }` and `.qualification a.secondary { color: var(--ink); text-decoration: none; }`).
+    2. Fixed mid-word wrapping inside `.table-scroll` (`Review / ing`, `UNASSIGNE / D`, `Confirme / d`) via `overflow-wrap: break-word` + `.table-scroll button { white-space: nowrap }`.
+    3. Disabled `Add to cart` while `qualification && !modifierChoices.current` (`web/src/qualification.tsx`) to eliminate fast-click modifier-load race.
+    4. Tightened `.ws-tab` padding at `<= 1120px` so all 5 POS tabs fit cleanly on 1024px tablet landscape; hid `First-run setup` from device-only cashiers (`web/src/app.tsx`).
+- **Verification Evidence (Executed on `3e1e6eacdb7a0128dcc3b174b16122c1b099a9b8`):**
+  - Connected Playwright (`cx05-05-connected-playwright-after.log`): **1/1 PASS** (33.9s) + **12 real screenshots** visually inspected (`C:/Users/arane/.codex/worktrees/cx05-evidence/screenshots/01-login-desktop.png` through `12-financial-reports-desktop.png`).
+  - `Cafe.Printing.Tests` (`cx05-05-printing.log` / `.trx`): **6/6 PASS** (`TreatWarningsAsErrors=true`).
+  - `Cafe.Platform.Tests` (`cx05-05-platform.log` / `.trx`): **5/5 PASS** (real PG 17.12, 25s).
+  - `Cafe.Sales.Tests` (`cx05-05-sales-full.log` / `.trx`): **67/67 PASS** (real PG 17.12, single pass, 2m 45s).
+  - `Cafe.Erp.Tests` (`cx05-05-erp-full.log` / `.trx`): **97/97 PASS** (real PG 17.12, single pass, 3m 14s).
+  - 3-Profile `Cafe.Api` Strict Builds (`cx05-05-api-ordinary.log`, `cx05-05-api-operational.log`, `cx05-05-api-qualification.log`): **ALL 0 Warnings / 0 Errors**.
+  - Web Full Regression (`cx05-05-web-full-regression.log`): `npm test` (**9/9 PASS**), 3-profile Vite builds (`dist`, `dist-qualification`, `dist-operational`), `node tests/check-client-builds.mjs` (**PASS**), and `client-recovery.spec.ts` (**16/16 PASS**, 25.8s).
+- **Antigravity-Nox Final Verdict (`cb03e6cc-4e28-4c0e-86e1-9d82c239f19f`):** **`PASS`** (0 blocking findings; 1 informational LOW note that local self-signed qualification host uses `ignoreHTTPSErrors: true`).
+- **Remaining External / Hardware Gates (Honest Scope):**
+  - Local Windows host lacks MAUI Android/Windows workloads (`NETSDK1147`), so `clients/Cafe.Native` native compilation/packaging and platform WebView JS handler hookup remain deferred to a MAUI-capable build host (`w03-client-build.yml`).
+  - Physical 80mm/58mm thermal printer hardware, cash drawer kick, BIR fiscal accreditation, R01 Kirion-Nox independent review, Jane UX acceptance, and production/BETA activation remain separate and on **HOLD**.
