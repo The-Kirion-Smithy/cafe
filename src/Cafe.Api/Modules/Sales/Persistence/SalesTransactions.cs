@@ -14,7 +14,7 @@ namespace Cafe.Api.Modules.Sales;
 // Server-only commands. A future route must derive terminal identity from a qualified device binding.
 // No public routes are registered by this checkpoint.
 public sealed record SalesRequest(Guid SourceId,string Key);
-public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos);
+public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos,OpeningFunding? Funding=null);
 public sealed record Custody(Guid ShiftId,Guid TerminalId,long Epoch,long Version);
 public sealed record ConfirmOrder(Custody Custody,Guid SaleId,Guid VariantId,Guid Revision,int Quantity);
 public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity)
@@ -188,9 +188,11 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     public Task<MutationOutcome> OpenAsync(BranchScope scope,SalesRequest r,OpenDrawer c,CancellationToken ct=default)=>Run(scope,r,"open",c.ShiftId,c,async(w,s,t)=>{
         Id(c.DrawerId);Id(c.TerminalId);Must(c.OpeningCentavos>=0,"Invalid float");
         await s.One("SELECT drawer_id FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetGuid(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
+        var funding=await RequireOpeningFunding(s,c);
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id=@b AND (drawer_id=@drawer OR terminal_id=@terminal OR cashier_id=@actor) AND state<>'Closed')",x=>x.GetBoolean(0),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor)),"Active custody exists");
         var epoch=await s.One("SELECT COALESCE(max(custody_epoch),0)+1 FROM sales_shift WHERE branch_id=@b AND drawer_id=@drawer",x=>x.GetInt64(0),("drawer",c.DrawerId));
         await s.Change("INSERT INTO sales_shift(branch_id,shift_id,drawer_id,terminal_id,cashier_id,business_date,opened_at,version,custody_epoch,state,opening_centavos) VALUES(@b,@id,@drawer,@terminal,@actor,(now() AT TIME ZONE 'Asia/Manila')::date,now(),1,@epoch,'Open',@opening)",("id",c.ShiftId),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor),("epoch",epoch),("opening",c.OpeningCentavos));
+        await RecordOpeningFunding(s,c,funding);
         return new ShiftView(c.ShiftId,epoch,1,"Open");
     },ct);
 

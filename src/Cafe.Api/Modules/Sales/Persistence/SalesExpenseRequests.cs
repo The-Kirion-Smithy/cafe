@@ -30,7 +30,7 @@ public sealed partial class SalesTransactions
         if(scope.Feature!="sales"||scope.Action!=permission)throw new UnauthorizedAccessException();
         return tx.ExecuteMutationAsync(scope,new(operation,r.Key,Id(r.SourceId),Id(resource).ToString("D"),Digest(command)),async(w,t)=>{
             var result=await effect(w,new Sql(w,t),t);
-            w.AppendAudit("sales."+operation,resource.ToString("D"),"Expense workflow metadata; physical effects use original drawer authority",r.SourceId.ToString("D"));
+            w.AppendAudit("sales."+operation,resource.ToString("D"),"Policy or request metadata; physical effects use original drawer authority",r.SourceId.ToString("D"));
             await w.AppendEventAsync("sales."+operation,JsonSerializer.Serialize(new{resourceId=resource},Json),t);
             return JsonSerializer.Serialize(result,Json);
         },ct);
