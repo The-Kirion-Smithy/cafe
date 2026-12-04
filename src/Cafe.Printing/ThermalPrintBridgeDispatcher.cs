@@ -15,7 +15,11 @@ public sealed class ThermalPrintBridgeDispatcher
     private readonly string _transportKind;
     private readonly INativeAuthorityVerifier? _authorityVerifier;
     private readonly ThermalPrintJobLedger _ledger;
+    private readonly SemaphoreSlim _ioGate = new(1, 1);
+    private readonly object _configGate = new();
     private ThermalPrinterTarget? _configured;
+    private Guid _configuredBranchId;
+    private string _configuredTerminalId = string.Empty;
 
     public ThermalPrintBridgeDispatcher(
         IThermalPrinterTransport? transport,
@@ -26,6 +30,31 @@ public sealed class ThermalPrintBridgeDispatcher
         _transportKind = transport?.TransportKind ?? "None";
         _authorityVerifier = authorityVerifier;
         _ledger = ledger ?? new ThermalPrintJobLedger();
+    }
+
+    public void ClearConfiguration()
+    {
+        lock (_configGate)
+        {
+            _configured = null;
+            _configuredBranchId = Guid.Empty;
+            _configuredTerminalId = string.Empty;
+        }
+    }
+
+    private ThermalPrinterTarget? GetConfiguredFor(Guid branchId, string? terminalId)
+    {
+        var normalizedTerminal = (terminalId ?? string.Empty).Trim();
+        lock (_configGate)
+        {
+            if (_configured is null ||
+                _configuredBranchId != branchId ||
+                !string.Equals(_configuredTerminalId, normalizedTerminal, StringComparison.Ordinal))
+            {
+                return null;
+            }
+            return _configured;
+        }
     }
 
     public async Task<string> HandleAsync(
@@ -48,9 +77,10 @@ public sealed class ThermalPrintBridgeDispatcher
             ? req.RequestId
             : Guid.NewGuid().ToString("D");
 
+        var scopedConfigured = GetConfiguredFor(req.BranchId, req.TerminalId);
         var decision = NativePrintBridgeGuard.Validate(
             approvedOrigin, callerOriginUrl, req, boundBranchId, boundTerminalId,
-            cashDrawerKickEnabled: _configured?.AllowCashDrawerKick ?? false);
+            cashDrawerKickEnabled: scopedConfigured?.AllowCashDrawerKick ?? false);
 
         if (!decision.Allowed)
         {
@@ -66,11 +96,13 @@ public sealed class ThermalPrintBridgeDispatcher
         }
 
         var r = req;
+        var dispatchedToTransport = false;
         try
         {
+            NativeAuthorityResult? auth = null;
             if (_authorityVerifier is not null)
             {
-                var auth = await _authorityVerifier.VerifyAsync(approvedOrigin!, r, ct);
+                auth = await _authorityVerifier.VerifyAsync(approvedOrigin!, r, ct);
                 if (!auth.Allowed)
                 {
                     var uncertain = string.Equals(auth.Code, "JOB_UNCERTAIN", StringComparison.Ordinal);
@@ -91,6 +123,8 @@ public sealed class ThermalPrintBridgeDispatcher
             switch (r.Action)
             {
                 case "status":
+                {
+                    var activeConfig = GetConfiguredFor(r.BranchId, r.TerminalId);
                     return JsonSerializer.Serialize(new
                     {
                         ok = true,
@@ -100,13 +134,14 @@ public sealed class ThermalPrintBridgeDispatcher
                         safeToRetry = false,
                         requiresPhysicalVerification = false,
                         transportKind = _transportKind,
-                        configured = _configured is not null,
-                        printerName = _configured?.Name,
-                        printerAddress = _configured?.Address,
-                        paperWidthMm = (int)(_configured?.PaperWidth ?? ThermalPaperWidth.Width80mm),
+                        configured = activeConfig is not null,
+                        printerName = activeConfig?.Name,
+                        printerAddress = activeConfig?.Address,
+                        paperWidthMm = (int)(activeConfig?.PaperWidth ?? ThermalPaperWidth.Width80mm),
                         authorityVerified = _authorityVerifier is not null,
                         pendingUncertainJobIds = _ledger.GetPendingUncertainJobIds(r.BranchId, r.TerminalId)
                     }, Json);
+                }
 
                 case "discover":
                 {
@@ -126,46 +161,10 @@ public sealed class ThermalPrintBridgeDispatcher
 
                 case "configure":
                 {
-                    var requestedAddress = r.PrinterAddress!.Trim();
-                    var devices = await _coordinator.DiscoverPairedAsync(ct);
-                    var matched = devices.FirstOrDefault(d => d.Bonded && string.Equals(d.Address.Trim(), requestedAddress, StringComparison.OrdinalIgnoreCase));
-                    if (matched is null)
+                    await _ioGate.WaitAsync(ct);
+                    try
                     {
-                        return SerializeError(
-                            requestId,
-                            "PRINTER_NOT_PAIRED",
-                            "Target printer must be a paired/local device returned by discovery before configuration.");
-                    }
-
-                    var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
-                    var displayName = string.IsNullOrWhiteSpace(r.PrinterName) ? matched.Name : r.PrinterName.Trim();
-                    _configured = new ThermalPrinterTarget(matched.Address.Trim(), displayName, _transportKind, width, ThermalCodePage.Cp437, AllowCashDrawerKick: false);
-                    return JsonSerializer.Serialize(new
-                    {
-                        ok = true,
-                        requestId,
-                        code = "OK",
-                        message = "Printer configured.",
-                        safeToRetry = false,
-                        requiresPhysicalVerification = false,
-                        configured = true,
-                        printerName = _configured.Name,
-                        printerAddress = _configured.Address,
-                        paperWidthMm = (int)_configured.PaperWidth
-                    }, Json);
-                }
-
-                case "test-print":
-                {
-                    var requestedAddress = r.PrinterAddress!.Trim();
-                    ThermalPrinterTarget target;
-                    var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
-                    if (_configured is not null && string.Equals(_configured.Address, requestedAddress, StringComparison.OrdinalIgnoreCase))
-                    {
-                        target = _configured with { PaperWidth = width };
-                    }
-                    else
-                    {
+                        var requestedAddress = r.PrinterAddress!.Trim();
                         var devices = await _coordinator.DiscoverPairedAsync(ct);
                         var matched = devices.FirstOrDefault(d => d.Bonded && string.Equals(d.Address.Trim(), requestedAddress, StringComparison.OrdinalIgnoreCase));
                         if (matched is null)
@@ -173,71 +172,175 @@ public sealed class ThermalPrintBridgeDispatcher
                             return SerializeError(
                                 requestId,
                                 "PRINTER_NOT_PAIRED",
-                                "Test print requires the configured printer or a paired/local device.");
+                                "Target printer must be a paired/local device returned by discovery before configuration.");
                         }
-                        target = new ThermalPrinterTarget(matched.Address.Trim(), string.IsNullOrWhiteSpace(r.PrinterName) ? matched.Name : r.PrinterName.Trim(), _transportKind, width, ThermalCodePage.Cp437, AllowCashDrawerKick: false);
+
+                        var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
+                        var displayName = string.IsNullOrWhiteSpace(r.PrinterName) ? matched.Name : r.PrinterName.Trim();
+                        var nextTarget = new ThermalPrinterTarget(matched.Address.Trim(), displayName, _transportKind, width, ThermalCodePage.Cp437, AllowCashDrawerKick: false);
+                        lock (_configGate)
+                        {
+                            _configured = nextTarget;
+                            _configuredBranchId = r.BranchId;
+                            _configuredTerminalId = r.TerminalId.Trim();
+                        }
+                        return JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            requestId,
+                            code = "OK",
+                            message = "Printer configured.",
+                            safeToRetry = false,
+                            requiresPhysicalVerification = false,
+                            configured = true,
+                            printerName = nextTarget.Name,
+                            printerAddress = nextTarget.Address,
+                            paperWidthMm = (int)nextTarget.PaperWidth
+                        }, Json);
                     }
-                    var bytes = ThermalReceiptFormatter.FormatTestPrint(new("Cafe ERP Branch", r.TerminalId, target.Name, width, ThermalCodePage.Cp437, DateTimeOffset.UtcNow));
-                    var res = await _coordinator.PrintAsync(target, bytes, ct: ct);
-                    return SerializePrintOutcome(requestId, jobId: null, res);
+                    finally
+                    {
+                        _ioGate.Release();
+                    }
+                }
+
+                case "test-print":
+                {
+                    await _ioGate.WaitAsync(ct);
+                    try
+                    {
+                        var requestedAddress = r.PrinterAddress!.Trim();
+                        ThermalPrinterTarget target;
+                        var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
+                        var activeConfig = GetConfiguredFor(r.BranchId, r.TerminalId);
+                        if (activeConfig is not null && string.Equals(activeConfig.Address, requestedAddress, StringComparison.OrdinalIgnoreCase))
+                        {
+                            target = activeConfig with { PaperWidth = width };
+                        }
+                        else
+                        {
+                            var devices = await _coordinator.DiscoverPairedAsync(ct);
+                            var matched = devices.FirstOrDefault(d => d.Bonded && string.Equals(d.Address.Trim(), requestedAddress, StringComparison.OrdinalIgnoreCase));
+                            if (matched is null)
+                            {
+                                return SerializeError(
+                                    requestId,
+                                    "PRINTER_NOT_PAIRED",
+                                    "Test print requires the configured printer or a paired/local device.");
+                            }
+                            target = new ThermalPrinterTarget(matched.Address.Trim(), string.IsNullOrWhiteSpace(r.PrinterName) ? matched.Name : r.PrinterName.Trim(), _transportKind, width, ThermalCodePage.Cp437, AllowCashDrawerKick: false);
+                        }
+                        var branchName = string.IsNullOrWhiteSpace(auth?.VerifiedBranchName) ? "Cafe ERP Branch" : auth.VerifiedBranchName!;
+                        var bytes = ThermalReceiptFormatter.FormatTestPrint(new(branchName, r.TerminalId, target.Name, width, target.CodePage, DateTimeOffset.UtcNow));
+                        ct.ThrowIfCancellationRequested();
+                        dispatchedToTransport = true;
+                        var res = await _coordinator.PrintAsync(target, bytes, ct: ct);
+                        return SerializePrintOutcome(requestId, jobId: null, res);
+                    }
+                    finally
+                    {
+                        _ioGate.Release();
+                    }
                 }
 
                 case "print-job":
                 {
-                    if (_configured is null)
-                    {
-                        return SerializeError(
-                            requestId,
-                            "PRINTER_NOT_CONFIGURED",
-                            "Configure a paired/local thermal printer before dispatching print jobs.");
-                    }
-                    if (!string.Equals(r.PrinterAddress!.Trim(), _configured.Address, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return SerializeError(
-                            requestId,
-                            "PRINTER_MISMATCH",
-                            "Print job target address does not match the configured terminal printer.");
-                    }
-
-                    var jobId = r.JobId!.Value;
-                    if (!_ledger.TryBeginJob(r.BranchId, r.TerminalId, jobId, out var blockCode, out var blockMessage))
-                    {
-                        var uncertain = string.Equals(blockCode, "JOB_UNCERTAIN", StringComparison.Ordinal);
-                        return JsonSerializer.Serialize(new
-                        {
-                            ok = false,
-                            requestId,
-                            code = blockCode,
-                            message = blockMessage,
-                            jobId,
-                            outcome = uncertain ? "Uncertain" : "Failed",
-                            status = uncertain ? "Uncertain" : "Failed",
-                            safeToRetry = false,
-                            requiresPhysicalVerification = uncertain
-                        }, Json);
-                    }
-
-                    var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
-                    var target = _configured with { PaperWidth = width };
-
-                    ThermalPrintResult res;
+                    await _ioGate.WaitAsync(ct);
                     try
                     {
-                        res = await _coordinator.PrintAsync(target, decision.DecodedPayload!, ct: ct);
-                    }
-                    catch (ThermalPermissionDeniedException ex)
-                    {
-                        _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, ThermalPrintOutcomeStatus.Failed, ex.Message);
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, ThermalPrintOutcomeStatus.Uncertain, ex.Message);
-                        throw;
-                    }
+                        var activeConfig = GetConfiguredFor(r.BranchId, r.TerminalId);
+                        if (activeConfig is null)
+                        {
+                            return SerializeError(
+                                requestId,
+                                "PRINTER_NOT_CONFIGURED",
+                                "Configure a paired/local thermal printer before dispatching print jobs.");
+                        }
+                        if (!string.Equals(r.PrinterAddress!.Trim(), activeConfig.Address, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return SerializeError(
+                                requestId,
+                                "PRINTER_MISMATCH",
+                                "Print job target address does not match the configured terminal printer.");
+                        }
 
-                    _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, res.Status, res.Message ?? res.ErrorCode);
-                    return SerializePrintOutcome(requestId, jobId, res);
+                        byte[] payloadToPrint;
+                        if (_authorityVerifier is not null)
+                        {
+                            if (auth?.AuthoritativeEscPosBytes is null || auth.AuthoritativeEscPosBytes.Length == 0)
+                            {
+                                return SerializeError(
+                                    requestId,
+                                    "JOB_UNVERIFIED",
+                                    "Authoritative server print payload was not provided.");
+                            }
+                            if (!activeConfig.AllowCashDrawerKick && NativePrintBridgeGuard.ContainsCashDrawerKick(auth.AuthoritativeEscPosBytes))
+                            {
+                                return SerializeError(
+                                    requestId,
+                                    "UNAUTHORIZED_DRAWER_KICK",
+                                    "Payload contains ESC/POS cash-drawer pulse while drawer kick is disabled.");
+                            }
+                            payloadToPrint = auth.AuthoritativeEscPosBytes;
+                        }
+                        else
+                        {
+                            payloadToPrint = decision.DecodedPayload!;
+                        }
+
+                        var jobId = r.JobId!.Value;
+                        if (!_ledger.TryBeginJob(
+                                r.BranchId,
+                                r.TerminalId,
+                                jobId,
+                                out var blockCode,
+                                out var blockMessage,
+                                serverResolvedRetry: auth?.ServerResolvedRetry ?? false,
+                                serverUpdatedAtUtc: auth?.ServerUpdatedAtUtc))
+                        {
+                            var uncertain = string.Equals(blockCode, "JOB_UNCERTAIN", StringComparison.Ordinal);
+                            return JsonSerializer.Serialize(new
+                            {
+                                ok = false,
+                                requestId,
+                                code = blockCode,
+                                message = blockMessage,
+                                jobId,
+                                outcome = uncertain ? "Uncertain" : "Failed",
+                                status = uncertain ? "Uncertain" : "Failed",
+                                safeToRetry = false,
+                                requiresPhysicalVerification = uncertain
+                            }, Json);
+                        }
+
+                        var width = r.PaperWidthMm == 58 ? ThermalPaperWidth.Width58mm : ThermalPaperWidth.Width80mm;
+                        var target = activeConfig with { PaperWidth = width };
+
+                        ThermalPrintResult res;
+                        try
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            dispatchedToTransport = true;
+                            res = await _coordinator.PrintAsync(target, payloadToPrint, ct: ct);
+                        }
+                        catch (ThermalPermissionDeniedException ex)
+                        {
+                            _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, ThermalPrintOutcomeStatus.Failed, ex.Message);
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, ThermalPrintOutcomeStatus.Uncertain, ex.Message);
+                            throw;
+                        }
+
+                        _ledger.CompleteJob(r.BranchId, r.TerminalId, jobId, res.Status, res.Message ?? res.ErrorCode);
+                        return SerializePrintOutcome(requestId, jobId, res);
+                    }
+                    finally
+                    {
+                        _ioGate.Release();
+                    }
                 }
 
                 default:
@@ -251,11 +354,13 @@ public sealed class ThermalPrintBridgeDispatcher
                 ok = false,
                 requestId,
                 code = "CANCELLED",
-                outcome = "Failed",
-                status = "Failed",
-                message = "Thermal print bridge request was cancelled.",
+                outcome = dispatchedToTransport ? "Uncertain" : "Failed",
+                status = dispatchedToTransport ? "Uncertain" : "Failed",
+                message = dispatchedToTransport
+                    ? "Thermal print bridge request was cancelled during transmission; verify physical paper before retrying."
+                    : "Thermal print bridge request was cancelled.",
                 safeToRetry = false,
-                requiresPhysicalVerification = false
+                requiresPhysicalVerification = dispatchedToTransport
             }, Json);
         }
         catch (ThermalPermissionDeniedException ex)

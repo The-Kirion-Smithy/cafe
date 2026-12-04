@@ -6,7 +6,7 @@ export type NativePrintAction = 'status' | 'discover' | 'configure' | 'test-prin
 
 export type NativePrintOutcome = 'Delivered' | 'Failed' | 'Uncertain';
 
-export type NativeApiProfile = 'operational' | 'qualification' | 'restricted';
+export type NativeApiProfile = 'business' | 'qualification' | 'operational' | 'restricted';
 
 export type NativeBridgeAvailability = {
   available: boolean;
@@ -34,6 +34,8 @@ export type NativePrintBridgeRequest = {
   paperWidthMm?: 80 | 58;
   escPosBase64?: string;
   requestCashDrawerKick?: boolean;
+  isReprint?: boolean;
+  copyNumber?: number;
 };
 
 export type NativePrintBridgeResponse = {
@@ -52,6 +54,8 @@ export type NativePrintBridgeResponse = {
   devices?: NativePrinterDevice[];
   jobId?: string;
   attempts?: number;
+  authorityVerified?: boolean;
+  pendingUncertainJobIds?: string[];
 };
 
 export type NativePrintInvokeOptions = {
@@ -68,7 +72,7 @@ const ALLOWED_ACTIONS: ReadonlySet<string> = new Set<NativePrintAction>([
   'print-job',
 ]);
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+export const DEFAULT_TIMEOUT_MS = 40_000;
 
 const UNAVAILABLE_REASON =
   'Native thermal printer bridge is only available inside the Cafe ERP Android or Windows application.';
@@ -78,7 +82,6 @@ const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'ORIGIN_DENIED',
   'BRANCH_MISMATCH',
   'TERMINAL_MISMATCH',
-  'PERMISSION_DENIED',
   'DUPLICATE_JOB',
   'DRAWER_KICK_DISABLED',
   'UNAUTHORIZED_DRAWER_KICK',
@@ -88,6 +91,7 @@ const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'PRINTER_MISMATCH',
   'INVALID_REQUEST',
   'INVALID_PRINTER',
+  'INVALID_ADDRESS',
   'INVALID_WIDTH',
   'JOB_ID_REQUIRED',
   'PAYLOAD_REQUIRED',
@@ -95,10 +99,18 @@ const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'PAYLOAD_BOUNDS',
   'MALFORMED_JSON',
   'MALFORMED_RESPONSE',
+  'SESSION_UNVERIFIED',
+  'AUTHORITY_DENIED',
+  'JOB_UNVERIFIED',
+  'JOB_NOT_PENDING',
+  'DETACHED',
+  'FRAME_DENIED',
+  'CANCELLED',
 ]);
 
 const KNOWN_PRE_PRINT_FAILURE_CODES: ReadonlySet<string> = new Set([
   ...NON_RETRYABLE_CODES,
+  'PERMISSION_DENIED',
   'CONNECT_FAILED',
   'DISCONNECTED',
   'OUT_OF_PAPER',
@@ -106,15 +118,19 @@ const KNOWN_PRE_PRINT_FAILURE_CODES: ReadonlySet<string> = new Set([
   'TRANSPORT_UNAVAILABLE',
 ]);
 
-type AndroidPrintHost = {
-  postMessage: (payload: string) => void;
-};
-
-type WebView2Host = {
+type MessageEventHost = {
   postMessage: (payload: string) => void;
   addEventListener: (type: string, listener: (event: unknown) => void) => void;
   removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
 };
+
+type AndroidPrintHost = {
+  postMessage: (payload: string) => void;
+  addEventListener?: (type: string, listener: (event: unknown) => void) => void;
+  removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
+};
+
+type WebView2Host = MessageEventHost;
 
 type AndroidReceiverFn = ((raw: unknown) => void) & {
   listeners?: Map<string, (raw: unknown) => void>;
@@ -129,7 +145,7 @@ type BridgeWindow = Window & {
   };
 };
 
-const activeWebView2Listeners = new WeakMap<object, number>();
+const activeMessageHostListeners = new WeakMap<object, number>();
 
 function resolveWindow(win?: Window): BridgeWindow | undefined {
   if (win !== undefined) return win as BridgeWindow;
@@ -277,9 +293,9 @@ function normalizeResponse(
   } else if (typeof raw.safeToRetry === 'boolean') {
     safeToRetry = raw.safeToRetry;
   } else if (printing) {
-    safeToRetry = code === 'CONNECT_FAILED' || code === 'DISCONNECTED';
+    safeToRetry = code === 'CONNECT_FAILED' || code === 'DISCONNECTED' || code === 'PERMISSION_DENIED';
   } else {
-    safeToRetry = code === 'TIMEOUT' || code === 'CANCELLED' || code === 'BRIDGE_TRANSPORT_ERROR';
+    safeToRetry = code === 'TIMEOUT' || code === 'BRIDGE_TRANSPORT_ERROR' || code === 'PERMISSION_DENIED';
   }
 
   const requiresPhysicalVerification =
@@ -325,8 +341,104 @@ function normalizeResponse(
   if (typeof raw.attempts === 'number' && Number.isFinite(raw.attempts)) {
     response.attempts = raw.attempts;
   }
+  if (typeof raw.authorityVerified === 'boolean') {
+    response.authorityVerified = raw.authorityVerified;
+  }
+  if (raw.pendingUncertainJobIds !== undefined) {
+    if (
+      !Array.isArray(raw.pendingUncertainJobIds) ||
+      raw.pendingUncertainJobIds.some((id) => typeof id !== 'string' || !id.trim())
+    ) {
+      return buildMalformedResponse(
+        expectedRequestId,
+        action,
+        'Malformed response from native print bridge: invalid pendingUncertainJobIds list.',
+      );
+    }
+    response.pendingUncertainJobIds = [...raw.pendingUncertainJobIds];
+  }
 
   return response;
+}
+
+function attachMessageEventHost(params: {
+  host: MessageEventHost;
+  platformLabel: string;
+  requestId: string;
+  action: NativePrintAction;
+  finish: (response: NativePrintBridgeResponse) => void;
+}): () => void {
+  const { host, platformLabel, requestId, action, finish } = params;
+  const currentCount = activeMessageHostListeners.get(host) ?? 0;
+  activeMessageHostListeners.set(host, currentCount + 1);
+
+  const onMessage = (event: unknown) => {
+    const rawData =
+      event !== null && typeof event === 'object' && 'data' in event
+        ? (event as { data: unknown }).data
+        : event;
+
+    let parsed: unknown = rawData;
+    if (typeof rawData === 'string') {
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        if ((activeMessageHostListeners.get(host) ?? 0) === 1) {
+          finish(
+            buildMalformedResponse(
+              requestId,
+              action,
+              `Malformed JSON response from ${platformLabel} print bridge.`,
+            ),
+          );
+        }
+        return;
+      }
+    }
+
+    if (!isPlainObject(parsed)) {
+      if ((activeMessageHostListeners.get(host) ?? 0) === 1) {
+        finish(
+          buildMalformedResponse(
+            requestId,
+            action,
+            `Malformed response payload from ${platformLabel} print bridge.`,
+          ),
+        );
+      }
+      return;
+    }
+
+    const incomingId = typeof parsed.requestId === 'string' ? parsed.requestId.trim() : '';
+    if (incomingId) {
+      if (incomingId === requestId) {
+        finish(normalizeResponse(parsed, requestId, action));
+      }
+      return;
+    }
+
+    if ((activeMessageHostListeners.get(host) ?? 0) === 1) {
+      finish(
+        buildMalformedResponse(
+          requestId,
+          action,
+          `Malformed response from ${platformLabel} print bridge: missing requestId.`,
+        ),
+      );
+    }
+  };
+
+  host.addEventListener('message', onMessage);
+
+  return () => {
+    const next = Math.max(0, (activeMessageHostListeners.get(host) ?? 1) - 1);
+    if (next === 0) {
+      activeMessageHostListeners.delete(host);
+    } else {
+      activeMessageHostListeners.set(host, next);
+    }
+    host.removeEventListener?.('message', onMessage);
+  };
 }
 
 function getOrInstallAndroidReceiver(win: BridgeWindow): Map<string, (raw: unknown) => void> {
@@ -448,6 +560,18 @@ export function invokeNativePrintBridge(
     });
   }
 
+  if (request.action === 'print-job' && request.apiProfile === 'restricted') {
+    return Promise.resolve({
+      ok: false,
+      requestId,
+      code: 'AUTHORITY_DENIED',
+      outcome: 'Failed',
+      message: "Native thermal 'print-job' is denied when apiProfile is 'restricted'.",
+      safeToRetry: false,
+      requiresPhysicalVerification: false,
+    });
+  }
+
   const action = request.action;
   const printing = isPrintAction(action);
   const targetWin = resolveWindow(options?.win);
@@ -490,6 +614,16 @@ export function invokeNativePrintBridge(
     requestId,
     paperWidthMm: request.paperWidthMm ?? 80,
   };
+  if (typeof request.isReprint === 'boolean') {
+    wirePayload.isReprint = request.isReprint;
+  } else {
+    delete wirePayload.isReprint;
+  }
+  if (typeof request.copyNumber === 'number' && Number.isFinite(request.copyNumber)) {
+    wirePayload.copyNumber = request.copyNumber;
+  } else {
+    delete wirePayload.copyNumber;
+  }
 
   return new Promise<NativePrintBridgeResponse>((resolve) => {
     let settled = false;
@@ -538,26 +672,37 @@ export function invokeNativePrintBridge(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     if (availability.platform === 'android-webview') {
-      const listeners = getOrInstallAndroidReceiver(targetWin);
-      listeners.set(requestId, (raw) => {
-        if (isPlainObject(raw) && raw.__malformedJson === true) {
-          finish(
-            buildMalformedResponse(
-              requestId,
-              action,
-              'Malformed JSON response from Android thermal print bridge.',
-            ),
-          );
-          return;
-        }
-        finish(normalizeResponse(raw, requestId, action));
-      });
-      cleanupChannel = () => {
-        listeners.delete(requestId);
-      };
+      const androidHost = targetWin.__cafeAndroidPrintHost!;
+      if (typeof androidHost.addEventListener === 'function') {
+        cleanupChannel = attachMessageEventHost({
+          host: androidHost as MessageEventHost,
+          platformLabel: 'Android',
+          requestId,
+          action,
+          finish,
+        });
+      } else {
+        const listeners = getOrInstallAndroidReceiver(targetWin);
+        listeners.set(requestId, (raw) => {
+          if (isPlainObject(raw) && raw.__malformedJson === true) {
+            finish(
+              buildMalformedResponse(
+                requestId,
+                action,
+                'Malformed JSON response from Android thermal print bridge.',
+              ),
+            );
+            return;
+          }
+          finish(normalizeResponse(raw, requestId, action));
+        });
+        cleanupChannel = () => {
+          listeners.delete(requestId);
+        };
+      }
 
       try {
-        targetWin.__cafeAndroidPrintHost!.postMessage!(JSON.stringify(wirePayload));
+        androidHost.postMessage!(JSON.stringify(wirePayload));
       } catch (err) {
         finish({
           ok: false,
@@ -572,80 +717,17 @@ export function invokeNativePrintBridge(
       return;
     }
 
-    const webview = targetWin.chrome!.webview!;
-    const currentCount = activeWebView2Listeners.get(webview) ?? 0;
-    activeWebView2Listeners.set(webview, currentCount + 1);
-
-    const onWebViewMessage = (event: unknown) => {
-      const rawData =
-        event !== null && typeof event === 'object' && 'data' in event
-          ? (event as { data: unknown }).data
-          : event;
-
-      let parsed: unknown = rawData;
-      if (typeof rawData === 'string') {
-        try {
-          parsed = JSON.parse(rawData);
-        } catch {
-          if ((activeWebView2Listeners.get(webview) ?? 0) === 1) {
-            finish(
-              buildMalformedResponse(
-                requestId,
-                action,
-                'Malformed JSON response from Windows WebView2 print bridge.',
-              ),
-            );
-          }
-          return;
-        }
-      }
-
-      if (!isPlainObject(parsed)) {
-        if ((activeWebView2Listeners.get(webview) ?? 0) === 1) {
-          finish(
-            buildMalformedResponse(
-              requestId,
-              action,
-              'Malformed response payload from Windows WebView2 print bridge.',
-            ),
-          );
-        }
-        return;
-      }
-
-      const incomingId = typeof parsed.requestId === 'string' ? parsed.requestId.trim() : '';
-      if (incomingId) {
-        if (incomingId === requestId) {
-          finish(normalizeResponse(parsed, requestId, action));
-        }
-        return;
-      }
-
-      if ((activeWebView2Listeners.get(webview) ?? 0) === 1) {
-        finish(
-          buildMalformedResponse(
-            requestId,
-            action,
-            'Malformed response from Windows WebView2 print bridge: missing requestId.',
-          ),
-        );
-      }
-    };
-
-    cleanupChannel = () => {
-      const next = Math.max(0, (activeWebView2Listeners.get(webview) ?? 1) - 1);
-      if (next === 0) {
-        activeWebView2Listeners.delete(webview);
-      } else {
-        activeWebView2Listeners.set(webview, next);
-      }
-      webview.removeEventListener?.('message', onWebViewMessage);
-    };
-
-    webview.addEventListener!('message', onWebViewMessage);
+    const webview = targetWin.chrome!.webview! as MessageEventHost;
+    cleanupChannel = attachMessageEventHost({
+      host: webview,
+      platformLabel: 'Windows WebView2',
+      requestId,
+      action,
+      finish,
+    });
 
     try {
-      webview.postMessage!(JSON.stringify(wirePayload));
+      webview.postMessage(JSON.stringify(wirePayload));
     } catch (err) {
       finish({
         ok: false,
@@ -724,6 +806,8 @@ export function dispatchNativePrintJob(
     printerName?: string;
     paperWidthMm?: 80 | 58;
     requestCashDrawerKick?: boolean;
+    isReprint?: boolean;
+    copyNumber?: number;
     apiProfile?: NativeApiProfile;
     requestId?: string;
   },

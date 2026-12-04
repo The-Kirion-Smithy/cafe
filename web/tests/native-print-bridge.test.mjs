@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_TIMEOUT_MS,
   getNativePrintBridgeAvailability,
   invokeNativePrintBridge,
   getNativePrinterStatus,
@@ -29,6 +30,34 @@ function createAndroidMock(handler) {
     },
   };
   return { win, sent };
+}
+
+function createAndroidWebMessageMock(handler) {
+  const sent = [];
+  const listeners = new Set();
+  function emit(data) {
+    for (const fn of [...listeners]) {
+      fn({ data });
+    }
+  }
+  const win = {
+    __cafeAndroidPrintHost: {
+      postMessage(raw) {
+        const req = JSON.parse(raw);
+        sent.push(req);
+        if (handler) {
+          handler(req, emit, win);
+        }
+      },
+      addEventListener(type, fn) {
+        if (type === 'message') listeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === 'message') listeners.delete(fn);
+      },
+    },
+  };
+  return { win, sent, emit, listeners };
 }
 
 function createWebView2Mock(handler) {
@@ -317,7 +346,7 @@ test('Android WebView mock supports discover, configure, test-print, and print-j
   );
   assert.equal(denied.ok, false);
   assert.equal(denied.code, 'PERMISSION_DENIED');
-  assert.equal(denied.safeToRetry, false);
+  assert.equal(denied.safeToRetry, true);
 
   assert.equal(sent.length, 8);
 });
@@ -582,4 +611,192 @@ test('malformed host responses fail closed (ok: false)', async () => {
   );
   assert.equal(resBadDevices.ok, false);
   assert.equal(resBadDevices.code, 'MALFORMED_RESPONSE');
+
+  // 6. Invalid pendingUncertainJobIds payload on status
+  const androidBadPending = createAndroidMock((req, w) => {
+    w.__cafeNativePrintReceive({
+      requestId: req.requestId,
+      ok: true,
+      pendingUncertainJobIds: ['valid-id', 123],
+    });
+  });
+  const resBadPending = await getNativePrinterStatus(
+    { branchId: BRANCH_ID, terminalId: TERMINAL_ID },
+    { win: androidBadPending.win },
+  );
+  assert.equal(resBadPending.ok, false);
+  assert.equal(resBadPending.code, 'MALFORMED_RESPONSE');
+});
+
+test('Android WebMessageListener round-trip, authority metadata, reprint fields, profile gating, and timeout', async () => {
+  assert.ok(DEFAULT_TIMEOUT_MS >= 35_000);
+
+  const pendingJob = '33333333-3333-4333-8333-333333333333';
+  const { win, sent, listeners } = createAndroidWebMessageMock((req, postBack) => {
+    if (req.action === 'status') {
+      queueMicrotask(() =>
+        postBack(
+          JSON.stringify({
+            requestId: req.requestId,
+            ok: true,
+            transportKind: 'BluetoothClassic',
+            configured: true,
+            authorityVerified: true,
+            pendingUncertainJobIds: [pendingJob],
+          }),
+        ),
+      );
+      return;
+    }
+    if (req.action === 'print-job') {
+      queueMicrotask(() =>
+        postBack(
+          JSON.stringify({
+            requestId: req.requestId,
+            ok: true,
+            outcome: 'Delivered',
+            jobId: req.jobId,
+            attempts: 1,
+          }),
+        ),
+      );
+    }
+  });
+
+  assert.deepEqual(getNativePrintBridgeAvailability(win), {
+    available: true,
+    platform: 'android-webview',
+    transportKind: 'BluetoothClassic',
+  });
+
+  // 1. status preserves authorityVerified and pendingUncertainJobIds over WebMessageListener
+  const statusRes = await getNativePrinterStatus(
+    { branchId: BRANCH_ID, terminalId: TERMINAL_ID, apiProfile: 'business' },
+    { win },
+  );
+  assert.equal(statusRes.ok, true);
+  assert.equal(statusRes.authorityVerified, true);
+  assert.deepEqual(statusRes.pendingUncertainJobIds, [pendingJob]);
+  assert.equal(win.__cafeNativePrintReceive, undefined);
+  assert.equal(listeners.size, 0);
+
+  // 2. isReprint and copyNumber are forwarded in serialized print-job payload
+  const reprintRes = await dispatchNativePrintJob(
+    {
+      branchId: BRANCH_ID,
+      terminalId: TERMINAL_ID,
+      jobId: JOB_ID,
+      printerAddress: 'AA:BB:CC:DD:EE:FF',
+      escPosBase64: ESC_POS_B64,
+      isReprint: true,
+      copyNumber: 2,
+      apiProfile: 'business',
+    },
+    { win },
+  );
+  assert.equal(reprintRes.ok, true);
+  assert.equal(reprintRes.outcome, 'Delivered');
+  assert.equal(sent[1].isReprint, true);
+  assert.equal(sent[1].copyNumber, 2);
+  assert.equal(sent[1].apiProfile, 'business');
+  assert.equal(listeners.size, 0);
+
+  // 3. restricted apiProfile fails closed with AUTHORITY_DENIED before touching native host
+  const restrictedRes = await dispatchNativePrintJob(
+    {
+      branchId: BRANCH_ID,
+      terminalId: TERMINAL_ID,
+      jobId: JOB_ID,
+      printerAddress: 'AA:BB:CC:DD:EE:FF',
+      escPosBase64: ESC_POS_B64,
+      apiProfile: 'restricted',
+    },
+    { win },
+  );
+  assert.equal(restrictedRes.ok, false);
+  assert.equal(restrictedRes.code, 'AUTHORITY_DENIED');
+  assert.equal(restrictedRes.outcome, 'Failed');
+  assert.equal(restrictedRes.safeToRetry, false);
+  assert.equal(sent.length, 2);
+
+  // 4. explicit timeout override on WebMessageListener still triggers Uncertain on print-job and cleans up listener
+  const silentAndroid = createAndroidWebMessageMock();
+  const timeoutRes = await dispatchNativePrintJob(
+    {
+      branchId: BRANCH_ID,
+      terminalId: TERMINAL_ID,
+      jobId: JOB_ID,
+      printerAddress: 'AA:BB:CC:DD:EE:FF',
+      escPosBase64: ESC_POS_B64,
+    },
+    { win: silentAndroid.win, timeoutMs: 25 },
+  );
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.code, 'TIMEOUT');
+  assert.equal(timeoutRes.outcome, 'Uncertain');
+  assert.equal(timeoutRes.safeToRetry, false);
+  assert.equal(timeoutRes.requiresPhysicalVerification, true);
+  assert.equal(silentAndroid.listeners.size, 0);
+});
+
+test('explicit non-retryable pre-print codes fail closed and PERMISSION_DENIED is retryable across actions', async () => {
+  const nonRetryableCodes = [
+    'INVALID_ADDRESS',
+    'SESSION_UNVERIFIED',
+    'AUTHORITY_DENIED',
+    'JOB_UNVERIFIED',
+    'JOB_NOT_PENDING',
+    'DETACHED',
+    'FRAME_DENIED',
+    'CANCELLED',
+  ];
+
+  for (const code of nonRetryableCodes) {
+    const mock = createAndroidWebMessageMock((req, postBack) => {
+      queueMicrotask(() =>
+        postBack(
+          JSON.stringify({
+            requestId: req.requestId,
+            ok: false,
+            code,
+            safeToRetry: true, // client must override non-retryable codes to safeToRetry: false
+          }),
+        ),
+      );
+    });
+    const res = await dispatchNativePrintJob(
+      {
+        branchId: BRANCH_ID,
+        terminalId: TERMINAL_ID,
+        jobId: JOB_ID,
+        printerAddress: 'AA:BB:CC:DD:EE:FF',
+        escPosBase64: ESC_POS_B64,
+      },
+      { win: mock.win },
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.code, code);
+    assert.equal(res.outcome, 'Failed');
+    assert.equal(res.safeToRetry, false, `${code} must have safeToRetry=false`);
+    assert.equal(res.requiresPhysicalVerification, false);
+  }
+
+  // PERMISSION_DENIED on discover also surfaces safeToRetry: true
+  const permDiscoverMock = createAndroidMock((req, w) => {
+    w.__cafeNativePrintReceive(
+      JSON.stringify({
+        requestId: req.requestId,
+        ok: false,
+        outcome: 'Failed',
+        code: 'PERMISSION_DENIED',
+      }),
+    );
+  });
+  const permDiscoverRes = await discoverNativePrinters(
+    { branchId: BRANCH_ID, terminalId: TERMINAL_ID },
+    { win: permDiscoverMock.win },
+  );
+  assert.equal(permDiscoverRes.ok, false);
+  assert.equal(permDiscoverRes.code, 'PERMISSION_DENIED');
+  assert.equal(permDiscoverRes.safeToRetry, true);
 });

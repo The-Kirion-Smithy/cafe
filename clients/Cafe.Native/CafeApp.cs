@@ -14,6 +14,7 @@ public sealed class CafeApp : Application
     private AndroidWebViewBridge? _androidBridge;
 #elif WINDOWS
     private WindowsWebViewBridge? _windowsBridge;
+    private Task? _windowsInitTask;
 #endif
 
     public CafeApp()
@@ -85,7 +86,7 @@ public sealed class CafeApp : Application
         {
             var bridge = new WindowsWebViewBridge(winWebView, _printBridge, approvedOriginProvider);
             _windowsBridge = bridge;
-            _ = bridge.InitializeAsync();
+            _windowsInitTask = bridge.InitializeAsync();
         }
 #endif
     }
@@ -98,6 +99,7 @@ public sealed class CafeApp : Application
 #elif WINDOWS
         _windowsBridge?.Dispose();
         _windowsBridge = null;
+        _windowsInitTask = null;
 #endif
         if (detachSession)
             _printBridge.Detach();
@@ -144,10 +146,11 @@ public sealed class CafeApp : Application
             if (!SameOrigin(approved, e.Url))
             {
                 e.Cancel = true;
-                _printBridge.SetNavigating(false);
                 _printBridge.Detach();
                 status.Text = "Navigation outside the approved HTTPS origin was blocked.";
             }
+            if (e.Cancel)
+                _printBridge.SetNavigating(false);
         };
 
         web.Navigated += (_, e) =>
@@ -171,7 +174,7 @@ public sealed class CafeApp : Application
             }
         };
 
-        connect.Clicked += (_, _) =>
+        connect.Clicked += async (_, _) =>
         {
             if (!TryOrigin(entry.Text, out var origin))
             {
@@ -183,6 +186,24 @@ public sealed class CafeApp : Application
             entry.IsEnabled = false;
             connect.IsEnabled = false;
             status.Text = "Opening server workspace; operational authority is not yet established.";
+#if WINDOWS
+            if (_windowsBridge is not null)
+            {
+                try
+                {
+                    await (_windowsInitTask ?? _windowsBridge.InitializeAsync());
+                }
+                catch (Exception ex)
+                {
+                    _printBridge.Detach();
+                    approved = null;
+                    entry.IsEnabled = true;
+                    connect.IsEnabled = true;
+                    status.Text = $"WebView2 security initialization failed: {ex.Message}";
+                    return;
+                }
+            }
+#endif
             web.Source = new UrlWebViewSource { Url = approved!.AbsoluteUri };
         };
 

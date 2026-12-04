@@ -21,7 +21,9 @@ $signingVars=@('CAFE_STAGE_KEYSTORE','CAFE_STAGE_KEY_ALIAS','CAFE_STAGE_KEY_PASS
 $missingSigningVars=@($signingVars | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
 $androidUnsigned=$false
 if($Platform -eq 'Android'){
-  if($missingSigningVars.Count -gt 0){
+  if($missingSigningVars.Count -gt 0 -and $missingSigningVars.Count -lt $signingVars.Count){
+    throw "Incomplete approved staging signing configuration; missing: $($missingSigningVars -join ', ')"
+  }elseif($missingSigningVars.Count -gt 0){
     if(-not $AllowUnsignedNonRelease){throw "Missing approved staging input: $($missingSigningVars[0])"}
     $androidUnsigned=$true
   }else{
@@ -34,11 +36,11 @@ $workload=if($Platform -eq 'Windows'){'maui-windows'}else{'maui-android'}
 New-Item -ItemType Directory -Path $out | Out-Null
 $publish=Join-Path $out 'publish'
 $tfm=if($Platform -eq 'Windows'){'net10.0-windows10.0.19041.0'}else{'net10.0-android'}
-$arguments=@('publish',$project,'-c','Release','-f',$tfm,"-p:TargetFrameworks=$tfm","-p:ApplicationDisplayVersion=$Version","-p:ApplicationVersion=$BuildNumber","-p:PublishDir=$publish",'-p:NuGetAudit=true','-p:NuGetAuditMode=all')
+$arguments=@('publish',$project,'-c','Release','-f',$tfm,"-p:CafeNativeTargetFramework=$tfm","-p:ApplicationDisplayVersion=$Version","-p:ApplicationVersion=$BuildNumber","-p:PublishDir=$publish",'-p:NuGetAudit=true','-p:NuGetAuditMode=all')
 if($Platform -eq 'Windows'){
   $arguments+=@('-p:RuntimeIdentifierOverride=win-x64','-p:WindowsPackageType=None','-p:WindowsAppSDKSelfContained=true','-p:SelfContained=true')
 }elseif($androidUnsigned){
-  $arguments+=@('-p:AndroidPackageFormats=apk')
+  $arguments+=@('-p:AndroidPackageFormats=apk','-p:AndroidKeyStore=false')
 }else{
   $arguments+=@('-p:AndroidPackageFormats=apk','-p:AndroidKeyStore=true',"-p:AndroidSigningKeyStore=$env:CAFE_STAGE_KEYSTORE","-p:AndroidSigningKeyAlias=$env:CAFE_STAGE_KEY_ALIAS",'-p:AndroidSigningKeyPass=env:CAFE_STAGE_KEY_PASS','-p:AndroidSigningStorePass=env:CAFE_STAGE_STORE_PASS')
 }
@@ -56,10 +58,9 @@ if($Platform -eq 'Windows'){
 }elseif($androidUnsigned){
   $allApks=@(Get-ChildItem -LiteralPath $publish -File -Filter '*.apk')
   $unsignedApks=@($allApks | Where-Object { $_.Name -notlike '*-Signed.apk' })
-  $selectedApk=if($unsignedApks.Count -eq 1){$unsignedApks[0]}elseif($allApks.Count -eq 1){$allApks[0]}else{$null}
-  if($null -eq $selectedApk){throw "Expected a single unsigned APK in publish output; found $($allApks.Count) APK(s)."}
+  if($unsignedApks.Count -ne 1){throw "Expected exactly one unsigned APK; found $($unsignedApks.Count)."}
   $package=Join-Path $out "cafe-nonrelease-Android-$Version-$BuildNumber-$shortHead-unsigned.apk"
-  Copy-Item -LiteralPath $selectedApk.FullName -Destination $package
+  Copy-Item -LiteralPath $unsignedApks[0].FullName -Destination $package
   $kind='Android non-release unsigned APK (NOT signed; approved staging signing authority unavailable; installation not verified)'
   $signed=$false
   $signingBlocker="Approved staging signing configuration missing: $($missingSigningVars -join ', ')"

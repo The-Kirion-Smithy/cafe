@@ -64,6 +64,7 @@ public sealed class NativePrintBridge
             _isAttached = false;
             _approvedOrigin = null;
         }
+        _dispatcher.ClearConfiguration();
         if (wasAttached)
             Detached?.Invoke();
     }
@@ -122,38 +123,15 @@ public sealed class NativePrintBridge
             return ErrorJson(requestId, "MALFORMED_JSON", "Invalid print bridge request.");
 
         if (!_hasAuthorityVerifier)
-            return ErrorJson(requestId, "SESSION_UNVERIFIED", "Server authority verifier is required for WebView bridge messages.");
+            return ErrorJson(requestId, "AUTHORITY_DENIED", "Server authority verifier is required for WebView bridge messages.");
 
-        var responseJson = await _dispatcher.HandleAsync(
+        return await _dispatcher.HandleAsync(
             approvedOrigin,
             callerUrl,
             parsed.BranchId,
             parsed.TerminalId ?? string.Empty,
             rawRequestJson,
             ct);
-
-        if (HasCode(responseJson, "SESSION_UNVERIFIED"))
-            Detach();
-
-        return responseJson;
-    }
-
-    private static bool HasCode(string responseJson, string expectedCode)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(responseJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("code", out var codeEl) &&
-                codeEl.ValueKind == JsonValueKind.String)
-            {
-                return string.Equals(codeEl.GetString(), expectedCode, StringComparison.Ordinal);
-            }
-        }
-        catch (JsonException)
-        {
-        }
-        return false;
     }
 
     private static string ErrorJson(string requestId, string code, string message) =>

@@ -1,8 +1,8 @@
 #if ANDROID
 using System.Text.Json;
 using Android.Webkit;
+using AndroidX.WebKit;
 using Cafe.Printing;
-using Java.Interop;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Handlers;
 using Microsoft.Maui.Platform;
@@ -11,18 +11,21 @@ namespace Cafe.Native;
 
 /// <summary>
 /// Secure Android WebView bridge wiring: configures restrictive WebView settings,
-/// exposes a single-method JavascriptInterface ("__cafeAndroidPrintHost.postMessage"),
-/// verifies approved HTTPS origin on the main thread before and after dispatch,
-/// and detaches/removes the interface on navigation failure, foreign origin, logout, or disconnect.
+/// binds an origin-allowlisted AndroidX WebViewCompat WebMessageListener ("__cafeAndroidPrintHost"),
+/// passes native sourceOrigin and isMainFrame directly to NativePrintBridge,
+/// and detaches/removes the listener on navigation failure, HTTP/SSL error, foreign origin, or dispose.
 /// </summary>
 public sealed class AndroidWebViewBridge : IDisposable
 {
     private const string HostInterfaceName = "__cafeAndroidPrintHost";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly Android.Webkit.WebView _webView;
     private readonly NativePrintBridge _bridge;
-    private readonly CafeAndroidPrintHost _host;
-    private bool _interfaceAdded;
+    private readonly CafeWebMessageListener _listener;
+    private long _attachGeneration;
+    private bool _listenerAdded;
+    private string? _attachedOriginRule;
     private bool _disposed;
 
     public AndroidWebViewBridge(
@@ -32,7 +35,7 @@ public sealed class AndroidWebViewBridge : IDisposable
     {
         _webView = webView ?? throw new ArgumentNullException(nameof(webView));
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
-        _host = new CafeAndroidPrintHost(this);
+        _listener = new CafeWebMessageListener(this);
 
         ConfigureSettings(_webView.Settings);
         if (mauiHandler is not null)
@@ -40,7 +43,6 @@ public sealed class AndroidWebViewBridge : IDisposable
             _webView.SetWebViewClient(new CafeAndroidWebViewClient(mauiHandler, this));
         }
 
-        EnsureInterfaceAttached();
         _bridge.Detached += OnBridgeDetached;
     }
 
@@ -56,7 +58,7 @@ public sealed class AndroidWebViewBridge : IDisposable
     public void Detach()
     {
         _bridge.Detach();
-        RemoveInterfaceOnMainThread();
+        RemoveListenerOnMainThread();
     }
 
     public void Dispose()
@@ -65,8 +67,25 @@ public sealed class AndroidWebViewBridge : IDisposable
             return;
         _disposed = true;
         _bridge.Detached -= OnBridgeDetached;
-        RemoveInterfaceOnMainThread();
-        _host.Dispose();
+
+        Interlocked.Increment(ref _attachGeneration);
+        if (MainThread.IsMainThread)
+        {
+            RemoveListenerCore();
+        }
+        else
+        {
+            try
+            {
+                MainThread.InvokeOnMainThreadAsync(RemoveListenerCore).GetAwaiter().GetResult();
+            }
+            catch
+            {
+                // WebView/dispatcher may already be torn down on app exit.
+            }
+        }
+
+        _listener.Dispose();
     }
 
     private static void ConfigureSettings(WebSettings settings)
@@ -75,74 +94,103 @@ public sealed class AndroidWebViewBridge : IDisposable
         settings.DomStorageEnabled = true;
         settings.AllowFileAccess = false;
         settings.AllowContentAccess = false;
+        settings.MixedContentMode = MixedContentHandling.NeverAllow;
         settings.SetSupportMultipleWindows(false);
     }
 
     private void OnBridgeDetached()
     {
-        RemoveInterfaceOnMainThread();
+        RemoveListenerOnMainThread();
     }
 
-    private void EnsureInterfaceAttached()
-    {
-        if (_disposed || _interfaceAdded)
-            return;
-        _webView.AddJavascriptInterface(_host, HostInterfaceName);
-        _interfaceAdded = true;
-    }
-
-    private void RemoveInterfaceOnMainThread()
-    {
-        void Remove()
-        {
-            if (!_interfaceAdded)
-                return;
-            try
-            {
-                _webView.RemoveJavascriptInterface(HostInterfaceName);
-            }
-            catch
-            {
-                // WebView may already be torn down on handler disconnect/destroy.
-            }
-            _interfaceAdded = false;
-        }
-
-        if (MainThread.IsMainThread)
-            Remove();
-        else
-            MainThread.BeginInvokeOnMainThread(Remove);
-    }
-
-    private async Task HandleHostPostMessageAsync(string requestJson)
+    private void EnsureListenerAttachedOnMainThread(Uri approvedOrigin)
     {
         if (_disposed)
             return;
 
-        Uri? approvedOrigin;
-        string? callerUrl;
+        var originAuthority = approvedOrigin.GetLeftPart(UriPartial.Authority);
+        var generation = Interlocked.Increment(ref _attachGeneration);
+
+        void AttachCore()
+        {
+            if (_disposed || Volatile.Read(ref _attachGeneration) != generation)
+                return;
+            if (!WebViewFeature.IsFeatureSupported(WebViewFeature.WebMessageListener))
+                return;
+            if (_listenerAdded && string.Equals(_attachedOriginRule, originAuthority, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            RemoveListenerCore();
+            WebViewCompat.AddWebMessageListener(_webView, HostInterfaceName, new[] { originAuthority }, _listener);
+            _listenerAdded = true;
+            _attachedOriginRule = originAuthority;
+        }
+
+        if (MainThread.IsMainThread)
+            AttachCore();
+        else
+            MainThread.BeginInvokeOnMainThread(AttachCore);
+    }
+
+    private void RemoveListenerOnMainThread()
+    {
+        var generation = Interlocked.Increment(ref _attachGeneration);
+
+        void RemoveGuarded()
+        {
+            if (Volatile.Read(ref _attachGeneration) != generation)
+                return;
+            RemoveListenerCore();
+        }
+
+        if (MainThread.IsMainThread)
+            RemoveGuarded();
+        else
+            MainThread.BeginInvokeOnMainThread(RemoveGuarded);
+    }
+
+    private void RemoveListenerCore()
+    {
+        if (!_listenerAdded)
+            return;
         try
         {
-            (approvedOrigin, callerUrl) = await MainThread.InvokeOnMainThreadAsync(() =>
-                (_bridge.ApprovedOrigin, _disposed ? null : _webView.Url));
+            if (WebViewFeature.IsFeatureSupported(WebViewFeature.WebMessageListener))
+                WebViewCompat.RemoveWebMessageListener(_webView, HostInterfaceName);
         }
         catch
         {
-            return;
+            // WebView may already be torn down on handler disconnect/destroy.
         }
+        _listenerAdded = false;
+        _attachedOriginRule = null;
+    }
 
-        if (approvedOrigin is null || !NativePrintBridgeGuard.IsApprovedOrigin(approvedOrigin, callerUrl))
-            return;
-
+    private async Task HandleWebMessageAsync(
+        string? sourceOrigin,
+        bool isMainFrame,
+        string requestJson,
+        JavaScriptReplyProxy? replyProxy)
+    {
         string responseJson;
-        try
+        if (_disposed)
         {
-            responseJson = await _bridge.HandleWebMessageAsync(callerUrl, isMainFrame: true, requestJson);
+            responseJson = ErrorJson("DETACHED", "Native print bridge has been disposed.");
         }
-        catch
+        else
         {
+            try
+            {
+                responseJson = await _bridge.HandleWebMessageAsync(sourceOrigin, isMainFrame, requestJson);
+            }
+            catch (Exception ex)
+            {
+                responseJson = ErrorJson("BRIDGE_ERROR", ex.Message);
+            }
+        }
+
+        if (replyProxy is null)
             return;
-        }
 
         try
         {
@@ -150,31 +198,27 @@ public sealed class AndroidWebViewBridge : IDisposable
             {
                 if (_disposed)
                     return;
-
-                var currentOrigin = _bridge.ApprovedOrigin;
-                var currentUrl = _webView.Url;
-                if (!_bridge.IsAttached ||
-                    currentOrigin is null ||
-                    currentOrigin != approvedOrigin ||
-                    !NativePrintBridgeGuard.IsApprovedOrigin(currentOrigin, currentUrl))
-                {
-                    if (_interfaceAdded)
-                    {
-                        try { _webView.RemoveJavascriptInterface(HostInterfaceName); } catch { }
-                        _interfaceAdded = false;
-                    }
-                    return;
-                }
-
-                var script = "window.__cafeNativePrintReceive && window.__cafeNativePrintReceive(" + JsonSerializer.Serialize(responseJson) + ")";
-                _webView.EvaluateJavascript(script, null);
+                replyProxy.PostMessage(responseJson);
             });
         }
         catch
         {
-            // Ignore if WebView was disposed while async dispatch completed.
+            // Ignore only if WebView/replyProxy was destroyed mid-reply.
         }
     }
+
+    private static string ErrorJson(string code, string message) =>
+        JsonSerializer.Serialize(new
+        {
+            ok = false,
+            requestId = Guid.NewGuid().ToString("D"),
+            code,
+            outcome = "Failed",
+            status = "Failed",
+            message,
+            safeToRetry = false,
+            requiresPhysicalVerification = false
+        }, Json);
 
     private void HandlePageStarted(string? url)
     {
@@ -185,7 +229,7 @@ public sealed class AndroidWebViewBridge : IDisposable
         if (approved is not null && !NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
         {
             _bridge.Detach();
-            RemoveInterfaceOnMainThread();
+            RemoveListenerOnMainThread();
         }
     }
 
@@ -197,13 +241,13 @@ public sealed class AndroidWebViewBridge : IDisposable
         var approved = _bridge.ApprovedOrigin;
         if (_bridge.IsAttached && approved is not null && NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
         {
-            EnsureInterfaceAttached();
-            view.EvaluateJavascript("window.__cafeNativePrintHost = 'android-webview';", null);
+            EnsureListenerAttachedOnMainThread(approved);
+            view.EvaluateJavascript("if (window === window.top && window.location.protocol === 'https:') { window.__cafeNativePrintHost = 'android-webview'; }", null);
         }
         else
         {
             _bridge.Detach();
-            RemoveInterfaceOnMainThread();
+            RemoveListenerOnMainThread();
         }
     }
 
@@ -212,20 +256,25 @@ public sealed class AndroidWebViewBridge : IDisposable
         if (_disposed)
             return;
         _bridge.Detach();
-        RemoveInterfaceOnMainThread();
+        RemoveListenerOnMainThread();
     }
 
-    private sealed class CafeAndroidPrintHost : Java.Lang.Object
+    private sealed class CafeWebMessageListener : Java.Lang.Object, WebViewCompat.IWebMessageListener
     {
         private readonly AndroidWebViewBridge _owner;
 
-        public CafeAndroidPrintHost(AndroidWebViewBridge owner) => _owner = owner;
+        public CafeWebMessageListener(AndroidWebViewBridge owner) => _owner = owner;
 
-        [JavascriptInterface]
-        [Export("postMessage")]
-        public void PostMessage(string requestJson)
+        public void OnPostMessage(
+            Android.Webkit.WebView view,
+            WebMessageCompat message,
+            Android.Net.Uri sourceOrigin,
+            bool isMainFrame,
+            JavaScriptReplyProxy replyProxy)
         {
-            _ = _owner.HandleHostPostMessageAsync(requestJson ?? string.Empty);
+            var requestJson = message?.Data ?? string.Empty;
+            var originStr = sourceOrigin?.ToString();
+            _ = _owner.HandleWebMessageAsync(originStr, isMainFrame, requestJson, replyProxy);
         }
     }
 
@@ -240,9 +289,10 @@ public sealed class AndroidWebViewBridge : IDisposable
         {
             var url = request?.Url?.ToString();
             var approved = _owner._bridge.ApprovedOrigin;
-            if (request?.IsForMainFrame == true && approved is not null && !NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
+            if (approved is not null && !NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
             {
-                _owner.HandleNavigationFailure();
+                if (request?.IsForMainFrame == true)
+                    _owner.HandleNavigationFailure();
                 return true;
             }
             return base.ShouldOverrideUrlLoading(view, request);
@@ -258,6 +308,13 @@ public sealed class AndroidWebViewBridge : IDisposable
         {
             base.OnPageFinished(view, url);
             _owner.HandlePageFinished(view, url);
+        }
+
+        public override void OnReceivedHttpError(Android.Webkit.WebView? view, IWebResourceRequest? request, WebResourceResponse? errorResponse)
+        {
+            if (request?.IsForMainFrame == true && (errorResponse?.StatusCode ?? 0) >= 400)
+                _owner.HandleNavigationFailure();
+            base.OnReceivedHttpError(view, request, errorResponse);
         }
 
         public override void OnReceivedError(Android.Webkit.WebView? view, IWebResourceRequest? request, WebResourceError? error)
