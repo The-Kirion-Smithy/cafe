@@ -631,6 +631,21 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.FiscalComplianceStatusAsync(w,t),ct));
         }));
         Write<StatutoryInvoiceAttempt>(e,"statutory-invoice-issue","approve_finance",c=>c.SourceId,c=>c.DocumentId,(s,w,c,t)=>s.IssueStatutoryInvoiceAsync(w,c,t));
+        // CX-08 Vertical 3: R04-D30, R04-D31, R04-D32 (Practical cafe reservations, simple table workspace, transfers & bill splitting)
+        e.MapGet("/cafe-tables",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"menu.read",ct,"sales")??await Access(http,access,branchId,"booking.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CafeTablesAsync(w,limit??50,offset??0,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.SaveCafeTable>(e,"cafe-table","booking-revise",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SaveCafeTableAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.UpdateTableStatus>(e,"cafe-table-status","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.UpdateTableStatusAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.TransferTableOrder>(e,"cafe-table-transfer","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.TransferTableOrderAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.SplitOrderDraft>(e,"order-draft-split","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SplitOrderDraftAsync(a,r,c,t));
+        e.MapGet("/cafe-reservations",(Guid branchId,string? status,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"booking.read",ct,"sales")??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CafeReservationsAsync(w,status,limit??50,offset??0,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.CreateCafeReservation>(e,"cafe-reservation","booking-reserve",c=>c.SourceId,(s,a,r,c,approval,t)=>s.CreateCafeReservationAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.UpdateCafeReservation>(e,"cafe-reservation-update","booking-revise",c=>c.SourceId,(s,a,r,c,approval,t)=>s.UpdateCafeReservationAsync(a,r,c,t));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
