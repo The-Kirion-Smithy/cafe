@@ -530,6 +530,45 @@ public static class ErpWorkspace
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishDiscrepancyPolicy>(e,"discrepancy-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDiscrepancyPolicyAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.RecordDiscrepancyInvestigation>(e,"discrepancy-investigation","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RecordDiscrepancyInvestigationAsync(a,r,c,t));
+        e.MapGet("/price-schedules",(Guid branchId,Guid? variantId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_read",ct)??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PriceSchedulesAsync(w,variantId,limit??50,offset??0,t),ct));
+        }));
+        e.MapPost("/price-schedule",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.PublishPriceSchedule> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"catalog_write",ct);
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.PublishPriceScheduleAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapGet("/discount-governances",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DiscountGovernancesAsync(w,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishDiscountGovernance>(e,"discount-governance","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDiscountGovernanceAsync(a,r,c,t));
+        e.MapGet("/discount-rules",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"menu.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DiscountRulesAsync(w,limit??50,offset??0,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishDiscountRule>(e,"discount-rule","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDiscountRuleAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.ApproveDiscretionaryDiscount>(e,"discount-approval","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.ApproveDiscretionaryDiscountAsync(a,r,c,t));
+        e.MapPost("/confirm-priced-cart",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ConfirmPricedCart> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command?.Custody is null)return Results.BadRequest();
+            var terminal=body.Command.Custody.TerminalId;
+            if(terminal==Guid.Empty||await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)!=terminal)return Results.Forbid();
+            var result=await service.ConfirmPricedCartAsync(scope,new(body.Command.SaleId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapGet("/credit-prep-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPrepPoliciesAsync(w,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishCreditPrepPolicy>(e,"credit-prep-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishCreditPrepPolicyAsync(a,r,c,t));
+        e.MapGet("/credit-prep-entitlements",(Guid branchId,Guid? saleId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPrepEntitlementsAsync(w,saleId,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.AuthorizeCreditPreparation>(e,"credit-prep-authorize","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AuthorizeCreditPreparationAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.SubmitExpenseRequest>(e,"expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SubmitExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.WithdrawExpenseRequest>(e,"withdraw-expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.WithdrawExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.DecideExpenseRequest>(e,"expense-decision","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.DecideExpenseRequestAsync(a,r,c,approval,t));

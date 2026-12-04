@@ -158,7 +158,12 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         // Offline and imports must remain disabled globally until W04 proves reconciliation fencing.
     }
     private static Task<long> PaidAmount(Sql s,Guid sale)=>s.One("SELECT COALESCE(sum(applied_centavos),0)::bigint FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Confirmed'",x=>x.GetInt64(0),("id",sale));
-    private static async Task Paid(Sql s,Order o)=>Must(await PaidAmount(s,o.Id)==o.Bill.Total,"Full confirmed payment required");
+    private static async Task Paid(Sql s,Order o)
+    {
+        var paid=await PaidAmount(s,o.Id);
+        if(paid==o.Bill.Total)return;
+        Must(await HasCreditPrepEntitlement(s,o,paid),"Full confirmed payment required");
+    }
     // Advisory preflight, not a guarantee that posting will remain available.
     // ERP still validates mapping/accounts/period in the completion transaction.
     private static async Task OpenPostingPeriod(Sql s,DateOnly day)
