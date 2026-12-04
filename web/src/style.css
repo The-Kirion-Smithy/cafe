@@ -516,3 +516,51 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   .panel { border: 0; padding: 0; }
   .table-scroll { max-height: none; overflow: visible; border: 0; }
 }
+
+/* Donor native <dialog> drawer & modal primitives */
+dialog.cafe-dialog {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 0;
+  box-shadow: 0 20px 48px rgba(15, 29, 22, 0.22);
+  max-height: 92dvh;
+  width: min(94vw, 460px);
+  border-radius: 14px;
+  overflow: hidden;
+}
+dialog.cafe-dialog-sm { width: min(94vw, 360px); }
+dialog.cafe-dialog-md { width: min(94vw, 440px); }
+dialog.cafe-dialog-lg { width: min(94vw, 560px); }
+dialog.cafe-dialog-drawer-right {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 14px 0 0 14px;
+  display: flex;
+  flex-direction: column;
+}
+dialog.cafe-dialog:not([open]) { display: none; }
+dialog.cafe-dialog[data-scrim="subtle"]::backdrop { background: rgba(15, 29, 22, 0.28); }
+dialog.cafe-dialog[data-scrim="blocking"]::backdrop { background: rgba(15, 29, 22, 0.56); backdrop-filter: blur(2px); }
+.cafe-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.cafe-dialog-close { min-width: 36px; min-height: 36px; padding: 4px 10px; }
+.cafe-dialog-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+.cafe-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+button:active:not(:disabled) { transform: scale(0.98); }

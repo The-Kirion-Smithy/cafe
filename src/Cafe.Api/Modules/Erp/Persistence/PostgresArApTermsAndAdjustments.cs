@@ -532,12 +532,22 @@ public sealed partial class PostgresErpTransactions
             if (c.AmountCentavos > doc.Outstanding)
                 throw new InvalidOperationException("Adjustment amount exceeds document outstanding balance");
 
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE",
-                r => r.GetGuid(0), ("acc", c.OffsetAccountId));
+            var offset = await s.One("SELECT classification, control_mapping FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE",
+                r => (Classification: r.GetString(0), Control: r.IsDBNull(1) ? "" : r.GetString(1)), ("acc", c.OffsetAccountId));
             var map = await Mapped(s, doc.Kind == "AP" ? "ap_invoice" : "ar_invoice");
             var controlAcc = doc.Kind == "AP" ? map.Credit : map.Debit;
             if (c.OffsetAccountId == controlAcc)
                 throw new ArgumentException("Adjustment offset account cannot equal document control account");
+            if (offset.Control is "cash_drawer" or "treasury_cash" or "bank_settlement" or "merchant_clearing" or "accounts_receivable" or "accounts_payable")
+                throw new ArgumentException($"Non-cash balance adjustment cannot use control/cash account ({offset.Control}) as offset");
+            if (c.AdjustmentKind == "BadDebtWriteOff" && offset.Classification != "expense")
+                throw new ArgumentException("Bad-debt write-off offset account must be an expense account");
+            if (c.AdjustmentKind == "SupplierCreditNote" && offset.Classification is not ("expense" or "asset" or "income"))
+                throw new ArgumentException("Supplier credit note offset account must be an expense, asset, or income account");
+            if (c.AdjustmentKind == "NegotiatedSettlement" && offset.Classification is not ("expense" or "income"))
+                throw new ArgumentException("Negotiated settlement offset account must be an expense or income account");
+            await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR SHARE",
+                r => r.GetGuid(0), ("day", c.BusinessDate));
 
             await s.Changed("""
                 INSERT INTO erp_balance_adjustment_request(branch_id,adjustment_id,document_id,party_id,document_kind,adjustment_kind,amount_centavos,offset_account_id,business_date,reason,requested_by,source_id)

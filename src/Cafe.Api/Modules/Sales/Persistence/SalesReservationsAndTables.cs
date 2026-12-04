@@ -117,13 +117,14 @@ public sealed partial class SalesTransactions
             var from = await s.One("SELECT label, status, active_draft_id, active_reservation_id, version FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id",
                 x => (Label: x.GetString(0), Status: x.GetString(1), DraftId: x.IsDBNull(2) ? (Guid?)null : x.GetGuid(2), ResId: x.IsDBNull(3) ? (Guid?)null : x.GetGuid(3), Version: x.GetInt64(4)),
                 ("id", c.FromTableId));
-            var to = await s.One("SELECT label, status, active_draft_id, enabled, version FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id",
-                x => (Label: x.GetString(0), Status: x.GetString(1), DraftId: x.IsDBNull(2) ? (Guid?)null : x.GetGuid(2), Enabled: x.GetBoolean(3), Version: x.GetInt64(4)),
+            var to = await s.One("SELECT label, status, active_draft_id, active_reservation_id, enabled, version FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id",
+                x => (Label: x.GetString(0), Status: x.GetString(1), DraftId: x.IsDBNull(2) ? (Guid?)null : x.GetGuid(2), ActiveRes: x.IsDBNull(3) ? (Guid?)null : x.GetGuid(3), Enabled: x.GetBoolean(4), Version: x.GetInt64(5)),
                 ("id", c.ToTableId));
 
             Must(from.Version == c.ExpectedFromVersion && to.Version == c.ExpectedToVersion, "Table version conflict");
             Must(from.Status == "Occupied" && (from.DraftId is not null || from.ResId is not null), "Origin table must be occupied with an active order or reservation");
-            Must(to.Enabled && to.Status is "Available" or "Reserved" && to.DraftId is null, "Destination table must be enabled and unoccupied");
+            Must(to.Enabled && to.DraftId is null && ((to.Status == "Available" && to.ActiveRes is null) || (to.Status == "Reserved" && from.ResId is not null && to.ActiveRes == from.ResId)),
+                "Destination table must be enabled, unoccupied, and free of unrelated active reservations");
 
             await s.Change("UPDATE sales_cafe_table SET status=@st, active_draft_id=NULL, active_reservation_id=NULL, version=version+1, updated_by=@actor, updated_at=clock_timestamp() WHERE branch_id=@b AND table_id=@id AND version=@v",
                 ("st", c.FromNextStatus), ("actor", s.Actor), ("id", c.FromTableId), ("v", c.ExpectedFromVersion));
@@ -299,7 +300,25 @@ public sealed partial class SalesTransactions
             var effectiveTable = c.TableId ?? res.TableId;
             var effectiveBooking = c.BookingId ?? res.BookingId;
             if (effectiveBooking is Guid bid)
+            {
                 await s.One("SELECT booking_id FROM sales_booking WHERE branch_id=@b AND booking_id=@bid FOR SHARE", x => x.GetGuid(0), ("bid", bid));
+                if (c.NextStatus is "Cancelled" or "NoShow")
+                {
+                    var heldDeposits = await s.One("""
+                        SELECT count(*)::int FROM sales_booking_deposit d
+                        WHERE d.branch_id=@b AND d.booking_id=@bid
+                          AND NOT EXISTS (SELECT 1 FROM sales_booking_deposit_disposition x WHERE x.branch_id=d.branch_id AND x.deposit_id=d.deposit_id)
+                        """, x => x.GetInt32(0), ("bid", bid));
+                    Must(heldDeposits == 0, "Cannot cancel or mark no-show while linked booking has undisposed deposits; refund or settle deposit first");
+
+                    var activeStock = await s.One("""
+                        SELECT count(*)::int FROM sales_booking_stock c
+                        WHERE c.branch_id=@b AND c.booking_id=@bid
+                          AND NOT EXISTS (SELECT 1 FROM sales_booking_stock_release r WHERE r.branch_id=c.branch_id AND r.commitment_id=c.commitment_id)
+                        """, x => x.GetInt32(0), ("bid", bid));
+                    Must(activeStock == 0, "Cannot cancel or mark no-show while linked booking has unreleased stock commitments; release stock first");
+                }
+            }
 
             // Release old table if table changed
             if (res.TableId is Guid oldTid && oldTid != effectiveTable)
