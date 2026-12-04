@@ -1,6 +1,6 @@
-import {useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {ApiError,has,reason as formatError,type Effective} from '../iam';
-import {erp,money,read,uid,type Operation,type Row} from '../qualification-api';
+import {erp,id,money,read,uid,type Operation,type Receipt,type Row} from '../qualification-api';
 import {operationalBuild} from '../qualification-mode';
 
 function str(v: unknown, fallback = '—') {
@@ -12,6 +12,7 @@ export function ShiftCloseThermalPanel({
   effective,
   terminalId,
   rev,
+  last,
   busy,
   run,
   onError,
@@ -21,6 +22,7 @@ export function ShiftCloseThermalPanel({
   effective: Effective;
   terminalId?: string;
   rev: number;
+  last: Receipt | null;
   busy: boolean;
   run: (op: () => Operation) => void;
   onError: (e: unknown) => void;
@@ -31,8 +33,8 @@ export function ShiftCloseThermalPanel({
   const [configs, setConfigs] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [statusMessage, setStatusMessage] = useState('');
   const [reason, setReason] = useState('');
+  const awaitingReceipt = useRef(false);
   const [cfgTerminal, setCfgTerminal] = useState(terminalId ?? '');
   const [transportKind, setTransportKind] = useState('BluetoothClassic');
   const [deviceName, setDeviceName] = useState('80mm Thermal Printer');
@@ -77,13 +79,19 @@ export function ShiftCloseThermalPanel({
     void load();
   }, [load, rev]);
 
+  useEffect(() => {
+    if (awaitingReceipt.current && last) {
+      awaitingReceipt.current = false;
+      setReason('');
+    }
+  }, [last]);
+
   if (operationalBuild) return null;
 
-  function submitPrint(path: string, command: Row, okMessage: string) {
+  function submitPrint(path: string, buildCommand: () => Row) {
     setLoadError('');
-    setStatusMessage(okMessage);
-    setReason('');
-    run(() => erp(path, command));
+    awaitingReceipt.current = true;
+    run(() => erp(path, buildCommand()));
   }
 
   return (
@@ -92,12 +100,6 @@ export function ShiftCloseThermalPanel({
         <div className="notice" role="alert">
           <strong>Thermal print data unavailable</strong>
           <span>{loadError}</span>
-        </div>
-      )}
-      {statusMessage && (
-        <div className="notice" role="status">
-          <strong>Thermal print action submitted</strong>
-          <span>{statusMessage}</span>
         </div>
       )}
       <section className="panel" aria-labelledby="shift-close-summaries-heading">
@@ -158,11 +160,12 @@ export function ShiftCloseThermalPanel({
                             onClick={() => {
                               const why = reason.trim() || 'Manager binder reprint copy';
                               const src = uid();
-                              submitPrint(
-                                'shift-close-reprint',
-                                {sourceId: src, jobId: uid(), shiftId: sid, reason: why},
-                                `Audited COPY/REPRINT requested for ${str(row.closingReference)}`,
-                              );
+                              submitPrint('shift-close-reprint', () => ({
+                                sourceId: src,
+                                jobId: uid(),
+                                shiftId: id(sid),
+                                reason: why,
+                              }));
                             }}
                           >
                             Queue Reprint Copy
@@ -194,11 +197,12 @@ export function ShiftCloseThermalPanel({
               onClick={() => {
                 const targetTerm = (cfgTerminal || terminalId || '').trim();
                 const src = uid();
-                submitPrint(
-                  'thermal-test-print',
-                  {sourceId: src, jobId: uid(), terminalId: targetTerm, reason: reason.trim() || '80mm printer connectivity test'},
-                  'Thermal test print requested',
-                );
+                submitPrint('thermal-test-print', () => ({
+                  sourceId: src,
+                  jobId: uid(),
+                  terminalId: id(targetTerm),
+                  reason: reason.trim() || '80mm printer connectivity test',
+                }));
               }}
             >
               Queue Test Print
@@ -259,11 +263,11 @@ export function ShiftCloseThermalPanel({
                               disabled={busy}
                               onClick={() => {
                                 const src = uid();
-                                submitPrint(
-                                  'thermal-print-job-retry',
-                                  {sourceId: src, jobId: jid, reason: reason.trim() || 'Operator retried failed print'},
-                                  'Failed print job re-queue requested',
-                                );
+                                submitPrint('thermal-print-job-retry', () => ({
+                                  sourceId: src,
+                                  jobId: id(jid),
+                                  reason: reason.trim() || 'Operator retried failed print',
+                                }));
                               }}
                             >
                               Retry Failed
@@ -277,11 +281,12 @@ export function ShiftCloseThermalPanel({
                                 disabled={busy}
                                 onClick={() => {
                                   const src = uid();
-                                  submitPrint(
-                                    'thermal-print-job-resolve',
-                                    {sourceId: src, jobId: jid, resolution: 'ConfirmedDelivered', reason: reason.trim() || 'Operator confirmed paper printed'},
-                                    'Confirmed Delivered resolution submitted',
-                                  );
+                                  submitPrint('thermal-print-job-resolve', () => ({
+                                    sourceId: src,
+                                    jobId: id(jid),
+                                    resolution: 'ConfirmedDelivered',
+                                    reason: reason.trim() || 'Operator confirmed paper printed',
+                                  }));
                                 }}
                               >
                                 Confirm Printed
@@ -292,11 +297,12 @@ export function ShiftCloseThermalPanel({
                                 disabled={busy}
                                 onClick={() => {
                                   const src = uid();
-                                  submitPrint(
-                                    'thermal-print-job-resolve',
-                                    {sourceId: src, jobId: jid, resolution: 'ConfirmedNotPrinted', reason: reason.trim() || 'Operator verified no paper output'},
-                                    'Not Printed resolution submitted (ready for retry)',
-                                  );
+                                  submitPrint('thermal-print-job-resolve', () => ({
+                                    sourceId: src,
+                                    jobId: id(jid),
+                                    resolution: 'ConfirmedNotPrinted',
+                                    reason: reason.trim() || 'Operator verified no paper output',
+                                  }));
                                 }}
                               >
                                 Not Printed
@@ -340,24 +346,28 @@ export function ShiftCloseThermalPanel({
               const existing = configs.find(c => String(c.terminalId) === targetTerm);
               const rev = uid();
               const widthNum = paperWidth === '58' ? 58 : 80;
-              submitPrint(
-                'printer-config',
-                {
+              submitPrint('printer-config', () => {
+                const validatedTerminal = id(targetTerm);
+                const cleanName = transportKind === 'None' ? null : deviceName.trim();
+                const cleanAddress = transportKind === 'None' ? null : deviceAddress.trim();
+                if (transportKind !== 'None' && (!cleanName || !cleanAddress)) {
+                  throw new Error('Printer name and Bluetooth address / Windows queue name are required.');
+                }
+                return {
                   sourceId: rev,
                   revisionId: rev,
-                  terminalId: targetTerm,
-                  expectedRevisionId: existing ? String(existing.revisionId) : null,
+                  terminalId: validatedTerminal,
+                  expectedRevisionId: existing ? id(existing.revisionId) : null,
                   transportKind,
-                  deviceName: transportKind === 'None' ? null : deviceName.trim(),
-                  deviceAddress: transportKind === 'None' ? null : deviceAddress.trim(),
+                  deviceName: cleanName,
+                  deviceAddress: cleanAddress,
                   paperWidthMm: widthNum,
                   dotWidth: widthNum === 58 ? 384 : 576,
                   charsPerLine: widthNum === 58 ? 32 : 48,
                   encoding,
                   autoPrintShiftClose: true,
-                },
-                `${widthNum}mm printer configuration submitted`,
-              );
+                };
+              });
             }}
           >
             <label>
