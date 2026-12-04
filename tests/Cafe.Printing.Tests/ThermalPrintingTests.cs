@@ -1,4 +1,6 @@
+using System.Net;
 using System.Text;
+using System.Text.Json;
 using Cafe.Printing;
 using Xunit;
 
@@ -415,5 +417,333 @@ public sealed class ThermalPrintingTests
         var res = await transport.SendEscPosAsync(target, new EscPosBuilder().Initialize().Line("TEST").Cut().ToBytes(), TimeSpan.FromSeconds(5));
         Assert.Equal(ThermalPrintOutcomeStatus.Failed, res.Status);
         Assert.Equal(OperatingSystem.IsWindows() ? "CONNECT_FAILED" : "UNSUPPORTED_OS", res.ErrorCode);
+    }
+
+    private sealed class MockHttpHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
+        public List<HttpRequestMessage> Requests { get; } = new();
+
+        public MockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) => _responder = responder;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            return Task.FromResult(_responder(request));
+        }
+    }
+
+    private sealed class PermissionDeniedTransport : IThermalPrinterTransport
+    {
+        public string TransportKind => "bluetooth-classic-spp";
+        public Task<IReadOnlyList<ThermalPrinterDevice>> DiscoverPairedAsync(CancellationToken ct = default) =>
+            throw new ThermalPermissionDeniedException("Bluetooth connect permission is required to discover paired printers.");
+        public Task<ThermalPrintResult> SendEscPosAsync(ThermalPrinterTarget target, byte[] payload, TimeSpan timeout, CancellationToken ct = default) =>
+            Task.FromResult(new ThermalPrintResult(ThermalPrintOutcomeStatus.Failed, "PERMISSION_DENIED", "Bluetooth permission denied.", 1, DateTimeOffset.UtcNow));
+    }
+
+    private static HttpResponseMessage JsonResponse(HttpStatusCode code, string json) =>
+        new(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    [Fact]
+    public async Task HttpNativeAuthorityVerifier_EnforcesSessionDeviceCustodySupervisorFallbackAndJobStatus()
+    {
+        var origin = new Uri("https://pos.cafe.internal/");
+        var branchId = Guid.NewGuid();
+        var terminalId = Guid.NewGuid().ToString("D");
+        var pendingJobId = Guid.NewGuid();
+        var deliveredJobId = Guid.NewGuid();
+        var uncertainJobId = Guid.NewGuid();
+        var missingJobId = Guid.NewGuid();
+
+        // 1. Missing cookie -> SESSION_UNVERIFIED
+        var noCookieVerifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>(null), new MockHttpHandler(_ => JsonResponse(HttpStatusCode.OK, "{}")));
+        var noCookieRes = await noCookieVerifier.VerifyAsync(origin, new("discover", branchId, terminalId));
+        Assert.False(noCookieRes.Allowed);
+        Assert.Equal("SESSION_UNVERIFIED", noCookieRes.Code);
+
+        // 2. Session 401 -> SESSION_UNVERIFIED
+        var unauthVerifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=expired"),
+            new MockHttpHandler(_ => JsonResponse(HttpStatusCode.Unauthorized, "{}")));
+        var unauthRes = await unauthVerifier.VerifyAsync(origin, new("discover", branchId, terminalId));
+        Assert.False(unauthRes.Allowed);
+        Assert.Equal("SESSION_UNVERIFIED", unauthRes.Code);
+
+        // 3. Valid session + device custody match + job verification
+        var custodyHandler = new MockHttpHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            Assert.True(req.Headers.TryGetValues("Cookie", out var cookies) && cookies.Contains("__Host-cafe-session=valid"));
+            if (path == "/api/v1/auth/session")
+                return JsonResponse(HttpStatusCode.OK, """{"username":"cashier1"}""");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/devices/current")
+                return JsonResponse(HttpStatusCode.OK, $$"""{"terminalId":"{{terminalId}}"}""");
+            if (path == $"/api/v1/qualification/branches/{branchId:D}/erp/thermal-print-jobs")
+            {
+                return JsonResponse(HttpStatusCode.OK, $$"""
+                [
+                  {"jobId":"{{pendingJobId:D}}","status":"Pending"},
+                  {"jobId":"{{deliveredJobId:D}}","status":"Delivered"},
+                  {"jobId":"{{uncertainJobId:D}}","status":"Uncertain"}
+                ]
+                """);
+            }
+            return JsonResponse(HttpStatusCode.NotFound, "{}");
+        });
+        var verifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=valid"), custodyHandler);
+
+        var okDiscover = await verifier.VerifyAsync(origin, new("discover", branchId, terminalId));
+        Assert.True(okDiscover.Allowed);
+        Assert.Equal("OK", okDiscover.Code);
+
+        // Terminal mismatch -> TERMINAL_MISMATCH
+        var mismatchRes = await verifier.VerifyAsync(origin, new("discover", branchId, Guid.NewGuid().ToString("D")));
+        Assert.False(mismatchRes.Allowed);
+        Assert.Equal("TERMINAL_MISMATCH", mismatchRes.Code);
+
+        // Pending job -> Allowed & JobVerified
+        var pendingRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, pendingJobId, "AA:BB:CC:DD:EE:01"));
+        Assert.True(pendingRes.Allowed);
+        Assert.True(pendingRes.JobVerified);
+        Assert.Equal("Pending", pendingRes.ServerJobStatus);
+
+        // Delivered job -> DUPLICATE_JOB
+        var dupRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, deliveredJobId, "AA:BB:CC:DD:EE:01"));
+        Assert.False(dupRes.Allowed);
+        Assert.Equal("DUPLICATE_JOB", dupRes.Code);
+
+        // Uncertain job -> JOB_UNCERTAIN
+        var uncRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, uncertainJobId, "AA:BB:CC:DD:EE:01"));
+        Assert.False(uncRes.Allowed);
+        Assert.Equal("JOB_UNCERTAIN", uncRes.Code);
+
+        // Missing job -> JOB_UNVERIFIED
+        var missingRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, missingJobId, "AA:BB:CC:DD:EE:01"));
+        Assert.False(missingRes.Allowed);
+        Assert.Equal("JOB_UNVERIFIED", missingRes.Code);
+
+        // 4. Supervisor fallback via permissions when devices/current returns 403, plus business profile fallback on 404
+        var supHandler = new MockHttpHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/auth/session")
+                return JsonResponse(HttpStatusCode.OK, """{"username":"manager1"}""");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/devices/current")
+                return JsonResponse(HttpStatusCode.Forbidden, "{}");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/permissions")
+                return JsonResponse(HttpStatusCode.OK, """{"features":[{"feature":"sales","enabled":true,"available":true}],"permissions":[{"feature":"sales","action":"register.manage"}]}""");
+            if (path == $"/api/v1/qualification/branches/{branchId:D}/erp/thermal-print-jobs")
+                return JsonResponse(HttpStatusCode.NotFound, "{}");
+            if (path == $"/api/v1/business/branches/{branchId:D}/erp/thermal-print-jobs")
+                return JsonResponse(HttpStatusCode.OK, $$"""[{"jobId":"{{pendingJobId:D}}","status":"Pending"}]""");
+            return JsonResponse(HttpStatusCode.NotFound, "{}");
+        });
+        var supVerifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=mgr"), supHandler);
+        var supRes = await supVerifier.VerifyAsync(origin, new("print-job", branchId, terminalId, pendingJobId, "AA:BB:CC:DD:EE:01"));
+        Assert.True(supRes.Allowed);
+        Assert.True(supRes.JobVerified);
+
+        // Supervisor fallback denied when permission is missing
+        var deniedHandler = new MockHttpHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/auth/session") return JsonResponse(HttpStatusCode.OK, "{}");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/devices/current") return JsonResponse(HttpStatusCode.NotFound, "{}");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/permissions")
+                return JsonResponse(HttpStatusCode.OK, """{"features":[{"feature":"sales","enabled":true,"available":true}],"permissions":[{"feature":"sales","action":"menu.read"}]}""");
+            return JsonResponse(HttpStatusCode.NotFound, "{}");
+        });
+        var deniedVerifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=cashier"), deniedHandler);
+        var deniedRes = await deniedVerifier.VerifyAsync(origin, new("discover", branchId, terminalId));
+        Assert.False(deniedRes.Allowed);
+        Assert.Equal("AUTHORITY_DENIED", deniedRes.Code);
+    }
+
+    [Fact]
+    public void ThermalPrintJobLedger_PreventsDuplicatesBlocksUncertainAllowsFailedRetryAndRecoversInFlightOnRestart()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "cafe-ledger-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var ledgerPath = Path.Combine(tempDir, "ledger.json");
+
+        try
+        {
+            var branchId = Guid.NewGuid();
+            var terminalId = "POS-01";
+            var deliveredJob = Guid.NewGuid();
+            var failedJob = Guid.NewGuid();
+            var uncertainJob = Guid.NewGuid();
+            var crashedInFlightJob = Guid.NewGuid();
+
+            var ledger1 = new ThermalPrintJobLedger(ledgerPath);
+
+            // Delivered job cannot be retried
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, deliveredJob, out _, out _));
+            ledger1.CompleteJob(branchId, terminalId, deliveredJob, ThermalPrintOutcomeStatus.Delivered, null);
+            Assert.False(ledger1.TryBeginJob(branchId, terminalId, deliveredJob, out var dupCode, out _));
+            Assert.Equal("DUPLICATE_JOB", dupCode);
+
+            // Failed job CAN be retried
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, failedJob, out _, out _));
+            ledger1.CompleteJob(branchId, terminalId, failedJob, ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED");
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, failedJob, out _, out _));
+            ledger1.CompleteJob(branchId, terminalId, failedJob, ThermalPrintOutcomeStatus.Delivered, null);
+
+            // Uncertain job is blocked and listed in pending uncertain jobs
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, uncertainJob, out _, out _));
+            ledger1.CompleteJob(branchId, terminalId, uncertainJob, ThermalPrintOutcomeStatus.Uncertain, "WRITE_INTERRUPTED");
+            Assert.False(ledger1.TryBeginJob(branchId, terminalId, uncertainJob, out var uncCode, out _));
+            Assert.Equal("JOB_UNCERTAIN", uncCode);
+
+            // Simulate app crash while another job was InFlight
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, crashedInFlightJob, out _, out _));
+
+            // Reload from disk (app restart recovery!) -> InFlight MUST become Uncertain and block blind retry
+            var ledger2 = new ThermalPrintJobLedger(ledgerPath);
+            var pendingUncertain = ledger2.GetPendingUncertainJobIds(branchId, terminalId);
+            Assert.Contains(uncertainJob, pendingUncertain);
+            Assert.Contains(crashedInFlightJob, pendingUncertain);
+
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, crashedInFlightJob, out var crashCode, out var crashMsg));
+            Assert.Equal("JOB_UNCERTAIN", crashCode);
+            Assert.Contains("restarted", crashMsg, StringComparison.OrdinalIgnoreCase);
+
+            // Delivered job remains blocked across restarts
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, deliveredJob, out var dupAfterRestart, out _));
+            Assert.Equal("DUPLICATE_JOB", dupAfterRestart);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ThermalPrintBridgeDispatcher_EnforcesAuthorityLedgerPermissionDeniedAndAuditedReprint()
+    {
+        var approved = new Uri("https://pos.cafe.internal/");
+        var branchId = Guid.NewGuid();
+        var terminalId = Guid.NewGuid().ToString("D");
+        var job1 = Guid.NewGuid();
+        var job2Reprint = Guid.NewGuid();
+        var b64 = Convert.ToBase64String(new EscPosBuilder().Initialize().Line("CLOSE SUMMARY").Cut().ToBytes());
+
+        // 1. ThermalPermissionDeniedException maps to PERMISSION_DENIED with safeToRetry=true & requestId echo
+        var permBridge = new ThermalPrintBridgeDispatcher(new PermissionDeniedTransport());
+        var permJson = await permBridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"discover","branchId":"{{branchId}}","terminalId":"{{terminalId}}","requestId":"req-perm-1"}""");
+        using (var doc = JsonDocument.Parse(permJson))
+        {
+            var root = doc.RootElement;
+            Assert.False(root.GetProperty("ok").GetBoolean());
+            Assert.Equal("req-perm-1", root.GetProperty("requestId").GetString());
+            Assert.Equal("PERMISSION_DENIED", root.GetProperty("code").GetString());
+            Assert.Equal("Failed", root.GetProperty("outcome").GetString());
+            Assert.True(root.GetProperty("safeToRetry").GetBoolean());
+            Assert.False(root.GetProperty("requiresPhysicalVerification").GetBoolean());
+        }
+
+        // 2. Authority verifier + ledger + audited reprint flow
+        var allowServer = true;
+        var deliveredIds = new HashSet<Guid>();
+        var handler = new MockHttpHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (!allowServer && path == "/api/v1/auth/session")
+                return JsonResponse(HttpStatusCode.Unauthorized, "{}");
+            if (path == "/api/v1/auth/session")
+                return JsonResponse(HttpStatusCode.OK, """{"username":"cashier1"}""");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/devices/current")
+                return JsonResponse(HttpStatusCode.OK, $$"""{"terminalId":"{{terminalId}}"}""");
+            if (path == $"/api/v1/qualification/branches/{branchId:D}/erp/thermal-print-jobs")
+            {
+                var s1 = deliveredIds.Contains(job1) ? "Delivered" : "Pending";
+                var s2 = deliveredIds.Contains(job2Reprint) ? "Delivered" : "Pending";
+                return JsonResponse(HttpStatusCode.OK, $$"""[{"jobId":"{{job1:D}}","status":"{{s1}}"},{"jobId":"{{job2Reprint:D}}","status":"{{s2}}"}]""");
+            }
+            return JsonResponse(HttpStatusCode.NotFound, "{}");
+        });
+
+        var verifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=valid"), handler);
+        var ledger = new ThermalPrintJobLedger();
+        var transport = new FakeTransport(
+            new ThermalPrintResult(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Printer sleeping", 1, DateTimeOffset.UtcNow),
+            new ThermalPrintResult(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Still sleeping", 1, DateTimeOffset.UtcNow),
+            new ThermalPrintResult(ThermalPrintOutcomeStatus.Delivered, null, "Printed job1", 1, DateTimeOffset.UtcNow),
+            new ThermalPrintResult(ThermalPrintOutcomeStatus.Delivered, null, "Printed reprint", 1, DateTimeOffset.UtcNow));
+
+        var dispatcher = new ThermalPrintBridgeDispatcher(transport, verifier, ledger);
+
+        // Configure printer
+        var cfgJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"configure","branchId":"{{branchId}}","terminalId":"{{terminalId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"requestId":"req-cfg"}""");
+        Assert.Contains("\"ok\":true", cfgJson);
+
+        // Status reflects authorityVerified=true and empty pendingUncertainJobIds
+        var stJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"status","branchId":"{{branchId}}","terminalId":"{{terminalId}}","requestId":"req-st"}""");
+        using (var stDoc = JsonDocument.Parse(stJson))
+        {
+            Assert.True(stDoc.RootElement.GetProperty("authorityVerified").GetBoolean());
+            Assert.Equal("req-st", stDoc.RootElement.GetProperty("requestId").GetString());
+            Assert.Equal(0, stDoc.RootElement.GetProperty("pendingUncertainJobIds").GetArrayLength());
+        }
+
+        // First print attempt fails pre-write (CONNECT_FAILED) -> safeToRetry=true, requiresPhysicalVerification=false
+        var failJobJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job1}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","requestId":"req-j1-a"}""");
+        using (var doc = JsonDocument.Parse(failJobJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("req-j1-a", doc.RootElement.GetProperty("requestId").GetString());
+            Assert.Equal("CONNECT_FAILED", doc.RootElement.GetProperty("code").GetString());
+            Assert.True(doc.RootElement.GetProperty("safeToRetry").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("requiresPhysicalVerification").GetBoolean());
+        }
+
+        // Retry same job1 after printer wakes up -> Delivered!
+        var okJobJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job1}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","requestId":"req-j1-b"}""");
+        using (var doc = JsonDocument.Parse(okJobJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("Delivered", doc.RootElement.GetProperty("outcome").GetString());
+            Assert.False(doc.RootElement.GetProperty("safeToRetry").GetBoolean());
+        }
+
+        // Re-sending same job1 is blocked as DUPLICATE_JOB without touching transport (SentPayloads stays 3: 2 failed attempts + 1 delivered)
+        var dupJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job1}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","requestId":"req-j1-dup"}""");
+        using (var doc = JsonDocument.Parse(dupJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("DUPLICATE_JOB", doc.RootElement.GetProperty("code").GetString());
+            Assert.False(doc.RootElement.GetProperty("safeToRetry").GetBoolean());
+        }
+        Assert.Equal(3, transport.SentPayloads.Count);
+
+        // Audited reprint with NEW jobId succeeds
+        deliveredIds.Add(job1);
+        var reprintJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job2Reprint}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","isReprint":true,"copyNumber":1,"requestId":"req-reprint"}""");
+        using (var doc = JsonDocument.Parse(reprintJson))
+        {
+            Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("req-reprint", doc.RootElement.GetProperty("requestId").GetString());
+            Assert.Equal("Delivered", doc.RootElement.GetProperty("outcome").GetString());
+        }
+        Assert.Equal(4, transport.SentPayloads.Count);
+
+        // Revoked session -> SESSION_UNVERIFIED before touching transport
+        allowServer = false;
+        var revokedJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"discover","branchId":"{{branchId}}","terminalId":"{{terminalId}}","requestId":"req-revoked"}""");
+        using (var doc = JsonDocument.Parse(revokedJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("SESSION_UNVERIFIED", doc.RootElement.GetProperty("code").GetString());
+            Assert.Equal("req-revoked", doc.RootElement.GetProperty("requestId").GetString());
+        }
     }
 }
