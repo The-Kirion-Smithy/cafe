@@ -1,0 +1,184 @@
+import {operational,qualification} from './qualification-mode';
+import {useOperationalRecovery} from './operational-recovery';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
+import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from './iam';
+import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from './qualification-api';
+import {WorkspaceTabs} from './ui/Tabs';
+import {ExportBar} from './ui/ExportBar';
+import {ShiftCloseThermalPanel} from './ui/PrintControls';
+export type Props={actor:string;branch:string;effective:Effective;route:string;sessionReadIdentity:string;onError:(e:unknown)=>void};
+
+export type Context=Props&{last:Receipt|null;clearLast:()=>void;scope:string;rev:number;refresh:()=>void;run:(op:()=>Operation)=>void;busy:boolean;grant:(m:string,a:string)=>boolean};
+
+export const str=(x:unknown)=>typeof x==='boolean'?(x?'Yes':'No'):typeof x==='string'?x:typeof x==='number'&&Number.isFinite(x)?String(x):'—';
+
+// Presentation only: use the already-authorized item projection, never infer or convert units.
+export const baseUnit=(items:Row[]|undefined,itemId:unknown)=>{const unit=typeof itemId==='string'?items?.find(r=>r.itemId===itemId)?.baseUnit:undefined;return typeof unit==='string'&&unit.trim()?unit:undefined;};
+
+export const stockAmount=(amount:unknown,unit:unknown)=>str(amount)==='—'?'—':str(amount)+' '+(typeof unit==='string'&&unit.trim()?unit:'(base unit unavailable)');
+
+export const stockCells=(items:Row[]|undefined,fields:string[],itemId:(r:Row)=>unknown=r=>r.itemId)=>(r:Row,k:string)=>fields.includes(k)?stockAmount(r[k],baseUnit(items,itemId(r))):undefined;
+
+// W02 additive read projections. Absence is unknown, not a computed financial or stock result.
+export const projectionLabels:Record<string,string>={available:'Available for checked quantity',disabled:'Disabled',invalid_configuration:'Invalid configuration',missing_recipe:'Recipe revision missing',invalid_recipe:'Invalid recipe',quantity_one_not_supported:'One-unit sale unsupported',unsupported_checkout_quantity:'No supported checkout quantity',price_total_overflow:'Price total exceeds server bounds',historical_evidence_incomplete:'Historical stock journal evidence incomplete',inactive_or_missing_ingredient:'Ingredient inactive or missing',inactive_or_missing_location:'Location inactive or missing',missing_stock_key:'Stock balance missing',insufficient_stock:'Insufficient stock',ready:'Ingredient demand ready',movement_mismatch:'Stock movement mismatch',missing_mapping:'Account mapping missing',historical_mapping_ambiguous:'Historical mapping ambiguous',matched:'Matched',ledger_mismatch:'Ledger mismatch',mismatch:'Mismatch',shared_control:'Shared control — review separately'};
+
+export const projectionLabel=(value:unknown)=>typeof value==='string'&&Object.prototype.hasOwnProperty.call(projectionLabels,value)?projectionLabels[value]:'Not evaluated';
+
+export const movementLabel=(kind:unknown)=>kind==='Expense'?'Cash expense':kind==='CashIn'?'Cash in':kind==='CashOut'?'Cash out':kind==='Drop'?'Cash drop':str(kind);
+
+export function useRead<T>(c:Context,m:string,p:string,grant:string,watch=false,permissionFeature=m){
+ const [data,setData]=useState<T|undefined>(),[error,setError]=useState(''),[observed,setObserved]=useState<number|null>(null),[loadedKey,setLoadedKey]=useState('');const allowed=!!p&&c.grant(permissionFeature,grant);const readKey=JSON.stringify([c.scope,c.sessionReadIdentity,c.rev,m,p,permissionFeature,grant,allowed]);
+ // Clear on the denied render too: revoke then regrant must not revive a retained snapshot.
+ if(loadedKey&&loadedKey!==readKey){setData(undefined);setLoadedKey('');setError('');setObserved(null);}
+ useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;setData(undefined);setError('');setObserved(null);async function load(){try{const v=await read<T>(c.branch,m,p,a.signal);if(live){setData(v);setLoadedKey(readKey);setError('');setObserved(Date.now());}}catch(e){if(live){setData(undefined);setLoadedKey(readKey);setError(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch)timer=setTimeout(()=>void load(),2500);}}if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};},[c.branch,readKey,allowed,c.onError,watch]);
+ return{data:allowed&&loadedKey===readKey?data:undefined,error:loadedKey===readKey?error:'',allowed,observed:loadedKey===readKey?observed:null,current:allowed&&loadedKey===readKey};
+}
+
+// Explicitly extend an operator's loaded record window through the existing bounded list API.
+export function useErpPages(c:Context,path:string,grant:string,identity:(r:Row)=>string,watch=false,permissionFeature="erp"){
+ const [window,setWindow]=useState({scope:c.scope,pages:1});
+ const pages=window.scope===c.scope?window.pages:1,allowed=!!path&&c.grant(permissionFeature,grant);
+ const readKey=JSON.stringify([c.scope,c.sessionReadIdentity,c.rev,path,pages,permissionFeature,allowed,path==='catalog'?c.grant('erp','stock_read'):null]);
+ const [snapshot,setSnapshot]=useState<{key:string;rows:Row[];more:boolean;observed:number}|null>(null);
+ const [failure,setFailure]=useState<{key:string;message:string}|null>(null);
+ // Discard protected snapshots on scope/permission changes, including revoke then regrant.
+ if(snapshot&&snapshot.key!==readKey)setSnapshot(null);
+ if(failure&&failure.key!==readKey)setFailure(null);
+ useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+  async function load(){try{
+   const rows:Row[]=[],seen=new Set<string>();let more=false;
+   for(let page=0;page<pages;page++){
+    const result=await read<Row[]>(c.branch,'erp',path+'?limit=100&offset='+page*100,a.signal);
+    if(!Array.isArray(result)||result.length>100)throw Error('Unexpected record page.');
+    for(const row of result){const k=identity(row);if(!k||seen.has(k))throw Error('Record pages changed during loading. Refresh server data and try again.');seen.add(k);rows.push(row);}
+    more=result.length===100;if(!more)break;
+   }
+   if(live){setSnapshot({key:readKey,rows,more,observed:Date.now()});setFailure(null);}
+  }catch(e){if(live){setSnapshot(null);setFailure({key:readKey,message:reason(e)});if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch&&pages===1)timer=setTimeout(()=>void load(),2500);}}
+  if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};
+ },[c.branch,readKey,allowed,c.onError,watch]);
+ const current=allowed&&snapshot?.key===readKey;
+ return {allowed,current,data:current?snapshot?.rows:undefined,error:allowed&&failure?.key===readKey?failure.message:'',observed:current?snapshot?.observed??null:null,more:current&&snapshot?.more===true,loadMore:()=>{if(current&&snapshot?.more)setWindow({scope:c.scope,pages:pages+1});}};
+}
+
+export const rowId=(field:string)=>(r:Row)=>id(r[field]);
+
+export function MoreRecords({label,q,busy=false}:{label:string;q:ReturnType<typeof useErpPages>;busy?:boolean}){
+ if(!q.allowed)return null;
+ return <div className="panel-head"><span>{label}: {q.data?q.data.length+' loaded'+(q.more?' · more may be available':' · end of returned list'):q.error?'unavailable':'loading'}</span>{q.error&&<span role="alert">{q.error}</span>}{q.more&&<button type="button" className="secondary" disabled={busy} onClick={q.loadMore}>Load more {label.toLowerCase()}</button>}</div>;
+}
+
+export function Loading({q}:{q:{allowed:boolean;data:unknown;error:string}}){return <p className="muted" role={q.error?'alert':undefined}>{!q.allowed?'Permission unavailable.':q.error?'Unavailable — '+q.error+' No current records may be used.':'Loading authoritative data…'}</p>;}
+
+export function Freshness({q}:{q:{allowed:boolean;data:unknown;error:string;observed:number|null}}){return <p className="data-state" role={q.error?'alert':undefined}>{!q.allowed?'Access unavailable':q.error?'Unavailable — refresh before action':q.data===undefined?'Refreshing authoritative data…':q.observed?'Server read confirmed · '+new Date(q.observed).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'Awaiting server confirmation'}</p>;}
+
+export const registerName=(r:Row)=>typeof r.label==='string'&&r.label.trim()?r.label.trim():typeof r.name==='string'&&r.name.trim()?r.name.trim():'Unnamed register · '+str(r.drawerId).slice(0,8);
+
+export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell}:{rows:Row[];cols:[string,string,boolean?][];action?:(r:Row)=>ReactNode;rowIdentity?:(r:Row)=>string;tableIdentity?:string;displayCell?:(r:Row,k:string)=>string|undefined}){
+ return rows.length?<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable records"><table data-testid={tableIdentity}><thead><tr>{cols.map(([k,l])=><th scope="col" key={k}>{l}</th>)}{action&&<th scope="col">Actions</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={rowIdentity?rowIdentity(r):i} data-testid={rowIdentity?.(r)}>{cols.map(([k,,m])=><td key={k}>{m?money(r[k]):(displayCell?.(r,k)??str(r[k]))}</td>)}{action&&<td>{action(r)}</td>}</tr>)}</tbody></table></div>:<p className="muted">No records returned.</p>;
+}
+
+export function Input({label,value,set,type='text',inputMode,placeholder}:{label:string;value:string;set:(s:string)=>void;type?:string;inputMode?:'text'|'decimal'|'numeric';placeholder?:string}){return <label>{label}<input type={type} inputMode={inputMode} placeholder={placeholder} value={value} onChange={e=>set(e.target.value)}/></label>;}
+
+export function Btn({children,onClick,disabled=false}:{children:ReactNode;onClick:()=>void;disabled?:boolean}){return <button type="button" className="primary" disabled={disabled} onClick={onClick}>{children}</button>;}
+
+export function Panel({title,children}:{title:string;children:ReactNode}){return <section className="panel" aria-label={title}><h2>{title}</h2>{children}</section>;}
+
+export function Pick({label,rows,field,display,value,set}:{label:string;rows:Row[];field:string;display:(r:Row)=>string;value:string;set:(s:string)=>void}){return <label>{label}<select aria-label={label} value={value} onChange={e=>set(e.target.value)}><option value="">Select</option>{rows.map(r=><option key={str(r[field])} value={str(r[field])}>{display(r)}</option>)}</select></label>;}
+
+export const activeScopes=new Set<string>();
+
+export function validOperation(v:unknown):v is Operation{if(!v||typeof v!=='object')return false;const x=v as Operation;return ['sales','erp'].includes(x.module)&&['POST','PUT'].includes(x.method)&&typeof x.path==='string'&&/^[a-z0-9.-]+(?:\/[a-f0-9-]{36})?$/.test(x.path)&&!!x.body&&typeof x.body==='object';}
+
+export type ModifierPick={groupId:string;optionIds:string[]};
+
+
+export function useModifierSelection(c:Context,variant:string){
+
+ const modifierChoices=useRead<Row>(c,'erp',qualification&&variant?'modifier-choices/'+variant:'','menu.read',false,'sales');
+
+ const [modifierPicks,setModifierPicks]=useState<Record<string,string[]>>({});
+
+ useEffect(()=>{setModifierPicks({});},[variant,modifierChoices.data?.revisionId]);
+
+ const modifierGroups=Array.isArray(modifierChoices.data?.groups)?modifierChoices.data.groups as Row[]:[];
+
+ function selectedModifiers():{modifierRevisionId?:string;modifiers?:ModifierPick[];extra:number;suffix:string}{
+
+  if(!qualification)return {extra:0,suffix:''};
+
+  if(!modifierChoices.current||!modifierChoices.data)throw Error('Refresh modifier choices before adding this item.');
+
+  if(!modifierChoices.data.revisionId)return {extra:0,suffix:''};
+
+  let extra=0;const labels:string[]=[];
+
+  const modifiers=modifierGroups.map(g=>{const groupId=id(g.groupId),optionIds=modifierPicks[groupId]??[],options=Array.isArray(g.options)?g.options as Row[]:[];
+
+   if(optionIds.length<version(g.minimum)||optionIds.length>version(g.maximum))throw Error('Review selections for '+str(g.name));
+
+   for(const optionId of optionIds){const option=options.find(x=>x.optionId===optionId);if(!option)throw Error('Refresh modifier options.');extra+=version(option.priceCentavos);labels.push(str(g.name)+': '+str(option.name));if(!Number.isSafeInteger(extra))throw Error('Modifier total outside browser range.');}
+
+   return {groupId,optionIds};});
+
+  return {modifierRevisionId:id(modifierChoices.data.revisionId),modifiers,extra,suffix:labels.length?' — '+labels.join(', '):''};
+
+ }
+
+ return {choices:modifierChoices,groups:modifierGroups,picks:modifierPicks,setPicks:setModifierPicks,selected:selectedModifiers};
+
+}
+
+
+export function ModifierFields({selection}:{selection:ReturnType<typeof useModifierSelection>}){
+
+ const {choices:modifierChoices,groups:modifierGroups,picks:modifierPicks,setPicks:setModifierPicks}=selection;
+
+ return <section aria-label="Product modifiers"><Freshness q={modifierChoices}/>{modifierGroups.map(g=><fieldset key={id(g.groupId)}><legend>{str(g.name)} · choose {str(g.minimum)}–{str(g.maximum)}</legend>{(Array.isArray(g.options)?g.options as Row[]:[]).map(o=><label key={id(o.optionId)}><input type="checkbox" checked={(modifierPicks[id(g.groupId)]??[]).includes(id(o.optionId))} onChange={e=>setModifierPicks(previous=>{const group=id(g.groupId),option=id(o.optionId),prior=previous[group]??[];return {...previous,[group]:e.target.checked?[...prior,option]:prior.filter(x=>x!==option)};})}/>{str(o.name)} · +{money(o.priceCentavos)}</label>)}</fieldset>)}{!!modifierChoices.data?.revisionId&&<p>The server validates the selected modifier revision, price and ingredient stock with the entire order or booking promise.</p>}</section>;
+
+}
+
+export function Receivables(c:Context){
+ const policy=useRead<Row|null>(c,'erp','credit-policy','finance_read',true),parties=useRead<Row[]>(c,'erp','parties','party_read'),requests=useRead<Row[]>(c,'erp','credit-requests','ar_originate',true),queue=useRead<Row[]>(c,'erp','credit-approval-queue','approve_finance',true),invoices=useRead<Row[]>(c,'erp','credit-invoices','finance_read',true),documents=useRead<Row[]>(c,'erp','documents','finance_read',true);
+ const [customer,setCustomer]=useState(''),[reference,setReference]=useState(''),[amount,setAmount]=useState(''),[reasonText,setReasonText]=useState(''),[date,setDate]=useState(''),[doc,setDoc]=useState(''),[collection,setCollection]=useState(''),[paidDate,setPaidDate]=useState('');
+ const customers=(parties.data??[]).filter(r=>r.customer===true&&r.active===true);
+ const customerName=(v:unknown)=>str(customers.find(r=>r.partyId===v)?.name??(typeof v==='string'?v.slice(0,8):v));
+ const selected=documents.data?.find(r=>r.documentId===doc&&r.kind==='AR');
+ const businessDate=(x:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(x))throw Error('Select the actual business date.');return x;};
+ const creditRows=(rows:Row[])=>rows.map(r=>{const command=r.command as Row;return {...r,customer:customerName(command.customerId),reference:command.reference,amountCentavos:command.amountCentavos,reason:command.reason,businessDate:command.businessDate,policyVersion:command.expectedPolicyVersion};});
+ return <>{(requests.allowed||queue.allowed||invoices.allowed)&&<Panel title="Documented receivables"><p>Non-fiscal AR only. This does not mark a Sales order paid or authorize physical cash collection.</p>{policy.allowed&&(policy.data===undefined?<Loading q={policy}/>:policy.data?.enabled===true?<p>Approved policy: {str(policy.data.policyReference)} · limit {money(policy.data.maxCustomerOutstandingCentavos)} · version {str(policy.data.version)}</p>:<p role="status">No enabled credit policy. Origination unavailable.</p>)}
+ {requests.allowed&&<><div className="form-stack"><Pick label="AR customer" rows={customers} field="partyId" display={r=>str(r.name)} value={customer} set={setCustomer}/><Input label="AR document reference" value={reference} set={setReference}/><Input label="AR amount (PHP)" value={amount} set={setAmount}/><Input label="AR business date" type="date" value={date} set={setDate}/><Input label="AR reason" value={reasonText} set={setReasonText}/><Btn disabled={c.busy||policy.data?.enabled!==true||!customer||!reference.trim()||!reasonText.trim()||!date} onClick={()=>c.run(()=>erp('request-receivable',{command:{sourceId:uid(),documentId:uid(),customerId:id(customer),reference:reference.trim(),amountCentavos:cents(amount),expectedPolicyVersion:version(policy.data?.version),approvalId:uid(),reason:reasonText.trim(),businessDate:businessDate(date)}}))}>Request receivable approval</Btn></div><section aria-label="My credit requests"><h3>My credit requests</h3>{requests.data?<Table rows={creditRows(requests.data)} cols={[['customer','Customer'],['reference','Reference'],['amountCentavos','Amount',true],['state','State'],['expiresAt','Expires']]} action={r=>r.state==='approved'?<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Originate the exact independently approved receivable?'))c.run(()=>erp('originate-receivable',r.command as Row));}}>Originate approved receivable</Btn>:null}/>:<Loading q={requests}/>}</section></>}
+ {queue.allowed&&<><section aria-label="Independent credit approval queue"><h3>Independent credit approval queue</h3>{queue.data?<Table rows={creditRows(queue.data)} cols={[['customer','Customer'],['reference','Reference'],['amountCentavos','Amount',true],['businessDate','Business date'],['policyVersion','Policy version'],['reason','Reason'],['state','State']]} action={r=>r.state==='pending'?<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Approve the exact recorded request under the current approved policy?'))c.run(()=>erp('approve-receivable',{requesterId:id(r.requestedBy),command:r.command}));}}>Approve receivable</Btn>:null}/>:<Loading q={queue}/>}</section></>}
+ {invoices.allowed&&<><section aria-label="Receivable invoices"><h3>Receivable invoices</h3>{invoices.data?<Table rows={invoices.data.map(r=>({...r,customer:customerName(r.customerId)}))} cols={[['customer','Customer'],['reference','Reference'],['principalCentavos','Principal',true],['outstandingCentavos','Outstanding',true],['businessDate','Date']]}/>:<Loading q={invoices}/>}</section></>}
+ {documents.allowed&&c.grant('erp','settle_document')&&<div className="form-stack"><h3>Record documented AR collection</h3><p>Ledger allocation of independently documented receipt only; not a POS cash movement, drawer custody or bank settlement.</p><Pick label="AR open document" rows={(documents.data??[]).filter(r=>r.kind==='AR'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0)} field="documentId" display={r=>customerName(r.partyId)+' · '+money(r.outstandingCentavos)} value={doc} set={setDoc}/><Input label="AR collection amount (PHP)" value={collection} set={setCollection}/><Input label="Actual AR paid date" type="date" value={paidDate} set={setPaidDate}/><Btn disabled={c.busy||!selected||!paidDate} onClick={()=>{if(window.confirm('Record a documented collection? This does not attest physical drawer cash.'))c.run(()=>erp('allocate',{allocationId:uid(),documentId:id(selected?.documentId),partyId:id(selected?.partyId),kind:2,amountCentavos:cents(collection),expectedVersion:version(selected?.version),actualPaidDate:businessDate(paidDate)}));}}>Record AR allocation</Btn></div>}</Panel>}</>;
+}
+
+export function manilaDate(v:unknown){if(typeof v!=='string'||!Number.isFinite(Date.parse(v)))return 'Unavailable';return new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'}).format(new Date(v));}
+
+export function bounded(v:string,max:number){const x=v.trim();if(!x||x.length>max)throw Error('Required text must be at most '+max+' characters.');return x;}
+
+export const businessDate=(value:string)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(value))throw new Error('Select the actual business date.');return value;};
+
+export function CashierExpenseRequests(c:Context){
+ const manager=c.grant('sales','approve-cash-operation'),permission=manager?'approve-cash-operation':'shift.read';
+ const [offset,setOffset]=useState(0),[categoryOffset,setCategoryOffset]=useState(0);
+ const requests=useRead<Row[]>(c,'erp','expense-requests?limit=50&offset='+offset,permission,true,'sales');
+ const categories=useRead<Row[]>(c,'erp','expense-categories?limit=50&offset='+categoryOffset,permission,false,'sales');
+ const shift=useRead<Row|null>(c,'sales','current-shift','shift.read',true);
+ const [categoryName,setCategoryName]=useState(''),[category,setCategory]=useState(''),[description,setDescription]=useState(''),[evidence,setEvidence]=useState(''),[amount,setAmount]=useState(''),[selected,setSelected]=useState(''),[why,setWhy]=useState('');
+ const row=requests.data?.find(r=>r.requestId===selected);
+ const mine=!!row&&row.requestedBy===c.actor&&row.shiftId===shift.data?.shiftId;
+ const custody=()=>{const sh=shift.current?shift.data:null;if(!sh||sh.state!=='Open')throw Error('Refresh the current open custody first.');return {shiftId:id(sh.shiftId),terminalId:id(sh.terminalId),epoch:version(sh.epoch),version:version(sh.version)};};
+ return <Panel title="Cashier expense requests — development"><p>Submission, approval and actual cash execution are separate. An approved category is a description, not ledger-account authority. No physical effect occurs when submitting or approving a request. Existing exact drawer intent/completion, independent approval, cash budget and journal controls remain authoritative.</p><Freshness q={requests}/><Freshness q={shift}/>
+ {manager&&<div className="form-stack"><Input label="New expense category" value={categoryName} set={setCategoryName}/><Btn disabled={c.busy||!categoryName.trim()} onClick={()=>c.run(()=>erp('expense-category',{categoryId:uid(),name:bounded(categoryName,160)}))}>Publish expense category</Btn></div>}
+ <Table rows={categories.data??[]} cols={[["name","Category"],["retired","Retired"]]} action={manager?r=>r.retired!==true?<button type="button" disabled={c.busy} onClick={()=>c.run(()=>erp('retire-expense-category',{categoryId:id(r.categoryId)}))}>Retire expense category</button>:null:undefined}/><button type="button" disabled={categoryOffset===0} onClick={()=>setCategoryOffset(x=>Math.max(0,x-50))}>Previous expense categories</button><button type="button" disabled={(categories.data?.length??0)<50} onClick={()=>setCategoryOffset(x=>x+50)}>Next expense categories</button>
+ {c.grant('sales','drawer-operation-complete')&&<div className="form-stack"><Pick label="Cashier expense category" rows={(categories.data??[]).filter(r=>r.retired===false)} field="categoryId" display={r=>str(r.name)} value={category} set={setCategory}/><Input label="Cashier expense description" value={description} set={setDescription}/><Input label="Cashier expense supporting reference" value={evidence} set={setEvidence}/><Input label="Cashier expense amount (PHP)" value={amount} set={setAmount}/><Btn disabled={c.busy||shift.data?.state!=='Open'||!category||!description.trim()||!evidence.trim()||!amount.trim()} onClick={()=>c.run(()=>erp('expense-request',{requestId:uid(),custody:custody(),categoryId:id(category),description:bounded(description,160),evidenceReference:bounded(evidence,160),amountCentavos:cents(amount)}))}>Submit own-shift expense request</Btn></div>}
+ <h3>{manager?'Branch expense review':'Own expense history'}</h3><Pick label="Expense request to inspect" rows={requests.data??[]} field="requestId" display={r=>str(r.description)+' · '+money(r.amountCentavos)+' · '+str(r.state)} value={selected} set={v=>{setSelected(v);setWhy('');}}/>
+ {row&&<><p>Category {str(row.category)} · requester {str(row.requestedBy)} · shift {str(row.shiftId)} · state {str(row.state)} · {money(row.amountCentavos)}.</p><p>Supporting reference {str(row.evidenceReference)}. Immutable movement reason: {str(row.movementReason)}.</p><Input label="Expense decision or withdrawal reason" value={why} set={setWhy}/>
+ {manager&&['Pending','ApprovalStale'].includes(str(row.state))&&<div className="form-stack"><Btn disabled={c.busy||row.requestedBy===c.actor||!why.trim()} onClick={()=>c.run(()=>erp('expense-decision',{requestId:id(row.requestId),shiftVersion:version(row.shiftVersion),approvalId:uid(),approve:true,reason:bounded(why,160)}))}>Approve exact expense request</Btn><button type="button" disabled={c.busy||row.requestedBy===c.actor||!why.trim()} onClick={()=>c.run(()=>erp('expense-decision',{requestId:id(row.requestId),shiftVersion:version(row.shiftVersion),approvalId:null,approve:false,reason:bounded(why,160)}))}>Reject expense request</button></div>}
+ {mine&&row.state==='Pending'&&<button type="button" disabled={c.busy||!why.trim()} onClick={()=>c.run(()=>erp('withdraw-expense-request',{requestId:id(row.requestId),custody:custody(),reason:bounded(why,160)}))}>Withdraw undecided expense</button>}
+ {mine&&row.state==='Approved'&&c.grant('sales','drawer-operation-intent')&&<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Record the original approved intent before any cash handling. Do not repeat an external effect.'))c.run(()=>sales('drawer-operation-intent',{custody:custody(),operationId:id(row.requestId),approvalId:id(row.approvalId),kind:'Expense',amountCentavos:version(row.amountCentavos),reason:str(row.movementReason)}));}}>Begin approved expense intent</Btn>}
+ {mine&&row.state==='PhysicalPending'&&c.grant('sales','drawer-operation-complete')&&<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Attest the original movement occurred exactly once. Do not repeat cash handling.'))c.run(()=>sales('drawer-operation-complete',{custody:custody(),operationId:id(row.requestId)}));}}>Complete original expense movement</Btn>}
+ {row.state==='Executed'&&<p>Posted journal {str(row.journalId)}. No second movement is authorized. Inspect the existing drawer history and period ledger.</p>}{row.state==='PhysicalPending'&&<p role="alert">Outcome pending. Preserve original intent; use existing supervised recovery if the effect is uncertain.</p>}</>}
+ <Table rows={requests.data??[]} cols={[["requestId","Request"],["description","Description"],["amountCentavos","Requested amount",true],["state","State"],["journalId","Posted journal"]]}/><button type="button" disabled={offset===0} onClick={()=>{setSelected('');setOffset(x=>Math.max(0,x-50));}}>Previous expense page</button><button type="button" disabled={(requests.data?.length??0)<50} onClick={()=>{setSelected('');setOffset(x=>x+50);}}>Next expense page</button><p>Approved expenses execute only through the original drawer workflow. New reversal policy is not enabled; historical accounting evidence is never silently rewritten.</p></Panel>;
+}
