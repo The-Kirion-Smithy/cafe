@@ -36,6 +36,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task<StockPlan> PlanStock(Sql s,StockOperation c)
     {
         await ActiveKey(s,c.Key);
+        await EnsureNotFrozenByCycleCount(s,c.Key,c.Kind);
         var b=await Load(s,c.Key);Expect(b,c.ExpectedVersion);
         var inv=await Mapped(s,"inventory_receipt");
         var qty=c.Kind=="count"?b.Stock.OnHand-c.Quantity:c.Quantity;
@@ -110,6 +111,7 @@ public sealed partial class PostgresErpTransactions
         return Execute(w,"proc_stock_approve",c.SourceId,c,async s=>{
             await RequireStockRequest(s,c.RequesterId,c.Command);
             var p=await PlanStock(s,c.Command);await CheckStockPosting(s,c.Command,p.Map);
+            await RequireStockDiscrepancyInvestigationIfSignificant(s,c.Command.RequestId,c.Command.Kind,Math.Abs(p.Old.Stock.OnHand-p.Next.OnHand),p.Cost,c.RequesterId);
             await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,StockApprovalAction(c.Command),new{Command=c.Command,p.Cost,p.Map});
             return Document();
         },ct);

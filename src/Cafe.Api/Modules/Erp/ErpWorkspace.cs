@@ -335,6 +335,27 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchPolicyHistoryAsync(w,policyKey,limit??50,offset??0,t),ct));
         }));
         Write<SaveBranchPolicy>(e,"branch-policy","stock_setup",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveBranchPolicyAsync(w,c,t));
+        Write<SaveCompanyPolicyDefault>(e,"company-policy-default","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveCompanyPolicyDefaultAsync(w,c,t));
+        e.MapGet("/stock-adjustment-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.StockAdjustmentPoliciesAsync(w,t),ct));
+        }));
+        Write<SaveStockAdjustmentPolicy>(e,"stock-adjustment-policy","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveStockAdjustmentPolicyAsync(w,c,t));
+        Write<RecordStockDiscrepancyInvestigation>(e,"stock-discrepancy-investigation","approve_finance",c=>c.SourceId,c=>c.InvestigationId,(s,w,c,t)=>s.RecordStockDiscrepancyInvestigationAsync(w,c,t));
+        Read<CycleCountSessionRow>(e,"cycle-counts","stock_read",(s,w,n,o,t)=>s.CycleCountSessionsAsync(w,n,o,t));
+        Write<StartCycleCount>(e,"cycle-count-start","stock_manage",c=>c.SourceId,c=>c.SessionId,(s,w,c,t)=>s.StartCycleCountAsync(w,c,t));
+        Write<RecordCycleCountLine>(e,"cycle-count-line","stock_manage",c=>c.SourceId,c=>c.SessionId,(s,w,c,t)=>s.RecordCycleCountLineAsync(w,c,t));
+        Write<CloseCycleCount>(e,"cycle-count-close","approve_finance",c=>c.SourceId,c=>c.SessionId,(s,w,c,t)=>s.CloseCycleCountAsync(w,c,t));
+        e.MapGet("/procurement-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"procurement_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ProcurementPoliciesAsync(w,t),ct));
+        }));
+        Write<SaveProcurementPolicy>(e,"procurement-policy","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.SaveProcurementPolicyAsync(w,c,t));
+        Write<RecordDirectPurchase>(e,"direct-purchase","purchase_receive",c=>c.SourceId,c=>c.PurchaseId,(s,w,c,t)=>s.RecordDirectPurchaseAsync(w,c,t));
+        Write<ApproveReceivingVariance>(e,"approve-receiving-variance","approve_purchase",c=>c.SourceId,c=>c.ApprovalId,(s,w,c,t)=>s.ApproveReceivingVarianceAsync(w,c,t));
+        Write<ReceiveOrderWithVariance>(e,"receive-order-variance","purchase_receive",c=>c.SourceId,c=>c.ReceiptId,(s,w,c,t)=>s.ReceiveOrderWithVarianceAsync(w,c,t));
+        Write<ApproveThreeWayException>(e,"approve-three-way-exception","approve_finance",c=>c.SourceId,c=>c.ApprovalId,(s,w,c,t)=>s.ApproveThreeWayExceptionAsync(w,c,t));
+        Write<MatchInvoiceThreeWay>(e,"match-invoice-three-way","ap_invoice",c=>c.SourceId,c=>c.InvoiceId,(s,w,c,t)=>s.MatchInvoiceThreeWayAsync(w,c,t));
         e.MapGet("/shift-close-summaries",(Guid branchId,Guid? shiftId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"report.read",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftCloseSummariesAsync(w,shiftId,limit??50,offset??0,t),ct));
