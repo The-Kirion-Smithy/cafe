@@ -11,7 +11,11 @@ public sealed record NativePrintBridgeRequest(
     string? PrinterName = null,
     int PaperWidthMm = 80,
     string? EscPosBase64 = null,
-    bool RequestCashDrawerKick = false);
+    bool RequestCashDrawerKick = false,
+    string? RequestId = null,
+    string? ApiProfile = null,
+    bool IsReprint = false,
+    int CopyNumber = 0);
 
 public sealed record NativePrintBridgeDecision(bool Allowed, string Code, string Message, byte[]? DecodedPayload = null);
 
