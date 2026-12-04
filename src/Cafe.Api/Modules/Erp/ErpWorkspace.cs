@@ -446,6 +446,14 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DailyExpenseSchedulesAsync(w,t),ct));
         }));
+        e.MapGet("/closing-daily-expenses",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDailyExpensesAsync(w,t),ct));
+        }));
+        e.MapGet("/daily-expense-carry",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DailyExpenseCarryQueueAsync(w,t),ct));
+        }));
         ExpenseWrite<Cafe.Api.Modules.Sales.ExpenseCategoryCommand>(e,"expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseCategoryAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.RetireExpenseCategory>(e,"retire-expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RetireExpenseCategoryAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishExpenseAllowance>(e,"expense-allowance","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseAllowanceAsync(a,r,c,t));

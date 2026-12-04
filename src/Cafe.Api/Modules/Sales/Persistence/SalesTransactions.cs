@@ -45,7 +45,7 @@ public sealed record KitchenView(Guid SaleId,long Version,string State);
 public sealed record CountReviewView(Guid ShiftId,long CountVersion,long ExpectedCentavos,long ActualCentavos,long VarianceCentavos);
 public sealed record BlindCount(Custody Custody,long ActualCentavos);
 public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId,string Reason);
-public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason);
+public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason,IReadOnlyList<Guid>? DailyExpenseHandovers=null);
 public sealed record ApproveVoid(Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record UnpaidVoid(Custody Custody,Guid SaleId,long SaleVersion,Guid ApprovalId,string Reason);
 public sealed record ApproveExchangeCancel(Guid ShiftId,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
@@ -406,6 +406,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var sh=await Own(s,c.Custody,"Counted");await Clear(s,sh.Id);var count=await CountBy(s,sh);Must(count.Expected==await Expected(s,sh),"Count snapshot changed");Guid? manager=null;
         if(count.Expected!=count.Actual){Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
+        await RecordDailyExpenseHandovers(s,sh,count,c.DailyExpenseHandovers,r.SourceId);
 #if CAFE_QUALIFICATION_BUSINESS
         var disposition=await RequireClosingDisposition(s,sh,count);
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by,disposition_policy_revision_id) VALUES(@b,@id,@v,now(),@manager,@disposition)",("id",sh.Id),("v",count.Version),("manager",manager),("disposition",disposition));

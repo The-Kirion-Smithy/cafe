@@ -4,7 +4,7 @@ namespace Cafe.Api.Modules.Sales;
 
 public sealed record ExpenseCategoryCommand(Guid SourceId,Guid CategoryId,string Name);
 public sealed record RetireExpenseCategory(Guid SourceId,Guid CategoryId);
-public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,Guid CategoryId,long AmountCentavos,string Description,string EvidenceReference,Guid? ScheduleRevisionId=null);
+public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,Guid CategoryId,long AmountCentavos,string Description,string EvidenceReference,Guid? ScheduleRevisionId=null,DateOnly? ObligationBusinessDate=null);
 public sealed record DecideExpenseRequest(Guid SourceId,Guid RequestId,long ShiftVersion,Guid? ApprovalId,bool Approve,string Reason);
 public sealed record WithdrawExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,string Reason);
 public sealed record ExpenseCategoryRow(Guid CategoryId,string Name,bool Retired);
@@ -12,7 +12,7 @@ public sealed record PublishExpenseAllowance(Guid SourceId,Guid RevisionId,Guid 
 public sealed record ExpenseAllowanceRow(Guid CategoryId,string Scope,Guid RevisionId,long LimitCentavos,bool Enabled,string Reason);
 public sealed record PublishDailyExpenseSchedule(Guid SourceId,Guid RevisionId,Guid CategoryId,Guid? ExpectedRevisionId,long AmountCentavos,string Description,bool Enabled,string Reason);
 public sealed record DailyExpenseScheduleRow(Guid CategoryId,Guid RevisionId,long AmountCentavos,string Description,bool Enabled,string Reason,DateOnly? LastRequestedBusinessDate);
-public sealed record ExpenseRequestRow(Guid RequestId,Guid CategoryId,string Category,Guid ShiftId,long ShiftVersion,Guid RequestedBy,long AmountCentavos,string Description,string EvidenceReference,string MovementReason,string State,Guid? ApprovalId,Guid? JournalId);
+public sealed record ExpenseRequestRow(Guid RequestId,Guid CategoryId,string Category,Guid ShiftId,long ShiftVersion,Guid RequestedBy,long AmountCentavos,string Description,string EvidenceReference,string MovementReason,string State,Guid? ApprovalId,Guid? JournalId,Guid? ScheduleRevisionId,DateOnly? ScheduledBusinessDate,Guid? CarriedFromRequestId,bool HandedOver);
 
 public sealed partial class SalesTransactions
 {
@@ -79,7 +79,9 @@ public sealed partial class SalesTransactions
         if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
         return new Sql(w,ct).Read("""
             SELECT p.category_id,p.revision_id,p.amount_centavos,p.description,p.enabled,p.reason,
-              (SELECT max(r.scheduled_business_date) FROM sales_expense_request r WHERE r.branch_id=p.branch_id AND r.category_id=p.category_id AND r.schedule_revision_id IS NOT NULL)
+              (SELECT max(r.scheduled_business_date) FROM sales_expense_request r WHERE r.branch_id=p.branch_id AND r.category_id=p.category_id AND r.schedule_revision_id IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_handover h WHERE h.branch_id=r.branch_id AND h.request_id=r.request_id)
+                AND NOT EXISTS(SELECT 1 FROM sales_expense_decision d WHERE d.branch_id=r.branch_id AND d.request_id=r.request_id AND d.kind IN ('Rejected','Withdrawn')))
             FROM sales_daily_expense_schedule p WHERE p.branch_id=@b
               AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
             ORDER BY p.category_id
@@ -89,12 +91,36 @@ public sealed partial class SalesTransactions
         RunExpense(scope,r,"drawer-operation-complete","expense-request",c.RequestId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.AmountCentavos>0,"Source and positive amount required");
             var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);
+            Guid? carriedFrom=null;
+            Must(c.ScheduleRevisionId.HasValue||!c.ObligationBusinessDate.HasValue,"Obligation date requires a scheduled expense");
+            var obligationDay=c.ObligationBusinessDate??sh.Day;
             if(c.ScheduleRevisionId.HasValue)
             {
+                Must(obligationDay!=DateOnly.MinValue&&obligationDay<=sh.Day,"Past or current obligation business date required");
                 var schedule=await s.One("SELECT revision_id,amount_centavos,description FROM sales_daily_expense_schedule p WHERE p.branch_id=@b AND p.category_id=@category AND p.revision_id=@revision AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
                     x=>(Revision:x.GetGuid(0),Amount:x.GetInt64(1),Description:x.GetString(2)),("category",Id(c.CategoryId)),("revision",Id(c.ScheduleRevisionId.Value)));
                 Must(schedule.Amount==c.AmountCentavos&&schedule.Description==c.Description,"Exact current daily schedule amount and description required");
-                Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_request WHERE branch_id=@b AND category_id=@category AND scheduled_business_date=@day)",x=>x.GetBoolean(0),("category",c.CategoryId),("day",sh.Day)),"Daily expense already requested for this business day");
+                var heads=await s.Read("""
+                    SELECT r.request_id,r.amount_centavos,r.description FROM sales_expense_request r WHERE r.branch_id=@b AND r.category_id=@category AND r.scheduled_business_date=@day
+                      AND r.schedule_revision_id IS NOT NULL
+                      AND NOT EXISTS(SELECT 1 FROM sales_expense_request n WHERE n.branch_id=r.branch_id AND n.carried_from_request_id=r.request_id)
+                    """,x=>(Id:x.GetGuid(0),Amount:x.GetInt64(1),Description:x.GetString(2)),("category",c.CategoryId),("day",obligationDay));
+                Must(heads.Count<=1,"Ambiguous daily expense obligation");
+                if(heads.Count==1)
+                {
+                    var prior=heads[0];
+                    var state=await s.One("""
+                        SELECT EXISTS(SELECT 1 FROM sales_daily_expense_handover h JOIN sales_shift sh ON sh.branch_id=h.branch_id AND sh.shift_id=h.shift_id
+                          WHERE h.branch_id=@b AND h.request_id=@id AND sh.state='Closed'),
+                          EXISTS(SELECT 1 FROM sales_expense_decision d WHERE d.branch_id=@b AND d.request_id=@id AND d.kind IN ('Rejected','Withdrawn')),
+                          EXISTS(SELECT 1 FROM sales_drawer_operation o WHERE o.branch_id=@b AND o.operation_id=@id)
+                        """,x=>(HandedOver:x.GetBoolean(0),Terminal:x.GetBoolean(1),Physical:x.GetBoolean(2)),("id",prior.Id));
+                    Must(!state.Physical&&(state.HandedOver||state.Terminal),"Daily expense is active, executed or physically unresolved");
+                    Must(obligationDay==sh.Day||state.HandedOver,"Past-day obligation requires an explicit prior-shift handover");
+                    if(state.HandedOver)Must(prior.Amount==c.AmountCentavos&&prior.Description==c.Description,"Carried obligation amount and description must stay exact");
+                    carriedFrom=prior.Id;
+                }
+                else Must(obligationDay==sh.Day,"Past-day obligation requires an explicit prior-shift handover");
             }
             // PlatformTransactions holds the branch lock; allowance and spend reads share that transaction.
             var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
@@ -114,6 +140,7 @@ public sealed partial class SalesTransactions
                     LEFT JOIN sales_drawer_operation o ON o.branch_id=r.branch_id AND o.operation_id=r.request_id
                     WHERE r.branch_id=@b AND r.category_id=@category AND sh.business_date=@day
                       AND (@scope='Daily' OR r.shift_id=@shift) AND d.request_id IS NULL AND (o.operation_id IS NULL OR o.state<>'Cancelled')
+                      AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_handover h WHERE h.branch_id=r.branch_id AND h.request_id=r.request_id)
                     """,x=>x.GetInt64(0),("category",c.CategoryId),("day",sh.Day),("scope",allowance.Scope),("shift",sh.Id));
                 Must(spent<=allowance.Limit&&c.AmountCentavos<=allowance.Limit-spent,$"{allowance.Scope} expense allowance exceeded");
             }
@@ -121,8 +148,8 @@ public sealed partial class SalesTransactions
             var category=await s.One("SELECT c.name FROM sales_expense_category c LEFT JOIN sales_expense_category_retirement r USING(branch_id,category_id) WHERE c.branch_id=@b AND c.category_id=@id AND r.category_id IS NULL",x=>x.GetString(0),("id",Id(c.CategoryId)));
             var description=Bounded(c.Description,160);var evidence=Bounded(c.EvidenceReference,160);
             var reason=Reason(category+": "+description+" [ref: "+evidence+"]");
-            await s.Change("INSERT INTO sales_expense_request(branch_id,request_id,category_id,shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,description,evidence_reference,reason,schedule_revision_id,scheduled_business_date) VALUES(@b,@id,@category,@shift,@epoch,@terminal,@actor,@amount,@description,@evidence,@reason,@revision,CAST(@scheduled_day AS date))",
-                ("id",c.RequestId),("category",c.CategoryId),("shift",sh.Id),("epoch",sh.Epoch),("terminal",sh.Terminal),("actor",s.Actor),("amount",c.AmountCentavos),("description",description),("evidence",evidence),("reason",reason),("revision",c.ScheduleRevisionId),("scheduled_day",c.ScheduleRevisionId.HasValue?sh.Day.ToDateTime(TimeOnly.MinValue):DBNull.Value));
+            await s.Change("INSERT INTO sales_expense_request(branch_id,request_id,category_id,shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,description,evidence_reference,reason,schedule_revision_id,scheduled_business_date,carried_from_request_id) VALUES(@b,@id,@category,@shift,@epoch,@terminal,@actor,@amount,@description,@evidence,@reason,@revision,CAST(@scheduled_day AS date),@carried)",
+                ("id",c.RequestId),("category",c.CategoryId),("shift",sh.Id),("epoch",sh.Epoch),("terminal",sh.Terminal),("actor",s.Actor),("amount",c.AmountCentavos),("description",description),("evidence",evidence),("reason",reason),("revision",c.ScheduleRevisionId),("scheduled_day",c.ScheduleRevisionId.HasValue?obligationDay.ToDateTime(TimeOnly.MinValue):DBNull.Value),("carried",carriedFrom));
             return new{c.RequestId,state="Pending"};
         },ct);
     private sealed record Expense(Guid Shift,long Epoch,Guid Terminal,Guid Requester,long Amount,string Reason);
@@ -180,9 +207,10 @@ public sealed partial class SalesTransactions
             SELECT r.request_id,r.category_id,c.name,r.shift_id,sh.version,r.requested_by,r.amount_centavos,r.description,r.evidence_reference,r.reason,
               CASE WHEN o.state='Applied' THEN CASE WHEN j.journal_id IS NOT NULL THEN 'Executed' ELSE 'AccountingPending' END
                 WHEN o.state='Pending' THEN 'PhysicalPending' WHEN o.state='Cancelled' THEN 'Cancelled'
+                WHEN h.request_id IS NOT NULL THEN 'HandedOver'
                 WHEN d.kind IN ('Rejected','Withdrawn') THEN d.kind WHEN d.kind='Approved' THEN
                     CASE WHEN a.expires_at>now() AND a.consumed_at IS NULL AND ac.shift_version=sh.version AND sh.state='Open' THEN 'Approved' ELSE 'ApprovalStale' END
-                ELSE 'Pending' END,d.approval_id,j.journal_id
+                ELSE 'Pending' END,d.approval_id,j.journal_id,r.schedule_revision_id,r.scheduled_business_date,r.carried_from_request_id,h.request_id IS NOT NULL
             FROM sales_expense_request r JOIN sales_expense_category c ON c.branch_id=r.branch_id AND c.category_id=r.category_id
             JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
             LEFT JOIN LATERAL (SELECT d.kind,d.approval_id FROM sales_expense_decision d WHERE d.branch_id=r.branch_id AND d.request_id=r.request_id ORDER BY d.created_at DESC,d.source_id DESC LIMIT 1) d ON true
@@ -190,8 +218,9 @@ public sealed partial class SalesTransactions
             LEFT JOIN sales_approval_context ac ON ac.branch_id=a.branch_id AND ac.approval_id=a.approval_id
             LEFT JOIN sales_drawer_operation o ON o.branch_id=r.branch_id AND o.operation_id=r.request_id
             LEFT JOIN erp_journal j ON j.branch_id=r.branch_id AND j.source_event_id=r.request_id AND j.subject_id=r.request_id AND j.posting_type='cash_expense'
+            LEFT JOIN sales_daily_expense_handover h ON h.branch_id=r.branch_id AND h.request_id=r.request_id
             WHERE r.branch_id=@b AND (@manager OR r.requested_by=@actor)
             ORDER BY r.created_at DESC,r.request_id LIMIT @limit OFFSET @offset
-            """,x=>new ExpenseRequestRow(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetInt64(4),x.GetGuid(5),x.GetInt64(6),x.GetString(7),x.GetString(8),x.GetString(9),x.GetString(10),x.IsDBNull(11)?null:x.GetGuid(11),x.IsDBNull(12)?null:x.GetGuid(12)),("manager",w.Scope.Action=="approve-cash-operation"),("actor",w.Scope.ActorId),("limit",limit),("offset",offset));
+            """,x=>new ExpenseRequestRow(x.GetGuid(0),x.GetGuid(1),x.GetString(2),x.GetGuid(3),x.GetInt64(4),x.GetGuid(5),x.GetInt64(6),x.GetString(7),x.GetString(8),x.GetString(9),x.GetString(10),x.IsDBNull(11)?null:x.GetGuid(11),x.IsDBNull(12)?null:x.GetGuid(12),x.IsDBNull(13)?null:x.GetGuid(13),x.IsDBNull(14)?null:DateOnly.FromDateTime(x.GetDateTime(14)),x.IsDBNull(15)?null:x.GetGuid(15),x.GetBoolean(16)),("manager",w.Scope.Action=="approve-cash-operation"),("actor",w.Scope.ActorId),("limit",limit),("offset",offset));
     }
 }
