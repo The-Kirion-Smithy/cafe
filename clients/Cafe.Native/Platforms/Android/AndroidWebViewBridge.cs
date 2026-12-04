@@ -266,12 +266,14 @@ public sealed class AndroidWebViewBridge : IDisposable
         public CafeWebMessageListener(AndroidWebViewBridge owner) => _owner = owner;
 
         public void OnPostMessage(
-            Android.Webkit.WebView view,
-            WebMessageCompat message,
-            Android.Net.Uri sourceOrigin,
+            Android.Webkit.WebView? view,
+            WebMessageCompat? message,
+            Android.Net.Uri? sourceOrigin,
             bool isMainFrame,
-            JavaScriptReplyProxy replyProxy)
+            JavaScriptReplyProxy? replyProxy)
         {
+            if (replyProxy is null)
+                return;
             var requestJson = message?.Data ?? string.Empty;
             var originStr = sourceOrigin?.ToString();
             _ = _owner.HandleWebMessageAsync(originStr, isMainFrame, requestJson, replyProxy);
