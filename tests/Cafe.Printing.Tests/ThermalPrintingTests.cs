@@ -68,6 +68,36 @@ public sealed class ThermalPrintingTests
         Assert.Throws<InvalidOperationException>(() => builder.CashDrawerKick(allowedByConfig: false));
         var kickBytes = builder.CashDrawerKick(allowedByConfig: true).ToBytes();
         Assert.True(NativePrintBridgeGuard.ContainsCashDrawerKick(kickBytes));
+        // Real-time cash drawer pulse DLE DC4 fn=1 (0x10 0x14 0x01) is also detected
+        Assert.True(NativePrintBridgeGuard.ContainsCashDrawerKick(new byte[] { 0x1B, 0x40, 0x10, 0x14, 0x01, 0x00, 0x05 }));
+
+        // Full cut (GS V 65 0) & DoubleSize (GS ! 0x11)
+        var fullCutBytes = new EscPosBuilder(ThermalPaperWidth.Width58mm, ThermalCodePage.Cp858)
+            .Initialize()
+            .DoubleSize(true, true)
+            .Line("Café Niño €5")
+            .DoubleSize(false, false)
+            .Pair("VeryLongItemLabel", "VeryLongRightColumnValueExceedingThirtyTwoColumns12345")
+            .Rule('\x1B')
+            .Cut(full: true)
+            .ToBytes();
+        Assert.Equal(new byte[] { 0x1B, 0x74, 0x13 }, fullCutBytes[2..5]); // ESC t 19 (CP858)
+        Assert.Contains(fullCutBytes, b => b == 0x82); // 'é' in CP858
+        Assert.Contains(fullCutBytes, b => b == 0xA4); // 'ñ' in CP858
+        Assert.Contains(fullCutBytes, b => b == 0xD5); // '€' in CP858
+        Assert.Equal(new byte[] { 0x1D, 0x56, 0x41, 0x00 }, fullCutBytes[^4..]); // GS V 65 0 (full cut)
+        // Rule('\x1B') sanitized to 32 dashes (no raw ESC injected inside rule)
+        Assert.Contains(new string('-', 32), Encoding.Latin1.GetString(fullCutBytes));
+
+        // UTF-8 mode preserves multibyte text and strips DEL/C1 control characters
+        var utf8Bytes = new EscPosBuilder(ThermalPaperWidth.Width80mm, ThermalCodePage.Utf8)
+            .Initialize()
+            .Line("Café\x7F\u0085Niño")
+            .ToBytes();
+        var utf8Str = Encoding.UTF8.GetString(utf8Bytes);
+        Assert.Contains("CaféNiño", utf8Str, StringComparison.Ordinal);
+        Assert.DoesNotContain("\x7F", utf8Str, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u0085", utf8Str, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -106,9 +136,17 @@ public sealed class ThermalPrintingTests
         Assert.Contains("Overnight Shift: Crossed Midnight", origText);
         Assert.Contains("Closing Seq:", origText);
         Assert.Contains("#17", origText);
+        Assert.Contains("Opening Float", origText);
+        Assert.Contains("Blind Counted Cash", origText);
         Assert.Contains("MANAGER REVIEW", origText);
         Assert.Contains("CONFIDENTIAL", origText);
         Assert.Contains("NOT AN OFFICIAL TAX RECEIPT", origText);
+        // Blind-count confidentiality: expected-cash arithmetic components MUST NOT be leaked on cashier copy
+        Assert.DoesNotContain("Cash Sales", origText);
+        Assert.DoesNotContain("Cash Refunds", origText);
+        Assert.DoesNotContain("Cash Expenses", origText);
+        Assert.DoesNotContain("Cash Drops/Transfers", origText);
+        Assert.DoesNotContain("PHP 700.00", origText); // CASH tender amount must be redacted on cashier copy
 
         var reprintPayload = basePayload with
         {
@@ -123,7 +161,31 @@ public sealed class ThermalPrintingTests
         Assert.Contains("*** COPY / REPRINT #2 ***", copyText);
         Assert.Contains("Reprint By: Store Manager", copyText);
         Assert.Contains("Paper jam during original print", copyText);
+        Assert.Contains("Cash Sales", copyText);
+        Assert.Contains("Expected Closing Cash", copyText);
+        Assert.Contains("PHP 950.00", copyText);
         Assert.Contains("PHP -10.00", copyText);
+
+        var custBytes = ThermalReceiptFormatter.FormatCustomerReceipt(new CustomerReceiptPrintPayload(
+            BranchName: "Makati Flagship",
+            OrderReference: "ORD-20261204-001",
+            CashierName: "Maria Santos",
+            RecordedAt: new DateTimeOffset(2026, 12, 4, 14, 15, 0, TimeSpan.FromHours(8)),
+            Lines: [new("Iced Latte", 2, 36000, "Oat Milk, Less Ice")],
+            SubtotalCentavos: 36000,
+            DiscountCentavos: 2000,
+            TotalCentavos: 34000,
+            Tenders: [new("CASH", 50000, 1)],
+            ChangeCentavos: 16000,
+            IsReprint: true,
+            CopyNumber: 1));
+        var custText = Encoding.ASCII.GetString(custBytes);
+        Assert.Contains("INTERNAL NON-FISCAL RECEIPT", custText);
+        Assert.Contains("*** REPRINT #1 ***", custText);
+        Assert.Contains("2x Iced Latte", custText);
+        Assert.Contains("+ Oat Milk, Less Ice", custText);
+        Assert.Contains("PHP 340.00", custText);
+        Assert.Contains("PHP 160.00", custText);
 
         var testBytes = ThermalReceiptFormatter.FormatTestPrint(new("Makati Flagship", "POS-01", "Generic 80mm", ThermalPaperWidth.Width80mm, ThermalCodePage.Cp437, DateTimeOffset.UtcNow));
         var testText = Encoding.ASCII.GetString(testBytes);
@@ -166,6 +228,22 @@ public sealed class ThermalPrintingTests
         Assert.Equal(ThermalPrintOutcomeStatus.Failed, resPaper.Status);
         Assert.Equal("OUT_OF_PAPER", resPaper.ErrorCode);
         Assert.Equal(1, resPaper.Attempts);
+
+        // 4. Coordinator enforces AllowCashDrawerKick (default false) for both ESC p and DLE DC4 0x01
+        var kickTransport = new FakeTransport();
+        var coordKick = new ThermalPrintCoordinator(kickTransport);
+        var escPKick = await coordKick.PrintAsync(target, new byte[] { 0x1B, 0x40, 0x1B, 0x70, 0x00, 0x19, 0xFA });
+        Assert.Equal(ThermalPrintOutcomeStatus.Failed, escPKick.Status);
+        Assert.Equal("UNAUTHORIZED_DRAWER_KICK", escPKick.ErrorCode);
+        var dleKick = await coordKick.PrintAsync(target, new byte[] { 0x1B, 0x40, 0x10, 0x14, 0x01, 0x00, 0x05 });
+        Assert.Equal(ThermalPrintOutcomeStatus.Failed, dleKick.Status);
+        Assert.Equal("UNAUTHORIZED_DRAWER_KICK", dleKick.ErrorCode);
+        Assert.Empty(kickTransport.SentPayloads);
+
+        // 5. Coordinator rejects UNC printer path
+        var uncRes = await coordKick.PrintAsync(new ThermalPrinterTarget(@"\\evil-host\smb-printer", "Evil", "WindowsQueue"), payload);
+        Assert.Equal(ThermalPrintOutcomeStatus.Failed, uncRes.Status);
+        Assert.Equal("INVALID_TARGET", uncRes.ErrorCode);
     }
 
     [Fact]
@@ -200,12 +278,41 @@ public sealed class ThermalPrintingTests
         Assert.False(badTerm.Allowed);
         Assert.Equal("TERMINAL_MISMATCH", badTerm.Code);
 
-        // Reject hidden ESC p drawer kick bytes when cash drawer kick is disabled
+        // Reject hidden ESC p and DLE DC4 0x01 drawer kick bytes when cash drawer kick is disabled
         var badKick = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
             new("print-job", branchId, "POS-01", jobId, "AA:BB:CC:DD:EE:01", "POS-80", 80, kickPayload),
             branchId, "POS-01", cashDrawerKickEnabled: false);
         Assert.False(badKick.Allowed);
         Assert.Equal("UNAUTHORIZED_DRAWER_KICK", badKick.Code);
+
+        var dleKickB64 = Convert.ToBase64String(new byte[] { 0x1B, 0x40, 0x10, 0x14, 0x01, 0x00, 0x05 });
+        var badDleKick = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
+            new("print-job", branchId, "POS-01", jobId, "AA:BB:CC:DD:EE:01", "POS-80", 80, dleKickB64),
+            branchId, "POS-01", cashDrawerKickEnabled: false);
+        Assert.False(badDleKick.Allowed);
+        Assert.Equal("UNAUTHORIZED_DRAWER_KICK", badDleKick.Code);
+
+        // Reject UNC/SMB SSRF path, control characters, invalid base64, and oversized payload
+        var badUnc = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
+            new("configure", branchId, "POS-01", null, @"\\attacker\share", "Bad", 80),
+            branchId, "POS-01");
+        Assert.False(badUnc.Allowed);
+        Assert.Equal("INVALID_PRINTER", badUnc.Code);
+
+        var badB64 = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
+            new("print-job", branchId, "POS-01", jobId, "AA:BB:CC:DD:EE:01", "POS-80", 80, "!!!not-base64!!!"),
+            branchId, "POS-01");
+        Assert.False(badB64.Allowed);
+        Assert.Equal("INVALID_BASE64", badB64.Code);
+
+        var hugeB64 = Convert.ToBase64String(new byte[ThermalPrintCoordinator.MaxPayloadBytes + 1]);
+        var badSize = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
+            new("print-job", branchId, "POS-01", jobId, "AA:BB:CC:DD:EE:01", "POS-80", 80, hugeB64),
+            branchId, "POS-01");
+        Assert.False(badSize.Allowed);
+        Assert.Equal("PAYLOAD_BOUNDS", badSize.Code);
+
+        Assert.False(NativePrintBridgeGuard.TryParseJson("{invalid-json", out _));
 
         // Accept valid same-origin print-job
         var ok = NativePrintBridgeGuard.Validate(approved, "https://pos.cafe.internal/pos",
@@ -214,6 +321,15 @@ public sealed class ThermalPrintingTests
         Assert.True(ok.Allowed);
         Assert.NotNull(ok.DecodedPayload);
         Assert.True(ok.DecodedPayload!.Length > 4);
+    }
+
+    private sealed class ThrowingTransport : IThermalPrinterTransport
+    {
+        public string TransportKind => "throwing";
+        public Task<IReadOnlyList<ThermalPrinterDevice>> DiscoverPairedAsync(CancellationToken ct = default) =>
+            throw new InvalidOperationException("Simulated adapter exception");
+        public Task<ThermalPrintResult> SendEscPosAsync(ThermalPrinterTarget target, byte[] payload, TimeSpan timeout, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Simulated transport failure");
     }
 
     [Fact]
@@ -226,6 +342,17 @@ public sealed class ThermalPrintingTests
             new ThermalPrintResult(ThermalPrintOutcomeStatus.Delivered, null, "Test OK", 1, DateTimeOffset.UtcNow),
             new ThermalPrintResult(ThermalPrintOutcomeStatus.Uncertain, "WRITE_INTERRUPTED", "Drop mid-write", 1, DateTimeOffset.UtcNow));
         var bridge = new ThermalPrintBridgeDispatcher(transport);
+        var b64 = Convert.ToBase64String(new EscPosBuilder().Initialize().Line("SHIFT CLOSE").Cut().ToBytes());
+
+        // 0. Print job before configuring a printer is rejected
+        var uncfgJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"POS-01","jobId":"{{jobId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}"}""");
+        Assert.Contains("\"code\":\"PRINTER_NOT_CONFIGURED\"", uncfgJson);
+
+        // 0b. Configure an unpaired printer is rejected
+        var unpairedJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
+            $$"""{"action":"configure","branchId":"{{branchId}}","terminalId":"POS-01","printerAddress":"FF:FF:FF:FF:FF:FF","printerName":"Rogue","paperWidthMm":80}""");
+        Assert.Contains("\"code\":\"PRINTER_NOT_PAIRED\"", unpairedJson);
 
         // 1. Discover paired devices on approved origin
         var discJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
@@ -233,7 +360,7 @@ public sealed class ThermalPrintingTests
         Assert.Contains("\"ok\":true", discJson);
         Assert.Contains("Generic 80mm POS-80", discJson);
 
-        // 2. Configure printer + status reflects config
+        // 2. Configure paired printer + status reflects config
         var cfgJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
             $$"""{"action":"configure","branchId":"{{branchId}}","terminalId":"POS-01","printerAddress":"AA:BB:CC:DD:EE:01","printerName":"Generic 80mm","paperWidthMm":80}""");
         Assert.Contains("\"configured\":true", cfgJson);
@@ -242,13 +369,17 @@ public sealed class ThermalPrintingTests
             $$"""{"action":"status","branchId":"{{branchId}}","terminalId":"POS-01"}""");
         Assert.Contains("\"paperWidthMm\":80", stJson);
 
+        // 2b. Print job targeting a different printer address than configured is rejected
+        var mismatchJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"POS-01","jobId":"{{jobId}}","printerAddress":"AA:BB:CC:DD:EE:02","paperWidthMm":80,"escPosBase64":"{{b64}}"}""");
+        Assert.Contains("\"code\":\"PRINTER_MISMATCH\"", mismatchJson);
+
         // 3. Test print succeeds
         var tpJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
             $$"""{"action":"test-print","branchId":"{{branchId}}","terminalId":"POS-01","printerAddress":"AA:BB:CC:DD:EE:01","printerName":"Generic 80mm","paperWidthMm":80}""");
         Assert.Contains("\"status\":\"Delivered\"", tpJson);
 
         // 4. Print job encountering mid-write interruption surfaces Uncertain (ok:false)
-        var b64 = Convert.ToBase64String(new EscPosBuilder().Initialize().Line("SHIFT CLOSE").Cut().ToBytes());
         var jobJson = await bridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
             $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"POS-01","jobId":"{{jobId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}"}""");
         Assert.Contains("\"ok\":false", jobJson);
@@ -258,14 +389,27 @@ public sealed class ThermalPrintingTests
         var evilJson = await bridge.HandleAsync(approved, "https://evil.example/pos", branchId, "POS-01",
             $$"""{"action":"discover","branchId":"{{branchId}}","terminalId":"POS-01"}""");
         Assert.Contains("\"code\":\"ORIGIN_DENIED\"", evilJson);
+
+        // 6. Unexpected transport exception returns structured fail-closed JSON envelope
+        var errBridge = new ThermalPrintBridgeDispatcher(new ThrowingTransport());
+        var errJson = await errBridge.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, "POS-01",
+            $$"""{"action":"discover","branchId":"{{branchId}}","terminalId":"POS-01"}""");
+        Assert.Contains("\"ok\":false", errJson);
+        Assert.Contains("\"code\":\"BRIDGE_TRANSPORT_ERROR\"", errJson);
     }
 
     [Fact]
-    public async Task WindowsRawPrinterTransport_EnumeratesSafely_AndFailsClosedOnMissingQueue()
+    public async Task WindowsRawPrinterTransport_EnumeratesSafely_AndFailsClosedOnMissingQueueAndUncPath()
     {
         var transport = new WindowsRawPrinterTransport();
         var discovered = await transport.DiscoverPairedAsync();
         Assert.NotNull(discovered);
+        Assert.All(discovered, d => Assert.False(d.Address.StartsWith(@"\\", StringComparison.Ordinal)));
+
+        var uncTarget = new ThermalPrinterTarget(@"\\remote-attacker\printer", "Remote", "WindowsQueue");
+        var uncRes = await transport.SendEscPosAsync(uncTarget, new EscPosBuilder().Initialize().Line("TEST").Cut().ToBytes(), TimeSpan.FromSeconds(5));
+        Assert.Equal(ThermalPrintOutcomeStatus.Failed, uncRes.Status);
+        Assert.Equal(OperatingSystem.IsWindows() ? "INVALID_PRINTER" : "UNSUPPORTED_OS", uncRes.ErrorCode);
 
         var target = new ThermalPrinterTarget("NonExistent_Cafe_Thermal_Queue_99999", "Missing", "WindowsQueue");
         var res = await transport.SendEscPosAsync(target, new EscPosBuilder().Initialize().Line("TEST").Cut().ToBytes(), TimeSpan.FromSeconds(5));

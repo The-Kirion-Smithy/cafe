@@ -108,15 +108,19 @@ public sealed class EscPosBuilder
         {
             WriteText(last);
             Write(0x0A);
-            WriteText(r.PadLeft(Columns));
-            Write(0x0A);
+            foreach (var rLine in Wrap(r, Columns))
+            {
+                WriteText(rLine.PadLeft(Columns));
+                Write(0x0A);
+            }
         }
         return this;
     }
 
     public EscPosBuilder Rule(char ch = '-')
     {
-        WriteText(new string(ch, Columns));
+        var safe = ch is >= (char)0x20 and <= (char)0x7E ? ch : '-';
+        WriteText(new string(safe, Columns));
         Write(0x0A);
         return this;
     }
@@ -149,7 +153,7 @@ public sealed class EscPosBuilder
     {
         byte[] encoded = _codePage == ThermalCodePage.Utf8
             ? Encoding.UTF8.GetBytes(text)
-            : Encoding.ASCII.GetBytes(ToPrintableAscii(text));
+            : EncodeCodePage(text, _codePage);
         _buffer.Write(encoded, 0, encoded.Length);
     }
 
@@ -162,18 +166,52 @@ public sealed class EscPosBuilder
             if (ch == '₱') { sb.Append("PHP "); continue; }
             if (ch == '—' || ch == '–') { sb.Append('-'); continue; }
             if (ch == '\r' || ch == '\n' || ch == '\t') { sb.Append(' '); continue; }
-            if (ch >= 0x20) sb.Append(ch);
+            if (ch < 0x20 || ch == 0x7F || (ch >= 0x80 && ch <= 0x9F)) continue;
+            sb.Append(ch);
         }
         return sb.ToString();
     }
 
-    private static string ToPrintableAscii(string text)
+    private static byte[] EncodeCodePage(string text, ThermalCodePage codePage)
     {
-        var sb = new StringBuilder(text.Length);
-        foreach (var ch in text)
-            sb.Append(ch is >= (char)0x20 and <= (char)0x7E ? ch : '?');
-        return sb.ToString();
+        var bytes = new byte[text.Length];
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch is >= (char)0x20 and <= (char)0x7E)
+            {
+                bytes[i] = (byte)ch;
+                continue;
+            }
+            bytes[i] = MapExtendedCodePage(ch, codePage);
+        }
+        return bytes;
     }
+
+    private static byte MapExtendedCodePage(char ch, ThermalCodePage codePage) =>
+        (codePage, ch) switch
+        {
+            // Common CP437 / CP858 Latin characters used in Philippine/Spanish/European cafe menus
+            (_, 'Ç') => 0x80, (_, 'ü') => 0x81, (_, 'é') => 0x82, (_, 'â') => 0x83,
+            (_, 'ä') => 0x84, (_, 'à') => 0x85, (_, 'å') => 0x86, (_, 'ç') => 0x87,
+            (_, 'ê') => 0x88, (_, 'ë') => 0x89, (_, 'è') => 0x8A, (_, 'ï') => 0x8B,
+            (_, 'î') => 0x8C, (_, 'ì') => 0x8D, (_, 'Ä') => 0x8E, (_, 'Å') => 0x8F,
+            (_, 'É') => 0x90, (_, 'æ') => 0x91, (_, 'Æ') => 0x92, (_, 'ô') => 0x93,
+            (_, 'ö') => 0x94, (_, 'ò') => 0x95, (_, 'û') => 0x96, (_, 'ù') => 0x97,
+            (_, 'ÿ') => 0x98, (_, 'Ö') => 0x99, (_, 'Ü') => 0x9A, (_, '£') => 0x9C,
+            (_, 'á') => 0xA0, (_, 'í') => 0xA1, (_, 'ó') => 0xA2, (_, 'ú') => 0xA3,
+            (_, 'ñ') => 0xA4, (_, 'Ñ') => 0xA5, (_, 'ª') => 0xA6, (_, 'º') => 0xA7,
+            (_, '¿') => 0xA8, (_, '½') => 0xAB, (_, '¼') => 0xAC, (_, '¡') => 0xAD,
+            (_, '«') => 0xAE, (_, '»') => 0xAF, (_, '±') => 0xF1, (_, '°') => 0xF8,
+            // Codepage-specific glyphs
+            (ThermalCodePage.Cp437, '¢') => 0x9B, (ThermalCodePage.Cp437, '¥') => 0x9D,
+            (ThermalCodePage.Cp858, 'ø') => 0x9B, (ThermalCodePage.Cp858, 'Ø') => 0x9D,
+            (ThermalCodePage.Cp858, '€') => 0xD5, (ThermalCodePage.Cp858, '¢') => 0xBD,
+            (ThermalCodePage.Cp858, '¥') => 0xBE, (ThermalCodePage.Cp858, 'Á') => 0xB5,
+            (ThermalCodePage.Cp858, 'Í') => 0xD6, (ThermalCodePage.Cp858, 'Ó') => 0xE0,
+            (ThermalCodePage.Cp858, 'Ú') => 0xE9,
+            _ => (byte)'?'
+        };
 
     public static IReadOnlyList<string> Wrap(string text, int width)
     {

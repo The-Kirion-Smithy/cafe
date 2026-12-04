@@ -60,12 +60,14 @@ public sealed class ThermalPrintCoordinator
     /// </summary>
     public async Task<ThermalPrintResult> PrintAsync(ThermalPrinterTarget target, byte[] escPosBytes, TimeSpan? timeout = null, CancellationToken ct = default)
     {
-        if (target is null || string.IsNullOrWhiteSpace(target.Address))
-            return new(ThermalPrintOutcomeStatus.Failed, "INVALID_TARGET", "Printer target address is required.", 0, DateTimeOffset.UtcNow);
+        if (target is null || !NativePrintBridgeGuard.IsSafePrinterAddress(target.Address))
+            return new(ThermalPrintOutcomeStatus.Failed, "INVALID_TARGET", "Valid local or paired printer target address is required.", 0, DateTimeOffset.UtcNow);
         if (escPosBytes is null || escPosBytes.Length == 0)
             return new(ThermalPrintOutcomeStatus.Failed, "EMPTY_PAYLOAD", "ESC/POS payload cannot be empty.", 0, DateTimeOffset.UtcNow);
         if (escPosBytes.Length > MaxPayloadBytes)
             return new(ThermalPrintOutcomeStatus.Failed, "PAYLOAD_TOO_LARGE", $"ESC/POS payload exceeds {MaxPayloadBytes} bytes.", 0, DateTimeOffset.UtcNow);
+        if (!target.AllowCashDrawerKick && NativePrintBridgeGuard.ContainsCashDrawerKick(escPosBytes))
+            return new(ThermalPrintOutcomeStatus.Failed, "UNAUTHORIZED_DRAWER_KICK", "ESC/POS payload contains a cash-drawer pulse while drawer kick is disabled.", 0, DateTimeOffset.UtcNow);
 
         var effectiveTimeout = timeout ?? _defaultTimeout;
         ThermalPrintResult? last = null;

@@ -37,9 +37,13 @@ public sealed class CafeApp : Application
         NativePrintBridgeGuard.IsApprovedOrigin(approved, target);
 
     /// <summary>
-    /// Restricted entry point for platform handlers invoking the native thermal printer bridge.
+    /// Restricted entry point for platform WebView handlers invoking the native thermal printer bridge.
     /// Every request is validated against the approved HTTPS origin, bound branch/terminal identity,
-    /// and strict action allowlist before touching Bluetooth SPP or Windows RAW queues.
+    /// paired/configured printer binding, and strict action allowlist before touching Bluetooth SPP or
+    /// Windows RAW queues.
+    /// Platform WebView JS handler hookup (Android AddJavascriptInterface / WinUI WebMessageReceived)
+    /// is intentionally deferred until a MAUI Android/Windows build host compiles and verifies Cafe.Native
+    /// so no untested WebView script channel is exposed.
     /// </summary>
     internal Task<string> DispatchPrintBridgeAsync(Uri? approved, string? callerUrl, Guid branchId, string terminalId, string requestJson, CancellationToken ct = default) =>
         _printBridge.HandleAsync(approved, callerUrl, branchId, terminalId, requestJson, ct);

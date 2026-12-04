@@ -34,13 +34,22 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
         if (adapter is null || !adapter.IsEnabled)
             return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
 
-        var bonded = adapter.BondedDevices;
+        ICollection<BluetoothDevice>? bonded;
+        try
+        {
+            bonded = adapter.BondedDevices;
+        }
+        catch (Java.Lang.SecurityException)
+        {
+            return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
+        }
+
         if (bonded is null || bonded.Count == 0)
             return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
 
         var list = bonded
             .Where(d => !string.IsNullOrWhiteSpace(d.Address))
-            .Select(d => new ThermalPrinterDevice(d.Address!, d.Name ?? "Paired Bluetooth Printer", TransportKind, true))
+            .Select(d => new ThermalPrinterDevice(d.Address!.Trim().ToUpperInvariant(), d.Name ?? "Paired Bluetooth Printer", TransportKind, true))
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(list);
@@ -55,7 +64,12 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
         BluetoothDevice? device;
         try
         {
-            device = adapter.GetRemoteDevice(target.Address.Trim());
+            var normalizedMac = target.Address.Trim().ToUpperInvariant();
+            device = adapter.GetRemoteDevice(normalizedMac);
+        }
+        catch (Java.Lang.SecurityException ex)
+        {
+            return new(ThermalPrintOutcomeStatus.Failed, "PERMISSION_DENIED", $"Bluetooth permission required: {ex.Message}", 1, DateTimeOffset.UtcNow);
         }
         catch (Exception ex)
         {
@@ -65,24 +79,40 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
         if (device is null)
             return new(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Paired Bluetooth printer not found.", 1, DateTimeOffset.UtcNow);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(timeout);
+        try
+        {
+            if (device.BondState != Bond.Bonded)
+                return new(ThermalPrintOutcomeStatus.Failed, "PRINTER_NOT_PAIRED", "Target Bluetooth printer must be paired/bonded before printing.", 1, DateTimeOffset.UtcNow);
+        }
+        catch (Java.Lang.SecurityException ex)
+        {
+            return new(ThermalPrintOutcomeStatus.Failed, "PERMISSION_DENIED", $"Bluetooth connect permission required: {ex.Message}", 1, DateTimeOffset.UtcNow);
+        }
 
-        BluetoothSocket? socket = null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout <= TimeSpan.Zero ? TimeSpan.FromSeconds(10) : timeout);
+
+        BluetoothSocket? activeSocket = null;
         var writeStarted = false;
         try
         {
-            socket = device.CreateRfcommSocketToServiceRecord(SppUuid);
-            if (socket is null)
+            activeSocket = device.CreateRfcommSocketToServiceRecord(SppUuid);
+            if (activeSocket is null)
                 return new(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Could not allocate RFCOMM SPP socket.", 1, DateTimeOffset.UtcNow);
 
-            await Task.Run(() => socket.Connect(), cts.Token);
-            var stream = socket.OutputStream;
+            var socketRef = activeSocket;
+            using var cancelRegistration = cts.Token.Register(() =>
+            {
+                try { socketRef.Close(); } catch { /* interrupt blocking RFCOMM I/O on timeout/cancel */ }
+            });
+
+            await Task.Run(() => socketRef.Connect(), cts.Token);
+            var stream = socketRef.OutputStream;
             if (stream is null)
                 return new(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Bluetooth socket output stream unavailable.", 1, DateTimeOffset.UtcNow);
 
             writeStarted = true;
-            // Write in small chunks so generic 80mm thermal printer buffers do not overflow.
+            // Write in small chunks so generic 80mm/58mm thermal printer buffers do not overflow.
             const int chunkSize = 512;
             for (var offset = 0; offset < payload.Length; offset += chunkSize)
             {
@@ -91,7 +121,13 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
                 await stream.WriteAsync(payload, offset, count, cts.Token);
             }
             await stream.FlushAsync(cts.Token);
+            // Allow Bluetooth Classic SPP radio buffer to drain trailing feed/cut commands before close.
+            await Task.Delay(150, CancellationToken.None);
             return new(ThermalPrintOutcomeStatus.Delivered, null, $"Delivered {payload.Length} ESC/POS bytes via Bluetooth SPP.", 1, DateTimeOffset.UtcNow);
+        }
+        catch (Java.Lang.SecurityException ex) when (!writeStarted)
+        {
+            return new(ThermalPrintOutcomeStatus.Failed, "PERMISSION_DENIED", $"Bluetooth permission denied: {ex.Message}", 1, DateTimeOffset.UtcNow);
         }
         catch (Exception ex) when (!writeStarted)
         {
@@ -103,8 +139,8 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
         }
         finally
         {
-            try { socket?.Close(); } catch { /* ignore cleanup error */ }
-            socket?.Dispose();
+            try { activeSocket?.Close(); } catch { /* ignore cleanup error */ }
+            activeSocket?.Dispose();
         }
     }
 }

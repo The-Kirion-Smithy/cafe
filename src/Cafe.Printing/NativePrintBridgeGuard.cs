@@ -68,8 +68,10 @@ public static class NativePrintBridgeGuard
 
         if (request.Action is "configure" or "test-print" or "print-job")
         {
-            if (string.IsNullOrWhiteSpace(request.PrinterAddress) || request.PrinterAddress.Length > 128)
-                return new(false, "INVALID_PRINTER", "Valid printer address/queue name is required.");
+            if (!IsSafePrinterAddress(request.PrinterAddress))
+                return new(false, "INVALID_PRINTER", "Valid local or paired printer address/queue name is required; remote UNC paths and control characters are rejected.");
+            if (request.PrinterName is not null && !IsSafePrinterLabel(request.PrinterName))
+                return new(false, "INVALID_PRINTER", "Printer display name exceeds bounds or contains control characters.");
         }
 
         if (request.Action == "print-job")
@@ -89,20 +91,48 @@ public static class NativePrintBridgeGuard
             }
             if (decoded.Length == 0 || decoded.Length > ThermalPrintCoordinator.MaxPayloadBytes)
                 return new(false, "PAYLOAD_BOUNDS", $"ESC/POS payload must be between 1 and {ThermalPrintCoordinator.MaxPayloadBytes} bytes.");
-            // Inspect for unauthorized cash drawer kick ESC p (0x1B 0x70) if disabled.
+            // Inspect for unauthorized cash drawer kick (ESC p or DLE DC4 0x01) if disabled.
             if (!cashDrawerKickEnabled && ContainsCashDrawerKick(decoded))
-                return new(false, "UNAUTHORIZED_DRAWER_KICK", "Payload contains ESC p cash-drawer pulse while drawer kick is disabled.");
+                return new(false, "UNAUTHORIZED_DRAWER_KICK", "Payload contains ESC/POS cash-drawer pulse while drawer kick is disabled.");
             return new(true, "OK", "Authorized print-job request.", decoded);
         }
 
         return new(true, "OK", "Authorized bridge request.");
     }
 
+    public static bool IsSafePrinterAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return false;
+        var trimmed = address.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 128) return false;
+        // Block UNC / remote SMB printer paths (\\host\queue or //host/queue).
+        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+            return false;
+        foreach (var ch in trimmed)
+            if (ch < 0x20 || ch == 0x7F) return false;
+        return true;
+    }
+
+    public static bool IsSafePrinterLabel(string label)
+    {
+        var trimmed = label.Trim();
+        if (trimmed.Length > 128) return false;
+        foreach (var ch in trimmed)
+            if (ch < 0x20 || ch == 0x7F) return false;
+        return true;
+    }
+
     public static bool ContainsCashDrawerKick(ReadOnlySpan<byte> payload)
     {
-        for (var i = 0; i < payload.Length - 1; i++)
-            if (payload[i] == 0x1B && payload[i + 1] == 0x70)
+        for (var i = 0; i < payload.Length; i++)
+        {
+            // Standard ESC p (0x1B 0x70)
+            if (i < payload.Length - 1 && payload[i] == 0x1B && payload[i + 1] == 0x70)
                 return true;
+            // Real-time pulse DLE DC4 fn=1 (0x10 0x14 0x01)
+            if (i < payload.Length - 2 && payload[i] == 0x10 && payload[i + 1] == 0x14 && payload[i + 2] == 0x01)
+                return true;
+        }
         return false;
     }
 

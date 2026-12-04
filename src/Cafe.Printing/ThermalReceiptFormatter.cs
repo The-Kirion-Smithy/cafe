@@ -94,27 +94,37 @@ public static class ThermalReceiptFormatter
          .Pair("Orders / Refunds / Voids", $"{p.OrderCount} / {p.RefundCount} / {p.VoidCount}")
          .Rule();
 
+        var revealExpectedCash = p.ExpectedCashCentavos.HasValue;
+
         b.Bold(true).Line("PAYMENT BREAKDOWN").Bold(false);
         if (p.Tenders.Count == 0)
             b.Line("(No tenders recorded)");
         else
             foreach (var t in p.Tenders)
-                b.Pair($"{t.Method} ({t.Count})", Php(t.AmountCentavos));
+            {
+                var isCashTender = t.Method.Contains("CASH", StringComparison.OrdinalIgnoreCase);
+                b.Pair($"{t.Method} ({t.Count})", !revealExpectedCash && isCashTender ? "MANAGER REVIEW" : Php(t.AmountCentavos));
+            }
         b.Rule();
 
         b.Bold(true).Line("CASH DRAWER SUMMARY").Bold(false)
-         .Pair("Opening Float", Php(p.OpeningFloatCentavos))
-         .Pair("Cash Sales", Php(p.CashSalesCentavos))
-         .Pair("Cash Refunds", Php(-p.CashRefundsCentavos))
-         .Pair("Cash Expenses", Php(-p.CashExpensesCentavos))
-         .Pair("Cash Drops/Transfers", Php(-p.CashDropsCentavos));
-        if (p.ExpectedCashCentavos.HasValue)
-            b.Pair("Expected Closing Cash", Php(p.ExpectedCashCentavos.Value));
+         .Pair("Opening Float", Php(p.OpeningFloatCentavos));
+        if (revealExpectedCash)
+        {
+            b.Pair("Cash Sales", Php(p.CashSalesCentavos))
+             .Pair("Cash Refunds", Php(-p.CashRefundsCentavos))
+             .Pair("Cash Expenses", Php(-p.CashExpensesCentavos))
+             .Pair("Cash Drops/Transfers", Php(-p.CashDropsCentavos))
+             .Pair("Expected Closing Cash", Php(p.ExpectedCashCentavos!.Value));
+        }
         else
-            b.Pair("Expected Closing Cash", "MANAGER REVIEW");
+        {
+            b.Pair("Cash Breakdown", "MANAGER REVIEW")
+             .Pair("Expected Closing Cash", "MANAGER REVIEW");
+        }
         if (p.BlindCountedCashCentavos.HasValue)
             b.Pair("Blind Counted Cash", Php(p.BlindCountedCashCentavos.Value));
-        if (p.VarianceCentavos.HasValue)
+        if (revealExpectedCash && p.VarianceCentavos.HasValue)
             b.Bold(true).Pair("Cash Variance", Php(p.VarianceCentavos.Value)).Bold(false);
         else
             b.Pair("Cash Variance", "CONFIDENTIAL");
