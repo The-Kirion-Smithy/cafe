@@ -186,6 +186,7 @@ public sealed partial class PostgresErpTransactions
               AND st.tender_id IS NULL
               AND NOT EXISTS(SELECT 1 FROM erp_journal rj WHERE rj.branch_id=j.branch_id AND rj.reversal_of=j.journal_id)
               AND NOT EXISTS(SELECT 1 FROM sales_reversal sr WHERE sr.branch_id=t.branch_id AND sr.original_tender_id=t.tender_id)
+              AND NOT EXISTS(SELECT 1 FROM erp_historical_refund_allocation ha JOIN erp_historical_refund hr ON hr.branch_id=ha.branch_id AND hr.refund_id=ha.refund_id WHERE ha.branch_id=t.branch_id AND ha.tender_id=t.tender_id AND hr.state<>'Rejected')
             ORDER BY j.business_date ASC,t.tender_id ASC LIMIT @limit OFFSET @offset
             """, r => (
                 TenderId: r.GetGuid(0), SaleId: r.GetGuid(1), JournalId: r.GetGuid(2),

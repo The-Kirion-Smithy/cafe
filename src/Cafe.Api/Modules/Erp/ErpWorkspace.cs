@@ -290,6 +290,18 @@ public static class ErpWorkspace
         }));
         Write<PrepareMerchantSettlement>(e,"merchant-settlement-prepare","settle_document",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.PrepareMerchantSettlementAsync(w,c,t));
         Write<DecideMerchantSettlement>(e,"merchant-settlement-decide","approve_finance",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.DecideMerchantSettlementAsync(w,c,t));
+        e.MapGet("/historical-refunds",(Guid branchId,Guid? saleId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalRefundsAsync(w,saleId,limit??50,offset??0,t),ct));
+        }));
+        Write<RequestHistoricalRefund>(e,"historical-refund-request","settle_document",c=>c.SourceId,c=>c.RefundId,(s,w,c,t)=>s.RequestHistoricalRefundAsync(w,c,t));
+        Write<DecideHistoricalRefund>(e,"historical-refund-decide","approve_finance",c=>c.SourceId,c=>c.RefundId,(s,w,c,t)=>s.DecideHistoricalRefundAsync(w,c,t));
+        e.MapGet("/return-recoveries",(Guid branchId,Guid? saleId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ReturnRecoveriesAsync(w,saleId,limit??50,offset??0,t),ct));
+        }));
+        Write<ApproveReturnRecovery>(e,"approve-return-recovery","approve_finance",c=>c.SourceId,c=>c.Command?.RecoveryId??Guid.Empty,(s,w,c,t)=>s.ApproveReturnRecoveryAsync(w,c,t));
+        Write<RecordReturnRecovery>(e,"return-recovery","stock_manage",c=>c.SourceId,c=>c.RecoveryId,(s,w,c,t)=>s.RecordReturnRecoveryAsync(w,c,t));
         e.MapGet("/setup-readiness",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"stock_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchReadinessAsync(w,t),ct));
