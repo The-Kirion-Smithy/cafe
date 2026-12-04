@@ -405,7 +405,9 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         if(count.Expected!=count.Actual){Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by) VALUES(@b,@id,@v,now(),@manager)",("id",sh.Id),("v",count.Version),("manager",manager));
-        await Bump(s,sh,"Closed");return View(sh,"Closed");
+        await Bump(s,sh,"Closed");
+        await CreateShiftCloseSummaryAndPrintJobAsync(w,s,sh,count,manager,r.SourceId,string.IsNullOrWhiteSpace(c.Reason)?"Balanced shift close":Reason(c.Reason),t);
+        return View(sh,"Closed");
     },ct);
 
     private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));

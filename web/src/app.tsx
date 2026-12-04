@@ -5,68 +5,340 @@ import {Administration} from './admin';
 import {businessEnabled,operationalBuild,operational} from './qualification-mode';
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
 const PeopleWorkspace = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./people-documents')) : null;
+
 type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
-const routes:{id:Route;name:string;group:string}[]=[{id:'owner',name:'Overview',group:'Workspace'},{id:'pos',name:'Point of sale',group:'Workspace'},{id:'kitchen',name:'Kitchen display',group:'Workspace'},{id:'erp',name:'Inventory & finance',group:'Management'},{id:'reports',name:'Records & reports',group:'Management'},{id:'people',name:'People & attendance',group:'Management'},{id:'documents',name:'Internal documents',group:'Management'},{id:'admin',name:'Administration',group:'Management'},{id:'fulfillment',name:'Delivery & reservations',group:'Workspace'},{id:'devices',name:'Device custody',group:'Management'},{id:'setup',name:'First-run setup',group:'Management'},{id:'status',name:'System status',group:'Access'},{id:'login',name:'Sign in',group:'Access'}];
-function readRoute():Route|'unknown'{const v=location.hash.replace(/^#\/?/,'');return v===''?'login':routes.some(x=>x.id===v)?v as Route:'unknown';}
+const routes:{id:Route;name:string;group:string}[]=[
+  {id:'pos',name:'Point of sale',group:'Daily service'},
+  {id:'kitchen',name:'Kitchen display',group:'Daily service'},
+  {id:'fulfillment',name:'Delivery & bookings',group:'Daily service'},
+  {id:'owner',name:'Overview & approvals',group:'Operations'},
+  {id:'erp',name:'Inventory & receiving',group:'Operations'},
+  {id:'reports',name:'Financial reports',group:'Operations'},
+  {id:'people',name:'People & attendance',group:'Administration'},
+  {id:'documents',name:'Internal documents',group:'Administration'},
+  {id:'devices',name:'Terminal custody',group:'Administration'},
+  {id:'admin',name:'Users & roles',group:'Administration'},
+  {id:'setup',name:'First-run setup',group:'Administration'},
+  {id:'status',name:'System status',group:'System'},
+  {id:'login',name:'Sign in',group:'System'},
+];
+
+function readRoute():Route|'unknown'{
+  const v=location.hash.replace(/^#\/?/,'');
+  return v===''?'login':routes.some(x=>x.id===v)?v as Route:'unknown';
+}
+
 const checking:ProbeResult={state:'checking'};
-function useHealth(){const [value,setValue]=useState<[ProbeResult,ProbeResult]>([checking,checking]);const [revision,setRevision]=useState(0);useEffect(()=>{let live=true;const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),8000);health(fetch,c.signal).then(x=>{if(live)setValue(x);}).finally(()=>clearTimeout(timer));return()=>{live=false;clearTimeout(timer);c.abort();};},[revision]);return{value,refresh:()=>{setValue([checking,checking]);setRevision(x=>x+1);}};}
-function Note({title,children}:{title:string;children:ReactNode}){return <div className="notice"><strong>{title}</strong><span>{children}</span></div>;}
+function useHealth(){
+  const [value,setValue]=useState<[ProbeResult,ProbeResult]>([checking,checking]);
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>{
+    let live=true;const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),8000);
+    health(fetch,c.signal).then(x=>{if(live)setValue(x);}).finally(()=>clearTimeout(timer));
+    return()=>{live=false;clearTimeout(timer);c.abort();};
+  },[revision]);
+  return{value,refresh:()=>{setValue([checking,checking]);setRevision(x=>x+1);}};
+}
+
+function Note({title,children}:{title:string;children:ReactNode}){
+  return <div className="notice"><strong>{title}</strong><span>{children}</span></div>;
+}
+
 function Login({onLogin,busy,error}:{onLogin:(u:string,p:string)=>Promise<void>;busy:boolean;error:string}){
- const [u,setU]=useState(''),[p,setP]=useState('');
- function submit(e:FormEvent){e.preventDefault();const password=p;setP('');void onLogin(u,password);}
- return <div className="login-grid"><section className="login-panel"><span className="eyebrow">OPERATOR ACCESS</span><h1>Welcome to your workspace.</h1><p>Sign in with your named operator account.</p>{error&&<div className="notice" role="alert">{error}</div>}<form className="form-stack login-form" onSubmit={submit}><label>Username<input required autoComplete="username" value={u} onChange={e=>setU(e.target.value)} disabled={busy}/></label><label>Password<input required type="password" autoComplete="current-password" value={p} onChange={e=>setP(e.target.value)} disabled={busy}/></label><button className="primary" disabled={busy}>{busy?'Signing in…':'Sign in'}</button></form><a href="#/status">Connection status</a></section><aside className="login-aside"><span className="eyebrow">CAFE ERP</span><h2>One workspace.<br/>Every service.</h2><p>Sales, kitchen, cash custody and inventory — one authoritative transaction history.</p><div className="aside-rule"/><span>Branch-local operations · Owner visibility</span></aside></div>;
+  const [u,setU]=useState(''),[p,setP]=useState('');
+  function submit(e:FormEvent){e.preventDefault();const password=p;setP('');void onLogin(u,password);}
+  return (
+    <div className="login-grid">
+      <section className="login-panel">
+        <span className="eyebrow">OPERATOR ACCESS</span>
+        <h1>Welcome to your workspace.</h1>
+        <p>Sign in with your named operator account.</p>
+        {error&&<div className="notice" role="alert">{error}</div>}
+        <form className="form-stack login-form" onSubmit={submit}>
+          <label>Username<input required autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={u} onChange={e=>setU(e.target.value)} disabled={busy}/></label>
+          <label>Password<input required type="password" autoComplete="current-password" value={p} onChange={e=>setP(e.target.value)} disabled={busy}/></label>
+          <button type="submit" className="primary" disabled={busy}>{busy?'Signing in…':'Sign in'}</button>
+        </form>
+        <a href="#/status" className="status-link">Connection status</a>
+      </section>
+      <aside className="login-aside">
+        <span className="eyebrow">CAFE ERP</span>
+        <h2>One workspace.<br/>Every service.</h2>
+        <p>Sales, kitchen, cash custody and inventory — one authoritative transaction history.</p>
+        <div className="aside-rule"/>
+        <span>Branch-local operations · Owner visibility</span>
+      </aside>
+    </div>
+  );
 }
+
 function Overview({branch,effective}:{branch:Branch;effective:Effective}){
- return <><div className="panel scope-summary"><span className="eyebrow">AUTHORIZED BRANCH</span><h2>{branch.name}</h2><p>{effective.features.filter(f=>f.enabled&&f.available).length} enabled platform capabilities · {effective.permissions.length} effective grants</p></div><div className="metric-grid">{['Net sales','Drawer variance','Stock availability','Branch freshness'].map(x=><section className="metric" key={x}><span>{x}</span><strong>—</strong><small>Reporting API unavailable</small></section>)}</div><section className="panel"><h2>Branch capabilities</h2><div className="rows">{effective.features.map(f=><div key={f.feature}><strong>{f.feature}</strong><span className="pill">{!f.available?'Unavailable':f.enabled?'Enabled':'Disabled'}</span></div>)}</div></section></>;
+  return (
+    <>
+      <div className="panel scope-summary">
+        <span className="eyebrow">AUTHORIZED BRANCH</span>
+        <h2>{branch.name}</h2>
+        <p>{effective.features.filter(f=>f.enabled&&f.available).length} enabled platform capabilities · {effective.permissions.length} effective grants</p>
+      </div>
+      <div className="metric-grid">
+        {['Net sales','Drawer variance','Stock availability','Branch freshness'].map(x=>(
+          <section className="metric" key={x}><span>{x}</span><strong>—</strong><small>Reporting API unavailable</small></section>
+        ))}
+      </div>
+      <section className="panel">
+        <h2>Branch capabilities</h2>
+        <div className="rows">{effective.features.map(f=><div key={f.feature}><strong>{f.feature}</strong><span className="pill">{!f.available?'Unavailable':f.enabled?'Enabled':'Disabled'}</span></div>)}</div>
+      </section>
+    </>
+  );
 }
+
+function SetupGuide({branch,effective,admin,deviceAccess,sales,erpAccess,pos,kitchen}:{branch:Branch;effective:Effective;admin:boolean;deviceAccess:boolean;sales:boolean;erpAccess:boolean;pos:boolean;kitchen:boolean}){
+  const canRegisters=sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage'));
+  const steps=[
+    {step:'1. Users & role grants',detail:'Create named staff accounts and assign branch-scoped roles.',allowed:admin,href:'#/admin',cta:'Open Users & roles',blocked:'Requires IAM admin grant.'},
+    {step:'2. Terminal & device custody',detail:'Pair and approve the counter or kitchen browser device.',allowed:deviceAccess,href:'#/devices',cta:'Open Terminal custody',blocked:'Requires device custody grant.'},
+    {step:'3. Registers & recipe bindings',detail:'Configure cash drawers, thermal printers and menu recipe links.',allowed:canRegisters,href:'#/owner',cta:'Open Overview & approvals',blocked:'Requires register or recipe management grant.'},
+    {step:'4. Storage, stock & menu catalog',detail:'Define locations, ingredients, initial stock and sellable menu variants.',allowed:erpAccess,href:'#/erp',cta:'Open Inventory & receiving',blocked:'Requires ERP inventory access.'},
+    {step:'5. Daily counter & kitchen',detail:'Open a cashier shift and verify paid orders appear on the kitchen display.',allowed:pos||kitchen,href:pos?'#/pos':'#/kitchen',cta:pos?'Open Point of sale':'Open Kitchen display',blocked:'Requires cashier or kitchen grant.'}
+  ];
+  return (
+    <section className="panel">
+      <div className="scope-summary">
+        <span className="eyebrow">FIRST-DAY ONBOARDING · {branch.name}</span>
+        <h2>Branch setup checklist</h2>
+        <p className="muted">Only tasks authorized for your current account are linked below. Live operational readiness still depends on server-verified configuration, paired device custody, and separate fiscal/hardware acceptance.</p>
+      </div>
+      <div className="rows">
+        {steps.map(item=>(
+          <div key={item.step}>
+            <div>
+              <strong>{item.step}</strong>
+              <small className="muted">{item.detail}</small>
+            </div>
+            {item.allowed?<a className="pill" href={item.href}>{item.cta} →</a>:<span className="muted">{item.blocked}</span>}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function Business({route}:{route:Route}){
- if(route==='pos')return <><Note title="Sales unavailable">The platform has not registered a qualified Sales API. No shift status or order data has been verified.</Note><div className="pos-grid"><section className="panel"><h2>Products</h2><div className="unavailable"><h3>Catalog not connected</h3><p>Checkout requires an authorized catalog and confirmed drawer custody.</p></div></section><section className="panel basket"><h2>Order summary</h2><Note title="Shift status unknown">No authoritative shift query is available.</Note><dl><dt>Subtotal</dt><dd>—</dd><dt>Total due</dt><dd>—</dd></dl><p>Payment unavailable.</p></section></div></>;
- if(route==='kitchen')return <><Note title="Kitchen unavailable">No qualified ticket projection or mutation endpoint exists.</Note><section className="panel"><h2>Station queue</h2><div className="station-grid">{['Awaiting preparation','Preparing','Ready for handoff'].map(x=><section className="station" key={x}><h3>{x}</h3><p>Queue unavailable</p></section>)}</div></section></>;
- return <section className="panel"><Note title="Capability unavailable">This workspace requires registered and authorized business APIs. No status or balance is inferred.</Note><div className="rows">{(route==='erp'?['Catalog & recipes','Stock & movements','Purchasing','Payables & receivables','Journal & reports']:['Company policy','Tenders','Catalog and stock','Kitchen and printers']).map(x=><div key={x}><strong>{x}</strong><span className="pill">Not verified</span></div>)}</div></section>;
+  if(route==='pos')return <><Note title="Sales unavailable">The platform has not registered a qualified Sales API. No shift status or order data has been verified.</Note><div className="pos-grid"><section className="panel"><h2>Products</h2><div className="unavailable"><h3>Catalog not connected</h3><p>Checkout requires an authorized catalog and confirmed drawer custody.</p></div></section><section className="panel basket"><h2>Order summary</h2><Note title="Shift status unknown">No authoritative shift query is available.</Note><dl><dt>Subtotal</dt><dd>—</dd><dt>Total due</dt><dd>—</dd></dl><p>Payment unavailable.</p></section></div></>;
+  if(route==='kitchen')return <><Note title="Kitchen unavailable">No qualified ticket projection or mutation endpoint exists.</Note><section className="panel"><h2>Station queue</h2><div className="station-grid">{['Awaiting preparation','Preparing','Ready for handoff'].map(x=><section className="station" key={x}><h3>{x}</h3><p>Queue unavailable</p></section>)}</div></section></>;
+  return <section className="panel"><Note title="Capability unavailable">This workspace requires registered and authorized business APIs. No status or balance is inferred.</Note><div className="rows">{(route==='erp'?['Catalog & recipes','Stock & movements','Purchasing','Payables & receivables','Journal & reports']:['Company policy','Tenders','Catalog and stock','Kitchen and printers']).map(x=><div key={x}><strong>{x}</strong><span className="pill">Not verified</span></div>)}</div></section>;
 }
-function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh:()=>void;session:Session|null}){return <section className="panel"><div className="panel-head"><h2>Server diagnostics</h2><button className="secondary" onClick={refresh}>Refresh checks</button></div><div className="rows" aria-live="polite"><div>Server liveness<strong>{label(value[0],'Live')}</strong></div><div>Database readiness<strong>{label(value[1],'Ready')}</strong></div><div>Browser session<strong>{session?'Authenticated':'Not verified'}</strong></div><div>Offline sales / central sync<strong>Disabled</strong></div></div></section>;}
+
+function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh:()=>void;session:Session|null}){
+  return (
+    <section className="panel">
+      <div className="panel-head"><h2>Server diagnostics</h2><button type="button" className="secondary" onClick={refresh}>Refresh checks</button></div>
+      <div className="rows" aria-live="polite">
+        <div>Server liveness<strong>{label(value[0],'Live')}</strong></div>
+        <div>Database readiness<strong>{label(value[1],'Ready')}</strong></div>
+        <div>Browser session<strong>{session?'Authenticated':'Not verified'}</strong></div>
+        <div>Offline sales / central sync<strong>Disabled</strong></div>
+      </div>
+    </section>
+  );
+}
+
 export function App(){
- const [route,setRoute]=useState(readRoute),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const generation=useRef(0),selected=useRef(''),authBusy=useRef(false);
- const {value,refresh:refreshHealth}=useHealth();
- const clear=useCallback(()=>{generation.current++;selected.current='';setSession(null);setBranches([]);setBranchId('');setEffective(null);},[]);
- const onError=useCallback((e:unknown)=>{if(e instanceof ApiError&&e.status===401){clear();setError('Session expired or revoked. Sign in again.');location.hash='/login';}else if(e instanceof ApiError&&e.status===403){setEffective(null);setError(reason(e));}},[clear]);
- const refresh=useCallback(async()=>{const id=++generation.current;try{const s=await iam.session();const bs=await iam.branches();if(id!==generation.current)return;setSession(s);setBranches(bs);const choice=bs.some(b=>b.branchId===selected.current)?selected.current:bs.length===1?bs[0].branchId:'';selected.current=choice;setBranchId(choice);if(!choice)setEffective(null);if(choice){const e=await iam.effective(choice);if(id===generation.current){if(e.branchId===choice)setEffective(e);else setEffective(null);}}if(id===generation.current)setError('');}catch(e){if(id!==generation.current)return;clear();if(!(e instanceof ApiError&&e.status===401))setError(reason(e));}finally{if(id===generation.current)setLoading(false);else if(!selected.current)setLoading(false);}},[clear]);
- useEffect(()=>{void refresh();return()=>{generation.current++;};},[refresh]);
- useEffect(()=>{const update=()=>{setRoute(readRoute());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
- useEffect(()=>{if(!session||busy)return;const focus=()=>{void refresh();};const timer=window.setInterval(focus,60000);window.addEventListener('focus',focus);window.addEventListener('online',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);};},[session,busy,refresh]);
- async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);await refresh();if(readRoute()==='login')location.hash='/owner';}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
- async function logout(){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.logout();clear();location.hash='/login';}catch(e){clear();setError('Sign-out not confirmed. '+reason(e));location.hash='/login';}finally{authBusy.current=false;setBusy(false);}}
- async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id)setEffective(e);}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
- const branch=branches.find(b=>b.branchId===branchId);
- const admin=has(effective,'iam','admin');
- const sales=businessEnabled&&!!effective?.features.some(f=>f.feature==='sales'&&f.enabled&&f.available);
- const erp=businessEnabled&&!!effective?.features.some(f=>f.feature==='erp'&&f.enabled&&f.available);
- const pos=sales&&has(effective,'sales','shift.read'), kitchen=sales&&has(effective,'sales','kitchen.read');
- const fulfillmentAccess=sales&&['delivery-rates.read','delivery.read','booking-resources.read','booking.read'].some(a=>has(effective,'sales',a));
- const deviceAccess=businessEnabled&&(admin||has(effective,'platform','device.pair'));
- const erpAccess=erp&&!!effective?.permissions.some(p=>p.feature==='erp');
- const reportsAccess=erp&&['stock_read','procurement_read','finance_read','journal_read'].some(a=>has(effective,'erp',a));
- const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
- const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
- const visible=routes.filter(x=>x.id==='status'||(!session&&x.id==='login')||(session&&x.id==='owner')||(session&&admin&&x.id==='admin')||(session&&x.id==='pos'&&pos)||(session&&x.id==='kitchen'&&kitchen)||(session&&x.id==='erp'&&erpAccess)||(session&&x.id==='reports'&&reportsAccess)||(session&&x.id==='people'&&peopleAccess)||(session&&x.id==='documents'&&documentAccess)||(session&&x.id==='devices'&&deviceAccess)||(session&&x.id==='fulfillment'&&fulfillmentAccess));
- const active=routes.find(x=>x.id===route);const restricted=route==='admin'&&!admin;
- let view:ReactNode;
- if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
- else if(loading)view=<section className="panel" aria-busy="true">Checking session…</section>;
- else if(!session)view=<Login onLogin={login} busy={busy} error={error}/>;
- else if(route==='admin'&&branch&&effective&&!admin)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
- else if(!branch||!effective)view=<section className="panel"><h2>Branch access</h2><p>{error||'Select an authorized branch to load effective permissions.'}</p><button className="secondary" onClick={()=>void refresh()}>Refresh access</button></section>;
- else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
- else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={refresh} onError={onError}/>;
- else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
- else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
- else if(Qualification&&businessEnabled&&((route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
- else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
- else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
- else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
- else if(route==='devices')view=<Note title="Access denied">Device custody requires an available qualified workspace and current device or administration grant.</Note>;
- else if(route==='unknown')view=<Note title="Page not found">No operation was attempted.</Note>;
- else view=<Business route={route}/>;
- return <div className="shell"><a className="skip" href="#main" onClick={e=>{e.preventDefault();document.getElementById('main')?.focus();}}>Skip to content</a><header className="top"><a className="brand" href={session?'#/owner':'#/login'}><span className="mark">C</span><span>Cafe <b>ERP</b><small>OPERATIONS WORKSPACE</small></span></a><div className="top-status"><span className="pill">{session?session.displayName:'Unauthenticated'}</span>{session&&<button className="secondary" disabled={busy} onClick={()=>void logout()}>Sign out</button>}</div><button className="menu" onClick={()=>setNav(v=>!v)} aria-expanded={nav} aria-controls="navigation">Menu</button></header><aside id="navigation" className={'sidebar '+(nav?'open':'')}><div className="scope"><small>BRANCH CONTEXT</small>{session?<label>Authorized branch<select aria-label="Authorized branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}><option value="" disabled>Select branch</option>{branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}</select></label>:<strong>No authenticated branch</strong>}</div><nav aria-label="Workspace navigation">{['Access','Workspace','Management'].map(g=><section key={g}><h2>{g}</h2>{visible.filter(x=>x.group===g).map(x=><a key={x.id} href={'#/'+x.id} aria-current={route===x.id?'page':undefined}>{x.name}<span aria-hidden="true">›</span></a>)}{g==='Workspace'&&session&&[...(!pos?['Point of sale']:[]),...(!kitchen?['Kitchen display']:[])].map(x=><span className="disabled-nav" key={x}>{x}<small>Unavailable</small></span>)}{g==='Management'&&session&&[...(!erpAccess?['Inventory & finance']:[]),'First-run setup'].map(x=><span className="disabled-nav" key={x}>{x}<small>Unavailable</small></span>)}</section>)}</nav><footer>{operationalBuild?(operational?'Operational client · Online only · Delayed updates':'Operational HTTPS required'):'Online only · Offline disabled'}</footer></aside><main id="main" tabIndex={-1}><div className="breadcrumb">Cafe ERP / {active?.group??'Workspace'}</div>{route!=='login'&&<div className="page-title"><h1>{active?.name??'Page not found'}</h1></div>}{session&&error&&<div className="notice" role="alert">{error}</div>}{view}</main></div>;
+  const [route,setRoute]=useState(readRoute),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const generation=useRef(0),selected=useRef(''),authBusy=useRef(false);
+  const menuBtnRef=useRef<HTMLButtonElement>(null),closeNavBtnRef=useRef<HTMLButtonElement>(null),mainRef=useRef<HTMLElement>(null),headerRef=useRef<HTMLElement>(null),asideRef=useRef<HTMLElement>(null);
+  const [isNarrow,setIsNarrow]=useState(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 860px)').matches);
+  const {value,refresh:refreshHealth}=useHealth();
+
+  useEffect(()=>{
+    if(typeof window==='undefined')return;
+    const mq=window.matchMedia('(max-width: 860px)');
+    const onChange=(e:MediaQueryListEvent)=>setIsNarrow(e.matches);
+    setIsNarrow(mq.matches);
+    mq.addEventListener('change',onChange);
+    return()=>mq.removeEventListener('change',onChange);
+  },[]);
+
+  const closeNav=useCallback((restoreFocus=false)=>{
+    setNav(false);
+    if(restoreFocus)window.requestAnimationFrame(()=>menuBtnRef.current?.focus());
+  },[]);
+
+  // Dismiss mobile/tablet overlay drawer cleanly on Escape key (Nairis UX-A04 / Modern Web Guidance).
+  useEffect(()=>{
+    if(!nav)return;
+    closeNavBtnRef.current?.focus();
+    const onKey=(e:KeyboardEvent)=>{
+      if(e.key==='Escape'){e.preventDefault();closeNav(true);}
+    };
+    document.addEventListener('keydown',onKey);
+    return()=>document.removeEventListener('keydown',onKey);
+  },[nav,closeNav]);
+
+  // Enforce focus containment & hide closed off-screen drawer from keyboard tab order on narrow screens.
+  useEffect(()=>{
+    const mainEl=mainRef.current as (HTMLElement & {inert?:boolean})|null;
+    const headerEl=headerRef.current as (HTMLElement & {inert?:boolean})|null;
+    const asideEl=asideRef.current as (HTMLElement & {inert?:boolean})|null;
+    if(mainEl)mainEl.inert=isNarrow&&nav;
+    if(headerEl)headerEl.inert=isNarrow&&nav;
+    if(asideEl)asideEl.inert=isNarrow&&!nav;
+    return()=>{
+      if(mainEl)mainEl.inert=false;
+      if(headerEl)headerEl.inert=false;
+      if(asideEl)asideEl.inert=false;
+    };
+  },[nav,isNarrow]);
+
+  const clear=useCallback(()=>{generation.current++;selected.current='';setSession(null);setBranches([]);setBranchId('');setEffective(null);},[]);
+  const onError=useCallback((e:unknown)=>{if(e instanceof ApiError&&e.status===401){clear();setError('Session expired or revoked. Sign in again.');location.hash='/login';}else if(e instanceof ApiError&&e.status===403){setEffective(null);setError(reason(e));}},[clear]);
+  const refresh=useCallback(async()=>{const id=++generation.current;try{const s=await iam.session();const bs=await iam.branches();if(id!==generation.current)return;setSession(s);setBranches(bs);const choice=bs.some(b=>b.branchId===selected.current)?selected.current:bs.length===1?bs[0].branchId:'';selected.current=choice;setBranchId(choice);if(!choice)setEffective(null);if(choice){const e=await iam.effective(choice);if(id===generation.current){if(e.branchId===choice)setEffective(e);else setEffective(null);}}if(id===generation.current)setError('');}catch(e){if(id!==generation.current)return;clear();if(!(e instanceof ApiError&&e.status===401))setError(reason(e));}finally{if(id===generation.current)setLoading(false);else if(!selected.current)setLoading(false);}},[clear]);
+  useEffect(()=>{void refresh();return()=>{generation.current++;};},[refresh]);
+  useEffect(()=>{const update=()=>{setRoute(readRoute());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
+  useEffect(()=>{if(!session||busy)return;const focus=()=>{void refresh();};const timer=window.setInterval(focus,60000);window.addEventListener('focus',focus);window.addEventListener('online',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);};},[session,busy,refresh]);
+
+  async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);await refresh();if(readRoute()==='login')location.hash='/owner';}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
+  async function logout(){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.logout();clear();location.hash='/login';}catch(e){clear();setError('Sign-out not confirmed. '+reason(e));location.hash='/login';}finally{authBusy.current=false;setBusy(false);}}
+  async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id)setEffective(e);}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
+
+  const branch=branches.find(b=>b.branchId===branchId);
+  const admin=has(effective,'iam','admin');
+  const sales=businessEnabled&&!!effective?.features.some(f=>f.feature==='sales'&&f.enabled&&f.available);
+  const erp=businessEnabled&&!!effective?.features.some(f=>f.feature==='erp'&&f.enabled&&f.available);
+  const pos=sales&&has(effective,'sales','shift.read'), kitchen=sales&&has(effective,'sales','kitchen.read');
+  const fulfillmentAccess=sales&&['delivery-rates.read','delivery.read','booking-resources.read','booking.read'].some(a=>has(effective,'sales',a));
+  const deviceAccess=businessEnabled&&(admin||has(effective,'platform','device.pair'));
+  const erpAccess=erp&&!!effective?.permissions.some(p=>p.feature==='erp');
+  const reportsAccess=erp&&['stock_read','procurement_read','finance_read','journal_read'].some(a=>has(effective,'erp',a));
+  const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
+  const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
+
+  const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
+
+  // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
+  const visible=routes.filter(x=>
+    (!session&&x.id==='login')||
+    (session&&x.id==='pos'&&pos)||
+    (session&&x.id==='kitchen'&&kitchen)||
+    (session&&x.id==='fulfillment'&&fulfillmentAccess)||
+    (session&&x.id==='owner')||
+    (session&&x.id==='erp'&&erpAccess)||
+    (session&&x.id==='reports'&&reportsAccess)||
+    (session&&x.id==='people'&&peopleAccess)||
+    (session&&x.id==='documents'&&documentAccess)||
+    (session&&x.id==='devices'&&deviceAccess)||
+    (session&&admin&&x.id==='admin')||
+    (session&&setupAccess&&x.id==='setup')
+  );
+  const navGroups=['Daily service','Operations','Administration','System'].filter(g=>visible.some(x=>x.group===g));
+  const active=routes.find(x=>x.id===route);const restricted=route==='admin'&&!admin;
+
+  let view:ReactNode;
+  if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
+  else if(loading)view=<section className="panel" aria-busy="true">Checking session…</section>;
+  else if(!session)view=<Login onLogin={login} busy={busy} error={error}/>;
+  else if(route==='admin'&&branch&&effective&&!admin)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
+  else if(!branch||!effective)view=(
+    <section className="panel">
+      <h2>Branch access</h2>
+      <p>{error||(branches.length>0?'Choose an authorized branch below to load your effective permissions.':'No authorized branches are currently assigned to this account. Ask an administrator to review branch access.')}</p>
+      {branches.length>0&&(
+        <div className="form-stack" style={{maxWidth:'420px',marginBottom:'14px'}}>
+          <label>Authorized branch
+            <select aria-label="Choose authorized branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}>
+              <option value="" disabled>Select branch</option>
+              {branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+      <button type="button" className="secondary" onClick={()=>void refresh()}>Refresh access</button>
+    </section>
+  );
+  else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
+  else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={refresh} onError={onError}/>;
+  else if(route==='setup')view=<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
+  else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
+  else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
+  else if(Qualification&&businessEnabled&&((route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
+  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
+  else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
+  else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
+  else if(route==='devices')view=<Note title="Access denied">Device custody requires an available qualified workspace and current device or administration grant.</Note>;
+  else if(route==='unknown')view=<Note title="Page not found">No operation was attempted.</Note>;
+  else view=<Business route={route}/>;
+
+  return (
+    <div className="shell">
+      <a className="skip" href="#main" onClick={e=>{e.preventDefault();document.getElementById('main')?.focus();}}>Skip to content</a>
+      <header ref={headerRef} className="top">
+        <div className="top-left">
+          <button
+            ref={menuBtnRef}
+            type="button"
+            className="menu"
+            onClick={()=>setNav(v=>!v)}
+            aria-expanded={nav}
+            aria-controls="navigation"
+            aria-label={nav?'Close navigation menu':'Open navigation menu'}
+          >
+            Menu
+          </button>
+          <a className="brand" href={session?(pos?'#/pos':'#/owner'):'#/login'}>
+            <span className="mark" aria-hidden="true">C</span>
+            <span>Cafe <b>ERP</b><small>OPERATIONS WORKSPACE</small></span>
+          </a>
+        </div>
+        <div className="top-status">
+          {branch&&<span className="branch-chip">{branch.name}</span>}
+          <span className="pill">{session?session.displayName:'Unauthenticated'}</span>
+          {session&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>void logout()}>Sign out</button>}
+        </div>
+      </header>
+      {nav&&<div className="drawer-backdrop" aria-hidden="true" onClick={()=>closeNav(true)}/>}
+      <aside ref={asideRef} id="navigation" className={'sidebar '+(nav?'open':'')} aria-label="Workspace navigation">
+        <div className="drawer-head">
+          <strong>Navigation</strong>
+          <button ref={closeNavBtnRef} type="button" className="secondary compact-btn drawer-close" onClick={()=>closeNav(true)} aria-label="Close navigation menu">
+            Close
+          </button>
+        </div>
+        <div className="scope">
+          <small>BRANCH CONTEXT</small>
+          {session?(
+            <label>Authorized branch
+              <select aria-label="Authorized branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}>
+                <option value="" disabled>Select branch</option>
+                {branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}
+              </select>
+            </label>
+          ):<strong>No authenticated branch</strong>}
+        </div>
+        <nav aria-label="Authorized workspaces">
+          {navGroups.map(g=>(
+            <section key={g}>
+              <h2>{g}</h2>
+              {visible.filter(x=>x.group===g).map(x=>(
+                <a key={x.id} href={'#/'+x.id} aria-current={route===x.id?'page':undefined} onClick={()=>setNav(false)}>
+                  <span>{x.name}</span>
+                  <span aria-hidden="true">›</span>
+                </a>
+              ))}
+            </section>
+          ))}
+        </nav>
+        <footer>
+          <a href="#/status" className="footer-status" onClick={()=>setNav(false)}>System diagnostics</a>
+          <div>{operationalBuild?(operational?'Operational client · Online only · Delayed updates':'Operational HTTPS required'):'Online only · Offline disabled'}</div>
+        </footer>
+      </aside>
+      <main id="main" ref={mainRef} tabIndex={-1}>
+        <div className="breadcrumb">Cafe ERP / {active?.group??'Workspace'}</div>
+        {route!=='login'&&<div className="page-title"><h1>{active?.name??'Page not found'}</h1></div>}
+        {session&&error&&<div className="notice" role="alert">{error}</div>}
+        {view}
+      </main>
+    </div>
+  );
 }
