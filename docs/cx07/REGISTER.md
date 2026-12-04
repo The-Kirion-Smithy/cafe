@@ -36,9 +36,9 @@ Paths without a root prefix are under src/Cafe.Api/Modules, except Platform unde
 | R03-D18 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs; Sales | AR exists; credit prep entitlement not implemented |
 | R04-D01 | PARTIAL | Erp/Persistence/PostgresAgingAndTreasury.cs | Treasury methods exist; settlement schedule/fee policy pending |
 | R04-D02 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs | Clearing exists; assisted statement matching pending |
-| R04-D03 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs | Category/independent approval exists; limits/schedules pending |
+| R04-D03 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs; ExpenseAllowanceMigration.cs | Category, independent approval and configured daily/shift limits implemented; recurring schedules pending |
 | R04-D04 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Recurring preauthorization pending |
-| R04-D05 | PARTIAL | Sales/Persistence/SalesTransactions.cs; SalesExpenseRequests.cs | Actual cash movement/posting exists; allowance policy pending |
+| R04-D05 | PARTIAL | Sales/Persistence/SalesTransactions.cs; SalesExpenseRequests.cs | Allowance caps reserve request capacity; actual drawer movement alone posts cash/expense; business-day dynamic policy needs more coverage |
 | R04-D06 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Daily obligation handover and uniqueness pending |
 | R04-D07 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Opening float exists; verified incoming transfer pending |
 | R04-D08 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Drawer operations exist; full disposition lifecycle pending |

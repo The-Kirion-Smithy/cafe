@@ -8,6 +8,8 @@ public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody C
 public sealed record DecideExpenseRequest(Guid SourceId,Guid RequestId,long ShiftVersion,Guid? ApprovalId,bool Approve,string Reason);
 public sealed record WithdrawExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,string Reason);
 public sealed record ExpenseCategoryRow(Guid CategoryId,string Name,bool Retired);
+public sealed record PublishExpenseAllowance(Guid SourceId,Guid RevisionId,Guid CategoryId,string Scope,Guid? ExpectedRevisionId,long LimitCentavos,bool Enabled,string Reason);
+public sealed record ExpenseAllowanceRow(Guid CategoryId,string Scope,Guid RevisionId,long LimitCentavos,bool Enabled,string Reason);
 public sealed record ExpenseRequestRow(Guid RequestId,Guid CategoryId,string Category,Guid ShiftId,long ShiftVersion,Guid RequestedBy,long AmountCentavos,string Description,string EvidenceReference,string MovementReason,string State,Guid? ApprovalId,Guid? JournalId);
 
 public sealed partial class SalesTransactions
@@ -44,10 +46,42 @@ public sealed partial class SalesTransactions
             await s.Change("INSERT INTO sales_expense_category_retirement(branch_id,category_id,source_id,actor) VALUES(@b,@id,@source,@actor)",("id",Id(c.CategoryId)),("source",r.SourceId),("actor",s.Actor));
             return new{c.CategoryId,state="Retired"};
         },ct);
+    public Task<MutationOutcome> PublishExpenseAllowanceAsync(BranchScope scope,SalesRequest r,PublishExpenseAllowance c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"approve-cash-operation","expense-allowance",c.RevisionId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId&&c.LimitCentavos>0&&c.Scope is "Daily" or "Shift","Valid source-bound positive allowance required");
+            var prior=await s.Read("SELECT revision_id FROM sales_expense_allowance p WHERE branch_id=@b AND category_id=@category AND scope=@scope AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",x=>x.GetGuid(0),("category",Id(c.CategoryId)),("scope",c.Scope));
+            Must(prior.Count<=1&&(prior.Count==0?null:(Guid?)prior[0])==c.ExpectedRevisionId,"Allowance revision changed");
+            await s.Change("INSERT INTO sales_expense_allowance(branch_id,revision_id,prior_revision_id,category_id,scope,limit_centavos,enabled,reason,actor) VALUES(@b,@rev,@prior,@category,@scope,@limit,@enabled,@reason,@actor)",
+                ("rev",c.RevisionId),("prior",c.ExpectedRevisionId),("category",c.CategoryId),("scope",c.Scope),("limit",c.LimitCentavos),("enabled",c.Enabled),("reason",Bounded(c.Reason,160)),("actor",s.Actor));
+            return new{c.RevisionId,c.CategoryId,c.Scope};
+        },ct);
+    public Task<List<ExpenseAllowanceRow>> ExpenseAllowancesAsync(PlatformWork w,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
+        return new Sql(w,ct).Read("SELECT p.category_id,p.scope,p.revision_id,p.limit_centavos,p.enabled,p.reason FROM sales_expense_allowance p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) ORDER BY p.category_id,p.scope",
+            x=>new ExpenseAllowanceRow(x.GetGuid(0),x.GetString(1),x.GetGuid(2),x.GetInt64(3),x.GetBoolean(4),x.GetString(5)));
+    }
     public Task<MutationOutcome> SubmitExpenseRequestAsync(BranchScope scope,SalesRequest r,SubmitExpenseRequest c,CancellationToken ct=default)=>
         RunExpense(scope,r,"drawer-operation-complete","expense-request",c.RequestId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.AmountCentavos>0,"Source and positive amount required");
             var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);
+            // PlatformTransactions holds the branch lock; allowance and spend reads share that transaction.
+            var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+                x=>(Scope:x.GetString(0),Limit:x.GetInt64(1),Enabled:x.GetBoolean(2)),("category",Id(c.CategoryId)));
+            Must(allowances.Count==2&&allowances.All(x=>x.Enabled)&&allowances.Select(x=>x.Scope).Distinct().Count()==2,"Daily and shift expense allowances must both be configured and enabled");
+            foreach(var allowance in allowances)
+            {
+                var spent=await s.One("""
+                    SELECT COALESCE(sum(r.amount_centavos),0)::bigint FROM sales_expense_request r
+                    JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
+                    LEFT JOIN sales_expense_decision d ON d.branch_id=r.branch_id AND d.request_id=r.request_id AND d.kind IN ('Rejected','Withdrawn')
+                    LEFT JOIN sales_drawer_operation o ON o.branch_id=r.branch_id AND o.operation_id=r.request_id
+                    WHERE r.branch_id=@b AND r.category_id=@category AND sh.business_date=@day
+                      AND (@scope='Daily' OR r.shift_id=@shift) AND d.request_id IS NULL AND (o.operation_id IS NULL OR o.state<>'Cancelled')
+                    """,x=>x.GetInt64(0),("category",c.CategoryId),("day",sh.Day),("scope",allowance.Scope),("shift",sh.Id));
+                Must(spent<=allowance.Limit&&c.AmountCentavos<=allowance.Limit-spent,$"{allowance.Scope} expense allowance exceeded");
+            }
             Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id) OR EXISTS(SELECT 1 FROM sales_approval_context WHERE branch_id=@b AND operation_id=@id)",x=>x.GetBoolean(0),("id",c.RequestId)),"Expense submission must precede approval and physical intent");
             var category=await s.One("SELECT c.name FROM sales_expense_category c LEFT JOIN sales_expense_category_retirement r USING(branch_id,category_id) WHERE c.branch_id=@b AND c.category_id=@id AND r.category_id IS NULL",x=>x.GetString(0),("id",Id(c.CategoryId)));
             var description=Bounded(c.Description,160);var evidence=Bounded(c.EvidenceReference,160);
