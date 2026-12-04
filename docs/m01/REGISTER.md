@@ -1,47 +1,157 @@
-# OPERATIONFORGE — M01 Closure Ledger & Route-to-Action Map
+# OPERATIONFORGE — M01 Full-Scope Closure Register & Donor Compatibility Matrix
 
-- **Authority:** Kirch-Nairu (Issue #52, `#issuecomment-7417412548`)
-- **Executor:** Antigravity (M01, exclusive implementation custody)
-- **Independent Reviewer:** `@Kirion-Nox` (non-author; one whole-package review after frozen successor)
-- **Baseline:** PR #51, branch `forge/cafe-r1-cx07-codex-full-system`, parent HEAD `dca107ed57f17f0fec91b9a7879903ce0dfde27e`, tree `1e86cebcf14b23b1b87b791ce377afefe30ea018`
-- **Donor:** `cafe-yza-erp-prototype.zip` (SHA-256 `b5e9ae0e27347e398860a3a4fd34f3d77977ad9f2f5c1913c5664e5f01297439`), selective UI/UX & `<Dialog>` primitive donor only (zero new production dependencies; no Zustand simulator, seedData, fake PIN/role/branch switch, or client-side accounting/stock authority)
-- **Gates preserved:** BETA/production HOLD, I01 Platform restrictions (zero edits to `src/Cafe.Api/Platform/`), `standardUnitSubmissionQualified=false`, `StatutoryInvoicingEnabled=false`, `VatCalculationEnabled=false`, `cpa_validated=false`, no Kurt/VERIO field assignments.
-
----
-
-## 1. P0-B Concrete Integrity Defects Reproduced & Repaired
-
-| ID | Defect / Study Hypothesis | Source File & Repair | Verification |
-|---|---|---|---|
-| `M01-P0B-01` | `TransferTableOrderAsync` allowed transferring onto a `Reserved` destination table without checking `active_reservation_id`, silently overwriting an unrelated active reservation. | `src/Cafe.Api/Modules/Sales/Persistence/SalesReservationsAndTables.cs` — selects destination `active_reservation_id` and refuses transfer unless destination is `Available` with `active_reservation_id IS NULL` or `Reserved` for the exact same reservation. | PG17 `Cafe.Sales.Tests` (`m01-sales-final.trx`) |
-| `M01-P0B-02` | `UpdateCafeReservationAsync` allowed `Cancelled` / `NoShow` on a reservation linked to a `sales_booking` without checking undisposed `sales_booking_deposit` liabilities or unreleased `sales_booking_stock` commitments. | `src/Cafe.Api/Modules/Sales/Persistence/SalesReservationsAndTables.cs` — checks undisposed `sales_booking_deposit` and unreleased `sales_booking_stock` before allowing `Cancelled` or `NoShow` on a linked reservation. | PG17 `Cafe.Sales.Tests` (`m01-sales-final.trx`) |
-| `M01-P0B-03` | `CloseMonthlyPeriodAsync` only checked `state='Open'` (missing `state='Counted'` unresolved shifts) and allowed callers to bypass the check via `RequireAllShiftsClosed=false`. | `src/Cafe.Api/Modules/Erp/Persistence/PostgresStandardAccountingAndClose.cs` — checks `state IN ('Open', 'Counted')` and unconditionally blocks monthly close when unresolved shifts exist in the period. | PG17 `Cafe.Erp.Tests` (`m01-erp-final.trx`) |
-| `M01-P0B-04` | `RequestBalanceAdjustmentAsync` only checked that `OffsetAccountId` was active and not equal to `controlAcc`, allowing cash/clearing/AP/AR control accounts or wrong account classifications for non-cash balance adjustments, and did not verify open `erp_period` at request time. | `src/Cafe.Api/Modules/Erp/Persistence/PostgresArApTermsAndAdjustments.cs` — enforces non-control offset accounts, classification rules per `AdjustmentKind` (`BadDebtWriteOff` => `expense`, `SupplierCreditNote` => `expense`/`asset`/`income`, `NegotiatedSettlement` => `expense`/`income`), and open `erp_period` check at request time. | PG17 `Cafe.Erp.Tests` (`m01-erp-final.trx`) |
+- **Authority:** Issue #52, `#issuecomment-7417412548`, `#issuecomment-7419399933` (Full-Scope Delivery Correction).
+- **Executor:** Antigravity (M01, exclusive implementation custody). **Independent Reviewer:** `@Kirion-Nox` (non-author).
+- **Branch / PR:** PR #51 / `forge/cafe-r1-cx07-codex-full-system` (ancestry preserved from CX05 `e1344a62bf4d48f11e5c5a1c5f506811054a15f6` → CX08 `dca107ed` → M01 `db8652af` → current successor).
+- **Gates preserved:** BETA/production HOLD, I01 Platform restrictions (zero edits to `src/Cafe.Api/Platform/`), `standardUnitSubmissionQualified=false`, `cpa_validated=false`, `StatutoryInvoicingEnabled=false`, `VatCalculationEnabled=false`, zero Kurt/VERIO field assignments.
+- **Evidence legend:** `SOURCE-ONLY` | `DEV-PG17` (C# PG17 service tests) | `DEV-CONNECTED-HTTPS` (live HTTPS named-role Playwright + DB oracle) | `INDEPENDENT-REVIEWED` (`@Kirion-Nox` — currently 0).
 
 ---
 
-## 2. P0-C Operator Completeness & Selective Donor UI Integration
+## 1. Original 28 Decisions (`docs/CAFE-ERP-R1-CONTRACT.md`)
 
-| Operator Journey | Donor Primitive / Pattern | Real Backend Commands Wired | Profile / Grant Guard |
-|---|---|---|---|
-| Native `<dialog>` drawers & modals | `web/src/ui/Dialog.tsx` + `web/src/style.css` (right-hand drawer, subtle/blocking scrim, `closedby`, tactile button press) | Zero new npm dependencies; pure React 19 + CSS | All profiles |
-| Merchant settlement & clearing | Drawer in `web/src/features/owner.tsx` (`MerchantSettlementAndGovernancePanel`) | `merchant-settlement-prepare`, `merchant-settlement-decide` | Qualification + `erp:settle_document` / `erp:approve_finance` |
-| Historical clearing-first refunds | Drawer in `web/src/features/owner.tsx` | `historical-refund-request`, `historical-refund-decide` | Qualification + `erp:settle_document` / `erp:approve_finance` |
-| Controlled AP/AR adjustments & advances | Drawers + row actions in `web/src/features/owner.tsx` | `balance-adjustment-request`, `balance-adjustment-decide`, `party-advance-record` | Qualification + `erp:settle_document` / `erp:approve_finance` |
-| Monthly accounting period lifecycle | Drawer in `web/src/features/owner.tsx` | `monthly-period-open`, `monthly-period-close` | Qualification + `erp:approve_finance` |
-| Cafe table workspace & reservations | Drawers + row actions in `web/src/features/owner.tsx` | `cafe-table-upsert`, `cafe-table-status`, `cafe-reservation-create`, `cafe-reservation-update` | Qualification + `sales:register.manage` / `sales:booking-reserve` / `sales:booking-revise` / `sales:confirm-cart` |
-| External payroll working-hour export | Dynamic current-month date bounds (removed hardcoded December 2026) | `payroll-working-hours.csv`, `payroll-working-hours.xlsx` | Qualification + `erp:finance_read` |
+| # | Approved Requirement | Primary Source / Route | Profile / Grant | Status | Evidence Grade | Blocker / Remaining Dependency |
+|---|---|---|---|---|---|---|
+| D01 | Hybrid branch-local server with central owner visibility | `src/Cafe.Api/Platform/`; `web/src/features/owner.tsx`; `deploy/` | Operational + Qual | PARTIAL | DEV-CONNECTED-HTTPS | Branch-local server works; multi-branch central remote sync blocked by I01 (`R03-D08`) |
+| D02 | Individual disconnected terminals transact offline | `src/Cafe.Api/Platform/Sync`; `clients/Cafe.Native` | Platform / Native | BLOCKED | SOURCE-ONLY | Blocked by I01 (`R03-D01`..`D03`, `D06`) — offline disabled |
+| D03 | One company per installation, multiple branches | `src/Cafe.Api/Platform/IamEndpoints.cs`; `web/src/app.tsx` | All profiles | PRESENT | DEV-CONNECTED-HTTPS | Multi-branch scope verified; central multi-host sync I01-blocked |
+| D04 | Native Windows, Android and web applications | `web/`; `clients/Cafe.Native/` | Web + MAUI | PARTIAL | DEV-CONNECTED-HTTPS | Web verified; Android test-signed APK & Windows portable built from exact SHA; production signing & physical hardware separate |
+| D05 | Configurable drawer custody per branch; individual default | `SalesTransactions.cs`; `SalesOpeningFunding.cs`; `web/src/features/pos.tsx` | Qual + Oper (`sales:open`) | PRESENT | DEV-CONNECTED-HTTPS | Individual custody enforced; cross-terminal offline transfer I01-blocked |
+| D06 | Blind closing count; supervisor approval for discrepancies | `CashierShift.cs`; `SalesClosingDisposition.cs`; `web/src/features/pos.tsx` (PH denom helper) | Qual + Oper (`sales:count`/`approve-close`) | PRESENT | DEV-CONNECTED-HTTPS | Online blind count + discrepancy investigation verified; local offline count I01-blocked |
+| D07 | Always pay before preparation | `SalesTransactions.cs`; `SalesPricingDiscountsAndCreditPrep.cs`; `web/src/features/kitchen.tsx` | Qual + Oper (`sales:prepare`) | PRESENT | DEV-CONNECTED-HTTPS | Paid-before-prep enforced; branch-configurable credit prep (`R03-D18`) separately gated |
+| D08 | Manager approval for every refund and void | `PostgresErpMixedReversal.cs`; `PostgresHistoricalRefundAndReturn.cs`; `web/src/features/owner.tsx` | Qual + Oper (`erp:approve_finance`) | PRESENT | DEV-CONNECTED-HTTPS | Dual custody enforced in C# & DB constraints |
+| D09 | Named account with optional individual quick PIN unlock | `src/Cafe.Api/Platform/IamEndpoints.cs`; `web/src/admin.tsx` | All profiles | PARTIAL | DEV-CONNECTED-HTTPS | Named sessions verified; quick PIN step-up changes restricted by I01 (`R03-D12`/`D13`) |
+| D10 | Moving weighted average inventory costing | `PostgresErpTransactions.cs`; `PostgresErpStockOperations.cs` | Qual (`erp:execute`/`stock_manage`) | PRESENT | DEV-PG17 | Verified on PG17; CPA accounting-basis sign-off separate |
+| D11 | Insufficient stock blocks by default; configurable override | `SalesTransactions.cs`; `PostgresErpTransactions.cs` | Qual + Oper | PARTIAL | DEV-PG17 | Strict block active; negative-stock override disabled pending CPA costing policy (`R03-D17`) |
+| D12 | Reserve on confirmed order; consume at preparation start | `SalesTransactions.cs`; `PostgresErpTransactions.cs` | Qual + Oper | PRESENT | DEV-CONNECTED-HTTPS | Verified in PG17 & connected browser tests |
+| D13 | Configurable direct purchasing or PR → PO → RR → AP | `PostgresErpProcurement.cs`; `PostgresInventoryProcurementGovernance.cs`; `web/src/features/inventory.tsx` | Qual (`erp:purchase_*`) | PRESENT | DEV-CONNECTED-HTTPS | Both formal & direct purchasing wired and PG17-verified |
+| D14 | Ingredients, recipes, packaged goods, units, lots & expiry | `PostgresErpCatalog.cs`; `PostgresErpStockLots.cs`; `web/src/features/inventory.tsx` | Qual (`erp:stock_*`/`catalog_*`) | PARTIAL | DEV-CONNECTED-HTTPS | Base units & purchasing units verified; `standardUnitSubmissionQualified=false` gate preserved |
+| D15 | Full double-entry accounting with automatic operational postings | `PostgresErpTransactions.cs`; `PostgresStandardAccountingAndClose.cs` | Qual (`erp:journal_read`/`approve_finance`) | PRESENT | DEV-PG17 | Balanced journals & period locks verified; `cpa_validated=false` |
+| D16 | Configurable accounting basis subject to professional validation | `PostgresStandardAccountingAndClose.cs` | Qual | BLOCKED (CPA) | DEV-PG17 | CPA validation required before external/statutory reliance |
+| D17 | Manual electronic payment evidence & reconciliation | `SalesTransactions.cs`; `PostgresMerchantSettlement.cs`; `web/src/features/owner.tsx` | Qual + Oper (`sales:evidence-*`/`erp:settle_document`) | PRESENT | DEV-CONNECTED-HTTPS | Clearing-only payment confirm + assisted batch reconciliation wired |
+| D18 | Customer credit optional per branch, limits & approval | `PostgresErpFinance.cs`; `PostgresArApTermsAndAdjustments.cs`; `web/src/features/owner.tsx` | Qual (`erp:ar_originate`/`approve_finance`) | PRESENT | DEV-PG17 | Credit limits, terms, overdue block & exceptions implemented & wired |
+| D19 | Philippine non-VAT-only businesses | `PostgresStandardAccountingAndClose.cs`; `web/src/ui/ReceiptPreviewModal.tsx` | All profiles | PRESENT | DEV-CONNECTED-HTTPS | Non-VAT enforced; `StatutoryInvoicingEnabled=false`; BIR gate preserved |
+| D20 | Premium enterprise workspace with dedicated touch-first POS | `web/src/app.tsx`; `web/src/features/pos.tsx`; `web/src/ui/Dialog.tsx`; `web/src/style.css` | All profiles | PRESENT | DEV-CONNECTED-HTTPS | Touch-first POS, native `<dialog>` drawers, 58/80mm preview, 320px/tablet/desktop verified; Jane UX acceptance separate |
+| D21 | Company defaults + branch overrides + role permissions | `PostgresNonStockAndPolicies.cs`; `web/src/features/owner.tsx`; `web/src/admin.tsx` | Qual (`erp:stock_setup`/`approve_finance`) | PRESENT | DEV-PG17 | Optimistic revision locks & central company locks implemented; multi-host sync I01-blocked |
+| D22 | Modules independently configurable with safe dependencies | `src/Cafe.Api/Platform/IamEndpoints.cs` | Platform | PARTIAL | DEV-CONNECTED-HTTPS | Per-branch module toggle exists; offline wind-down guard I01-blocked (`R03-D15`) |
+| D23 | Real-time branch, cashier, financial & inventory drilldown | `web/src/features/reports.tsx`; `web/src/features/owner.tsx` | Qual (`erp:finance_read`/`journal_read`) | PRESENT | DEV-CONNECTED-HTTPS | Trial balance, P&L, balance sheet, GL drilldown, CSV/XLSX/PDF exports verified |
+| D24 | Thermal 58/80mm and A4/PDF; configurable printers | `Cafe.Printing`; `SalesShiftCloseThermalPrinting.cs`; `web/src/ui/ReceiptPreviewModal.tsx` | Qual + Native | PARTIAL | DEV-PG17 | Software queue, 58/80mm preview, HTML/PDF exports verified; physical printer hardware acceptance separate |
+| D25–D28 | Forge process / lease / qualification discipline | `docs/m01/REGISTER.md`; Issue #52 | Governance | PRESENT | SOURCE-ONLY | Exclusive M01 custody, no main merge, BETA/production HOLD preserved |
 
 ---
 
-## 3. Denominators & Evidence Summary
+## 2. All 53 Approved Decisions (`R03-D01`..`D18`, `R04-D01`..`D35` incl. A01 12 Decisions)
 
-- **53 Approved Decisions (`R03-D01`..`D18`, `R04-D01`..`D35`, incl. A01 12 decisions):**
-  - 43 eligible decisions implemented and developer-tested on PG17 (`Cafe.Erp.Tests`, `Cafe.Sales.Tests`, `Cafe.Printing.Tests`, Web unit + Playwright browser).
-  - 10 I01-blocked decisions (`R03-D01`, `D02`, `D03`, `D06`, `D08`, `D11`, `D13`, `D15`, `D16`, `D17`) remain explicitly disabled/blocked without circumvention.
-  - 0 independently accepted by `@Kirion-Nox` (pending Nox whole-package review).
-- **External / Non-Author Gates (Unchanged, HOLD preserved):**
-  - I01 Platform / offline sync / device custody authority
-  - CPA accounting-basis & BIR statutory/fiscal validation (`cpa_validated=false`, `StatutoryInvoicingEnabled=false`)
-  - Physical thermal printer, Android/Windows signing secrets, and Kurt/VERIO field acceptance
-  - Jane human-centered UX/UAT and `@Kirion-Nox` independent acceptance review
+| ID | Summary | Source & API Route | Profile / Grant | Status | Evidence Grade | Remaining Blocker / Note |
+|---|---|---|---|---|---|---|
+| R03-D01 | Offline transaction store | `Platform/Sync`; `clients/Cafe.Native` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D02 | Offline number/stock allocation | `Platform`; `SalesTransactions.cs` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D03 | Expiring offline authorization | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D04 | Thermal print dispatch & recovery | `SalesShiftCloseThermalPrinting.cs`; `web/src/features/pos.tsx` (`customer-receipt-print`, `kitchen-ticket-print`) | Qual + Native | PARTIAL | DEV-PG17 | Connected software queue verified; offline dispatch I01-blocked; physical printer separate |
+| R03-D05 | Blind close count | `CashierShift.cs`; `web/src/features/pos.tsx` (PH denom grid) | Qual + Oper (`sales:count`) | PARTIAL | DEV-CONNECTED-HTTPS | Online blind count verified; local offline count I01-blocked |
+| R03-D06 | Offline admission & replay | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D07 | Branch reporting & freshness | `web/src/features/owner.tsx`; `web/src/features/reports.tsx` | Qual (`sales:report.read`/`erp:finance_read`) | PARTIAL | DEV-CONNECTED-HTTPS | Local branch reports verified; central multi-host sync I01-blocked |
+| R03-D08 | Central remote authority/sync | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D09 | Company defaults, branch overrides & central locks | `PostgresNonStockAndPolicies.cs`; `ErpWorkspace.cs` (`branch-policy`, `company-policy-default`); `owner.tsx` | Qual (`erp:stock_setup`/`approve_finance`) | PARTIAL | DEV-PG17 | Local policy overrides & central locks verified; multi-host sync I01-blocked |
+| R03-D10 | Optimistic revision conflict refusal | `PostgresNonStockAndPolicies.cs` (`ExpectedRevisionId`) | Qual (`erp:stock_setup`) | PARTIAL | DEV-PG17 | Single-host optimistic locking verified; multi-host sync I01-blocked |
+| R03-D11 | Device custody transfer | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D12 | Named accounts & PIN policy | `Platform/IamEndpoints.cs`; `web/src/admin.tsx` | All profiles | PARTIAL | DEV-CONNECTED-HTTPS | Named accounts/sessions verified; PIN step-up restricted by I01 |
+| R03-D13 | Offline role/session step-up | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D14 | Role & branch grant authority | `Platform/IamEndpoints.cs`; `web/src/admin.tsx` | All profiles | PARTIAL | DEV-CONNECTED-HTTPS | Existing IAM authority verified; Platform role edits I01-restricted |
+| R03-D15 | Module wind-down guard | `Platform` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform authority |
+| R03-D16 | Restricted costing projection | `Platform/OperatorProjections.cs`; `Sales` | Platform | BLOCKED | SOURCE-ONLY | I01 Platform & CPA costing gate |
+| R03-D17 | Provisional adjustment policy | `PostgresErpTransactions.cs` | Qual | BLOCKED | SOURCE-ONLY | CPA-validated policy absent |
+| R03-D18 | Approved customer credit prep entitlement | `SalesPricingDiscountsAndCreditPrep.cs`; `ErpWorkspace.cs` (`credit-prep-policy`, `credit-prep-authorize`) | Qual (`sales:approve-cash-operation`) | PARTIAL | DEV-PG17 | Backend PG17 verified; operational allowlist promotion pending TA |
+| R04-D01 | Channel-scoped merchant settlement policies | `PostgresMerchantSettlement.cs`; `owner.tsx` (`merchant-settlement-policies`) | Qual (`erp:finance_read`/`approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | Backend PG17 + live UI verified; operational allowlist promotion pending |
+| R04-D02 | Assisted clearing queue & settlement batches | `PostgresMerchantSettlement.cs`; `owner.tsx` (`merchant-settlement-prepare` checkbox picker + `merchant-settlement-decide`) | Qual (`erp:settle_document`/`approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | Zero-UUID picker wired; PG17 verified |
+| R04-D03 | Expense categories, risk & daily/shift/tx caps | `SalesExpenseRequests.cs`; `web/src/qualification-shared.tsx` | Qual (`sales:approve-cash-operation`) | PARTIAL | DEV-PG17 | Backend PG17 verified |
+| R04-D04 | Preauthorized recurring daily schedules | `SalesExpenseRequests.cs` | Qual (`sales:approve-cash-operation`) | PARTIAL | DEV-PG17 | Explicit cashier execution enforced; never auto-disbursed |
+| R04-D05 | Allowance reserve vs actual drawer posting | `SalesTransactions.cs`; `SalesExpenseRequests.cs` | Qual (`sales:drawer-operation-*`) | PARTIAL | DEV-PG17 | Single physical/GL posting verified |
+| R04-D06 | Shift handover (daily expense + non-expense) | `SalesDailyExpenseHandover.cs`; `SalesShiftObligationHandover.cs`; `web/src/features/pos.tsx` (`shift-obligation-handover`/`assume`) | Qual (`sales:close`/`confirm-cart`) | PARTIAL | DEV-PG17 | Both daily expense AND M01 non-expense obligation handover (ParkedDraft/TableOccupancy/PendingEvidenceReview) PG17-tested & wired |
+| R04-D07 | Hybrid opening funding | `SalesOpeningFunding.cs`; `web/src/features/pos.tsx` | Qual (`sales:open`) | PARTIAL | DEV-PG17 | FixedFloat/PriorShiftTransfer/Hybrid PG17-verified |
+| R04-D08 | Four closing disposition modes | `SalesClosingDisposition.cs` | Qual (`sales:close`) | PARTIAL | DEV-PG17 | All 4 modes + DB triggers PG17-verified |
+| R04-D09 | Discrepancy thresholds & supervisor investigation | `SalesClosingDisposition.cs` | Qual (`sales:approve-close`) | PARTIAL | DEV-PG17 | C# + DB trigger PG17-verified |
+| R04-D10 | Unresolved physical movement & obligation fence | `SalesTransactions.cs`; `SalesDailyExpenseHandover.cs`; `SalesShiftObligationHandover.cs` | Qual (`sales:close`) | PARTIAL | DEV-PG17 | Online obligations fenced; offline reconciliation I01-blocked |
+| R04-D11 | Historical refunds with explicit cash funding | `PostgresHistoricalRefundAndReturn.cs`; `owner.tsx` (`historical-refund-request` order picker + `decide`) | Qual (`erp:settle_document`/`approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + zero-UUID order picker wired |
+| R04-D12 | Strict original payment channel only | `PostgresHistoricalRefundAndReturn.cs` (`CHECK(refund_channel=original_channel)`) | Qual | PARTIAL | DEV-PG17 | Enforced in C# + DB CHECK |
+| R04-D13 | Clearing-first partial mixed-tender allocation | `PostgresHistoricalRefundAndReturn.cs` | Qual | PARTIAL | DEV-PG17 | Verified `600 cash + 400 GCash`, refund `500` => `400 GCash + 100 cash` |
+| R04-D14 | Condition-based physical return recovery | `PostgresHistoricalRefundAndReturn.cs` (`return-recovery`, `approve-return-recovery`) | Qual (`erp:stock_manage`/`approve_finance`) | PARTIAL | DEV-PG17 | Recipe ingredient auto-recovery blocked in C# & DB |
+| R04-D15 | Multi-type discount rules & approval limits | `SalesPricingDiscountsAndCreditPrep.cs` (`discount-rule`, `discount-approval`) | Qual | PARTIAL | DEV-PG17 | PG17 verified |
+| R04-D16 | Discount stacking governance & min price | `SalesPricingDiscountsAndCreditPrep.cs` (`discount-governance`) | Qual | PARTIAL | DEV-PG17 | Statutory fiscal validation separately gated |
+| R04-D17 | Scheduled price hierarchy & order snapshots | `SalesPricingDiscountsAndCreditPrep.cs`; `owner.tsx` (`price-schedule` drawer with menu picker) | Qual (`sales:approve-cash-operation`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + menu picker drawer wired |
+| R04-D18 | Stock adjustment thresholds & investigation | `PostgresInventoryProcurementGovernance.cs` (`stock-adjustment-policy`, `stock-discrepancy-investigation`) | Qual (`erp:approve_finance`) | PARTIAL | DEV-PG17 | PG17 verified |
+| R04-D19 | Full/selective/continuous cycle counts + freeze | `PostgresInventoryProcurementGovernance.cs`; `inventory.tsx` (`cycle-count-start`/`close`) | Qual (`erp:stock_manage`/`approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + UI panel wired in `inventory.tsx` |
+| R04-D20 | Consumption/lead-time replenishment | `PostgresReplenishment.cs`; `inventory.tsx` (`Replenishment`) | Qual (`erp:stock_read`/`stock_setup`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + UI wired |
+| R04-D21 | Direct vs formal procurement threshold | `PostgresInventoryProcurementGovernance.cs`; `inventory.tsx` (`direct-purchase` panel) | Qual (`erp:purchase_receive`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + UI wired in `inventory.tsx` |
+| R04-D22 | Partial delivery qty/price variance tolerances | `PostgresInventoryProcurementGovernance.cs` (`receive-order-variance`, `approve-receiving-variance`) | Qual (`erp:purchase_receive`/`approve_purchase`) | PARTIAL | DEV-PG17 | PG17 verified |
+| R04-D23 | Three-way match & PPV exception approval | `PostgresInventoryProcurementGovernance.cs` (`match-invoice-three-way`, `approve-three-way-exception`) | Qual (`erp:ap_invoice`/`approve_finance`) | PARTIAL | DEV-PG17 | C# + DB trigger PG17-verified |
+| R04-D24 | Assisted AP/AR allocation & party advances | `PostgresArApTermsAndAdjustments.cs`; `owner.tsx` (`allocate-assisted` with party picker) | Qual (`erp:settle_document`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + zero-UUID party picker wired |
+| R04-D25 | Party credit limits, terms, grace & overdue exceptions | `PostgresArApTermsAndAdjustments.cs`; `owner.tsx` (`party-credit-terms` with party picker) | Qual (`erp:approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | PG17 verified + zero-UUID party picker wired |
+| R04-D26 | Controlled AP/AR balance adjustments | `PostgresArApTermsAndAdjustments.cs`; `owner.tsx` (`balance-adjustment-request`/`decide` with doc & non-control account pickers) | Qual (`erp:settle_document`/`approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | M01-P0B-04 control-account/classification/closed-period guard PG17-tested + zero-UUID pickers wired |
+| R04-D27 | Fixed standard cafe CoA & approved posting rules | `PostgresStandardAccountingAndClose.cs`; `owner.tsx` (`standard-accounting-provision`) | Qual (`erp:approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | M01 existing-map approval verification PG17-tested; `cpa_validated=false` (CPA sign-off required for equity/opening capital) |
+| R04-D28 | Monthly accounting period open & close | `PostgresStandardAccountingAndClose.cs`; `owner.tsx` (`accounting-periods`, `monthly-period-open`/`close` period picker) | Qual (`erp:approve_finance`) | PARTIAL | DEV-CONNECTED-HTTPS | M01-P0B-03 unconditional Open+Counted shift guard PG17-tested + zero-UUID period picker wired |
+| R04-D29 | Internal-only accounting & gated statutory invoicing | `PostgresStandardAccountingAndClose.cs`; `owner.tsx`; `ReceiptPreviewModal.tsx` | All profiles | PARTIAL | DEV-CONNECTED-HTTPS | Statutory invoice strictly refused server-side |
+| R04-D30 | Practical cafe reservations | `SalesReservationsAndTables.cs`; `owner.tsx` (`cafe-reservation`, `cafe-reservation-update` with table picker) | Qual (`sales:booking-reserve`/`booking-revise`) | PARTIAL | DEV-CONNECTED-HTTPS | Fixed route name + table picker + PG17 verified |
+| R04-D31 | Simple table workspace, transfers & bill splitting | `SalesReservationsAndTables.cs`; `owner.tsx` (`cafe-table`, `cafe-table-status`, `cafe-table-transfer` pickers) | Qual (`sales:booking-revise`/`confirm-cart`) | PARTIAL | DEV-CONNECTED-HTTPS | M01-P0B-01 destination active-reservation guard PG17-tested + transfer drawer wired |
+| R04-D32 | Booking deposits, stock commitments & cancel guard | `SalesBookingDeposits.cs`; `SalesBookingStock.cs`; `SalesReservationsAndTables.cs`; `fulfillment.tsx` | Qual (`sales:booking-*`/`erp:approve_finance`) | PARTIAL | DEV-PG17 | M01-P0B-02 linked deposit/stock cancellation guard PG17-tested |
+| R04-D33 | Employee profiles, rosters, attendance & corrections | `Platform/PeopleDocuments.cs`; `web/src/people-documents.tsx` | Qual + Oper (`people:*`) | PARTIAL | DEV-CONNECTED-HTTPS | Existing Platform tables reused with zero Platform edits |
+| R04-D34 | External payroll working-hour CSV/XLSX exports | `PostgresPayrollExports.cs`; `owner.tsx` (dynamic current-month bounds) | Qual (`erp:finance_read`) | PARTIAL | DEV-CONNECTED-HTTPS | `PayrollCalculationPerformed=false` enforced; hardcoded Dec 2026 removed |
+| R04-D35 | Distinct-but-linked attendance & drawer custody | `SalesAttendanceCustodyLink.cs` | Qual (`sales:open`/`close`) | PARTIAL | DEV-PG17 | Attendance alone never grants or closes drawer custody |
+
+---
+
+## 3. Donor Prototype Compatibility Matrix (`cafe-yza-erp-prototype.zip`, 25 Modules)
+
+| Donor Module (`src/modules/...`) | Target Real Frontend File | Backend Contract Compatibility | Adapted in M01 | Excluded Simulator Logic |
+|---|---|---|---|---|
+| `design-system/primitives/Dialog.tsx` + `tokens.css` | `web/src/ui/Dialog.tsx`, `web/src/style.css` | 100% compatible (re-authored zero-dep CSS + native `<dialog>`) | YES — right-hand drawers, blocking modals, tactile press | Tailwind v4, `lucide-react`, `motion` |
+| `app/components/ReceiptPreviewModal.tsx` | `web/src/ui/ReceiptPreviewModal.tsx` | Compatible with `sales/orders` + `erp/customer-receipt-print` / `kitchen-ticket-print` | YES — 58mm/80mm preview + Non-VAT disclaimer + native queue | Simulated browser print success |
+| `dashboard/OwnerDashboardPage.tsx` | `web/src/features/owner.tsx` | Uses live `sales/report`, `close-queue`, `setup-readiness` | Selective — role-routed tabs preserved | Walkthrough simulator buttons, fake KPIs |
+| `sales/PosPage.tsx` | `web/src/features/pos.tsx` | Real `sales/menu`, `confirm-cart`, `cash-intent/complete`, `evidence-submit`, `count`, `close` | YES — 2-col PH denomination blind-count grid + receipt preview + handover | `useErpStore`, localStorage cart authority, fake shift unlock |
+| `sales/KdsPage.tsx` | `web/src/features/kitchen.tsx` | Real `sales/kitchen-queue`, `kitchen-ack`, `prepare`, `ready`, `erp/kitchen-stations` | Preserved existing real 3-state KDS + station filter (zero prices) | Simulated FEFO client stock deduction |
+| `sales/TablesReservationsPage.tsx` | `web/src/features/owner.tsx`, `fulfillment.tsx` | Real `cafe-tables`, `cafe-table`, `cafe-table-status`, `cafe-table-transfer`, `cafe-reservations`, `cafe-reservation`, `cafe-reservation-update` | YES — table upsert/status/transfer + reservation create/confirm/seat/cancel with pickers | Donor floor-plan canvas (explicitly excluded by #52) |
+| `sales/DeliveryEventsPage.tsx` | `web/src/features/fulfillment.tsx` | Real `delivery-rates`, `delivery-status`, `booking-resources`, `booking-deposits`, `booking-stock` | Preserved existing real fulfillment workspace | Simulated events store |
+| `sales/OrdersRefundsPage.tsx` | `web/src/features/owner.tsx`, `pos.tsx` | Real `mixed-reversal-candidates`, `historical-refund-request`, `historical-refund-decide` | YES — order-picker historical refund drawer | Client-side refund math |
+| `sales/MenuDiscountsPage.tsx` | `web/src/features/inventory.tsx`, `owner.tsx` | Real `catalog-variant`, `menu-labels`, `menu-modifiers`, `price-schedule`, `discount-rule` | YES — price schedule drawer with real menu picker | Client-side discount calculation |
+| `inventory/RecipesPage.tsx` | `web/src/features/inventory.tsx` | Real `erp/recipes`, `recipe-version`, `sales/recipe-bindings` | Preserved existing immutable recipe versioning & demand projection | Client-side costing |
+| `inventory/InventoryPage.tsx` | `web/src/features/inventory.tsx` | Real `erp/stock`, `stock-lots`, `stock-operations` | Preserved existing physical/reserved/allocated/available & lots | Simulated stock transfers |
+| `inventory/CountsReplenishmentPage.tsx` | `web/src/features/inventory.tsx` | Real `erp/cycle-counts`, `cycle-count-start`/`close`, `replenishment`, `replenishment-policy` | YES — Cycle Count panel wired in `inventory.tsx` | Client-side count variance posting |
+| `inventory/ProcurementPage.tsx` | `web/src/features/inventory.tsx` | Real `purchase-requests`, `purchase-orders`, `receiving-reports`, `purchase-batches`, `direct-purchase` | YES — Direct Purchase panel wired in `inventory.tsx` | Client-side AP generation |
+| `finance/ShiftsDrawerPage.tsx` | `web/src/features/pos.tsx`, `owner.tsx` | Real `sales/current-shift`, `opening-float-policies`, `closing-disposition-policies`, `shift-obligation-handovers` | YES — PH denomination grid + non-expense shift handover panel | Fake supervisor PIN modal |
+| `finance/ExpensesAllowancesPage.tsx` | `web/src/qualification-shared.tsx`, `pos.tsx`, `owner.tsx` | Real `expense-categories`, `expense-requests`, `expense-decision`, `closing-daily-expenses` | Preserved existing real request/approval/handover panels | Simulated allowance balance |
+| `finance/TreasuryClearingPage.tsx` | `web/src/features/owner.tsx` | Real `merchant-settlement-policies`, `merchant-clearing-queue`, `merchant-settlement-batches`, `merchant-settlement-prepare`/`decide` | YES — checkbox clearing-tender batch drawer | Client-side fee calculation authority |
+| `finance/AccountsPayablePage.tsx` | `web/src/features/inventory.tsx`, `owner.tsx` | Real `documents`, `allocate`, `allocate-assisted`, `disbursements`, `balance-adjustment-request` | YES — Assisted oldest-first allocation & balance adjustment drawers | Client-side AP aging |
+| `finance/AccountsReceivablePage.tsx` | `web/src/features/owner.tsx`, `qualification-shared.tsx` | Real `credit-requests`, `credit-invoices`, `allocate-assisted`, `party-credit-terms`, `party-advances` | YES — Assisted AR allocation & party credit terms drawers | Client-side credit override |
+| `finance/AccountingStatementsPage.tsx` | `web/src/features/reports.tsx`, `owner.tsx` | Real `standard-accounting-profile`, `trial-balance`, `income-statement`, `financial-position`, `general-ledger`, `accounting-periods`, `monthly-period-open`/`close` | YES — Open period selector for monthly close + standard CoA + CSV/XLSX/PDF reports | Client-side journal engine |
+| `admin/EmployeesPage.tsx` | `web/src/people-documents.tsx`, `owner.tsx` | Real `people/*`, `payroll-working-hours.csv`/`.xlsx` | YES — dynamic current-month payroll date bounds | Mock payroll math |
+| `admin/PermissionsPage.tsx` | `web/src/admin.tsx` | Real `api/v1/iam/*` named accounts & branch role grants | Preserved server-authoritative IAM admin | Fake `ROLE_HOME_PATH` switcher |
+| `admin/SettingsBranchesPage.tsx` | `web/src/features/owner.tsx` | Real `branch-policies`, `branch-policy`, `branch-policy-history` | Preserved versioned branch policies & central lock display | Client-side policy overrides |
+| `admin/OnboardingImportPage.tsx` | `web/src/features/onboarding.tsx`, `web/src/app.tsx` (`#/setup`) | Real `setup-readiness`, `onboarding-import-dry-run`, `onboarding-import-commit` | YES — Full guided readiness + CSV dry-run + Skip/Update/Reject commit wizard | Simulated localStorage import |
+| `platform/DocumentsPrintingPage.tsx` | `web/src/people-documents.tsx`, `web/src/ui/PrintControls.tsx`, `pos.tsx` | Real `documents/*`, `thermal-print-jobs`, `order-prints`, `customer-receipt-print`, `kitchen-ticket-print` | YES — 58mm/80mm preview + native order thermal queue triggers | Simulated printer status |
+| `platform/OfflineSyncDevicesPage.tsx`, `AuditBackupsPage.tsx`, `ComplianceQaPage.tsx` | `web/src/features/devices.tsx`, `owner.tsx`, `app.tsx` (`#/status`) | Real `devices/*`, `fiscal-compliance-status`, `/health/live`, `/health/ready` | Preserved honest disabled offline notice & fiscal gate display | Simulated outage, simulated backup/restore, fake UAT matrix |
+
+---
+
+## 4. M01-P0B Defect & Regression Closure Table
+
+| Defect ID | Description | Repaired Source | Targeted PG17 Regression Test | TRX Receipt |
+|---|---|---|---|---|
+| `M01-P0B-01` | `TransferTableOrderAsync` could overwrite an unrelated active reservation on a `Reserved` destination table | `SalesReservationsAndTables.cs` | `M01_P0B_01_and_02_refuse_unrelated_reservation_overwrite_and_linked_booking_cancellation_with_deposits_or_stock` | `m01-phase1-sales-pass.trx` |
+| `M01-P0B-02` | `UpdateCafeReservationAsync` allowed `Cancelled`/`NoShow` with undisposed booking deposits or unreleased committed stock | `SalesReservationsAndTables.cs` | `M01_P0B_01_and_02_refuse_unrelated_reservation_overwrite_and_linked_booking_cancellation_with_deposits_or_stock` | `m01-phase1-sales-pass.trx` |
+| `M01-P0B-03` | `CloseMonthlyPeriodAsync` missed `Counted` shifts and allowed `RequireAllShiftsClosed=false` bypass | `PostgresStandardAccountingAndClose.cs` | `M01_P0B_03_monthly_close_refuses_counted_shifts_unconditionally_and_verifies_existing_posting_maps` | `m01-phase1-erp.trx` |
+| `M01-P0B-04` | `RequestBalanceAdjustmentAsync` lacked control-account, account-classification, and open-period validation | `PostgresArApTermsAndAdjustments.cs` | `M01_P0B_04_balance_adjustment_refuses_control_accounts_wrong_classifications_and_closed_periods` | `m01-phase1-erp.trx` |
+| `M01-P0B-05` | `ProvisionStandardCafeAccountingAsync` did not verify existing `erp_posting_map` rows were approved & active | `PostgresStandardAccountingAndClose.cs` | `M01_P0B_03_monthly_close_refuses_counted_shifts_unconditionally_and_verifies_existing_posting_maps` | `m01-phase1-erp.trx` |
+| `M01-ORIG-38` | Original #38 CSV Onboarding Import (dry-run, duplicate resolution `Skip`/`Update`/`Reject`, idempotent commit) absent | `PostgresOnboardingImport.cs`, `ErpWorkspace.cs`, `web/src/features/onboarding.tsx` | `M01_Onboarding_csv_import_dry_run_duplicate_resolution_and_idempotent_commit` | `m01-phase1-erp.trx` |
+| `M01-R04-D06` | Non-expense shift obligation handover (`ParkedDraft`, `TableOccupancy`, `PendingEvidenceReview`) absent | `ShiftObligationHandoverMigration.cs`, `SalesShiftObligationHandover.cs`, `web/src/features/pos.tsx` | `M01_Non_expense_shift_obligation_handover_preserves_lineage_fences_duplicates_and_transfers_to_successor_shift` | `m01-phase1-sales-pass.trx` |
+
+---
+
+## 5. Original Issues #1–#40, Track Z #45 & R01–R06 Scope Reconciliation
+
+- **Issues #1–#20 (Core Platform, IAM, Branch/Device Custody, POS/Shift/Cash/Kitchen):** Implemented across `Platform/` (frozen under I01), `Sales/`, `web/src/app.tsx`, `admin.tsx`, `pos.tsx`, `kitchen.tsx`, `devices.tsx`. Online journeys verified; offline sync/PIN-step-up blocked by I01.
+- **Issues #21–#32 (Inventory, MWA Costing, Recipes, Lots, Replenishment, Procurement, AP/AR, GL/Accounting, Reports, Bookings/Tables):** Implemented across `Erp/`, `Sales/`, `inventory.tsx`, `owner.tsx`, `reports.tsx`, `fulfillment.tsx`. Standard-unit submission gate (`standardUnitSubmissionQualified=false`) and CPA/BIR gates preserved.
+- **Issue #33 (Offline Disconnected Terminal Sales):** Explicitly **BLOCKED** by I01 (`R03-D01`..`D03`, `D06`); offline disabled cleanly without bypass.
+- **Issues #34–#37 (People/Attendance/Payroll Export, Internal Documents, Thermal Printing, Recovery/Backup):** Software implementations verified (`people-documents.tsx`, `Cafe.Printing`, `ReceiptPreviewModal.tsx`, `deploy/database-recovery.sh`); physical printer & signed native hardware acceptance remain external.
+- **Issue #38 (First-Run Onboarding & CSV Import):** Implemented in M01 (`PostgresOnboardingImport.cs`, `web/src/features/onboarding.tsx`, `#/setup`) with dry-run validation, duplicate resolution (`Skip`/`Update`/`Reject`), and idempotent commit; PG17-tested and connected-browser-verified.
+- **Issues #39–#40 & Track Z #45 (Packaging, Security Controls, Operational Readiness):** Software packaging (`deploy/beta/package.sh`, `clients/Cafe.Native`) and security/isolation controls verified; Kurt/VERIO field infrastructure, WAN/VPN, production secrets, and release signing are explicitly excluded without taking ownership.
+- **R01–R06 Acceptance Scopes:** R01 (Web/UX — developer connected-tested; Jane UX pending), R02 (Native Windows/Android + Printing — exact-candidate builds & software queue verified; signing & physical hardware pending), R03/R04 (53 decisions — 43 implemented/developer-tested, 10 I01-blocked), R05 (Independent Verification — pending `@Kirion-Nox` whole-package review), R06 (Deployment/Recovery — clean-DB boot, populated restore & packaging verified in software; field/Kurt acceptance external).

@@ -62,5 +62,34 @@ public sealed partial class PostgresErpTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.IssueStatutoryInvoiceAsync(w, new(Id(), Id(), "123-456-789-000", "Attempt BIR invoice"), t), "approve_finance", f.ManagerSession));
     }
+
+    [Fact]
+    public async Task M01_P0B_03_monthly_close_refuses_counted_shifts_unconditionally_and_verifies_existing_posting_maps()
+    {
+        await using var f = await Fixture.Create();
+
+        // Transition seeded Open shift on 2026-11-30 to Counted (unresolved!)
+        await f.Run("UPDATE sales_shift SET state='Counted' WHERE branch_id=@b AND state='Open'");
+        var novPeriodId = await f.Scalar<Guid>("SELECT period_id FROM erp_period WHERE branch_id=@b AND start_date=DATE '2026-11-01'");
+
+        // M01-P0B-03: Monthly close MUST refuse Counted shift even if caller passes RequireAllShiftsClosed=false!
+        var closeBypass = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.CloseMonthlyPeriodAsync(w, new(closeBypass, closeBypass, novPeriodId, 0, "Try bypass with Counted shift", false), t), "approve_finance", f.ManagerSession));
+        Assert.False(await f.Scalar<bool>("SELECT locked FROM erp_period WHERE branch_id=@b AND period_id=@id", ("id", novPeriodId)));
+
+        // Close the shift -> stale version still refused; current version succeeds
+        await f.Run("UPDATE sales_shift SET state='Closed' WHERE branch_id=@b AND state='Counted'");
+        var staleClose = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.CloseMonthlyPeriodAsync(w, new(staleClose, staleClose, novPeriodId, 99, "Stale version"), t), "approve_finance", f.ManagerSession));
+
+        var okClose = Id();
+        await f.Tx("erp", (w, t) => f.Service.CloseMonthlyPeriodAsync(w, new(okClose, okClose, novPeriodId, 0, "All shifts closed"), t), "approve_finance", f.ManagerSession);
+        Assert.True(await f.Scalar<bool>("SELECT locked FROM erp_period WHERE branch_id=@b AND period_id=@id", ("id", novPeriodId)));
+
+        // Existing unapproved posting map causes ProvisionStandardCafeAccountingAsync to refuse rather than silently succeed
+        await f.Run("UPDATE erp_posting_map SET policy_approved=false WHERE branch_id=@b AND posting_type='tender_cash'");
+        var badProvision = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.ProvisionStandardCafeAccountingAsync(w, new(badProvision, badProvision, "Verify corrupted map"), t), "approve_finance", f.ManagerSession));
+    }
 }
 #endif

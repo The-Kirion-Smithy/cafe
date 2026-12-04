@@ -92,5 +92,94 @@ public sealed partial class PostgresSalesTests
             new(okCancelSrc, res2, 0, "Cancelled", CancellationReason: "Guest rescheduled to next week")), f.Manager);
         Assert.Equal("Available", await f.Scalar<string>("SELECT status FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id", ("id", t1)));
     }
+
+    [Fact]
+    public async Task M01_P0B_01_and_02_refuse_unrelated_reservation_overwrite_and_linked_booking_cancellation_with_deposits_or_stock()
+    {
+        await using var f = await Fixture.Create();
+        await f.Open();
+        await f.Sql("INSERT INTO branch_grants(\"Id\",\"ActorId\",\"BranchId\",\"Feature\",\"Action\") VALUES(@i1,@m,@b,'sales','booking-revise'),(@i2,@m,@b,'sales','booking-reserve'),(@i3,@m,@b,'sales','booking-resource-save'),(@i4,@m,@b,'sales','booking-cancel'),(@i5,@m,@b,'sales','menu.read'),(@i6,@m,@b,'erp','settle_document'),(@i7,@c,@b,'erp','approve_finance') ON CONFLICT DO NOTHING",
+            ("i1", Id()), ("i2", Id()), ("i3", Id()), ("i4", Id()), ("i5", Id()), ("i6", Id()), ("i7", Id()), ("m", f.Manager), ("c", f.Cashier));
+
+        var t1 = Id(); var t2 = Id();
+        var s1 = Id(); await f.Call("booking-revise", (s, a) => s.SaveCafeTableAsync(a, new(s1, "m01-t1"), new(s1, t1, null, "M01-T1", 4)), f.Manager);
+        var s2 = Id(); await f.Call("booking-revise", (s, a) => s.SaveCafeTableAsync(a, new(s2, "m01-t2"), new(s2, t2, null, "M01-T2", 4)), f.Manager);
+
+        // Seat ResA on Table 1 and confirm unrelated ResB on Table 2
+        var resA = Id(); var rASrc = Id();
+        await f.Call("booking-reserve", (s, a) => s.CreateCafeReservationAsync(a, new(rASrc, "m01-ra"),
+            new(rASrc, resA, "Guest A", "0917-000-0001", DateTimeOffset.UtcNow.AddHours(1), 2, t1, null, "Confirmed")), f.Manager);
+        var seatASrc = Id();
+        await f.Call("booking-revise", (s, a) => s.UpdateCafeReservationAsync(a, new(seatASrc, "m01-ra-seat"),
+            new(seatASrc, resA, 0, "Seated")), f.Manager);
+
+        var resB = Id(); var rBSrc = Id();
+        await f.Call("booking-reserve", (s, a) => s.CreateCafeReservationAsync(a, new(rBSrc, "m01-rb"),
+            new(rBSrc, resB, "Guest B", "0917-000-0002", DateTimeOffset.UtcNow.AddHours(2), 2, t2, null, "Confirmed")), f.Manager);
+        Assert.Equal("Reserved", await f.Scalar<string>("SELECT status FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id", ("id", t2)));
+
+        // M01-P0B-01: Transferring Table 1 onto Table 2 (Reserved for unrelated ResB) MUST be refused!
+        var badXfer = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("confirm-cart", (s, a) => s.TransferTableOrderAsync(a, new(badXfer, "m01-bad-xfer"),
+            new(badXfer, Id(), t1, 2, t2, 1, "Available", "Should not overwrite Guest B"))));
+        Assert.Equal(resB, await f.Scalar<Guid>("SELECT active_reservation_id FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id", ("id", t2)));
+
+        // M01-P0B-02: Linked booking with undisposed deposit & committed stock blocks reservation cancellation until resolved
+        var t3 = Id(); var s3 = Id();
+        await f.Call("booking-revise", (s, a) => s.SaveCafeTableAsync(a, new(s3, "m01-t3"), new(s3, t3, null, "M01-T3", 6)), f.Manager);
+        var venueId = Id();
+        await f.Call("booking-resource-save", (s, a) => s.SaveBookingResourceAsync(a, new(Id(), "m01-res-v"), new(venueId, null, "Event Hall", "Event", 20, true)), f.Manager);
+        var bookingId = Id(); var starts = DateTimeOffset.UtcNow.AddDays(2); var ends = starts.AddHours(3);
+        await f.Call("booking-reserve", (s, a) => s.ReserveBookingAsync(a, new(Id(), "m01-bk"),
+            new(bookingId, venueId, 0, "Event", "Event Host", "0917-555-8888", starts, ends, 4, "Main Hall", "Deposit event")), f.Manager);
+
+        // Seed booking_deposit_receive & booking_deposit_refund posting maps and record deposit + stock commitment
+        var depAcc = Id();
+        await f.Sql("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'2100-DEP',true,'liability')", ("id", depAcc));
+        await f.Sql("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,'booking_deposit_receive',(SELECT debit_account_id FROM erp_posting_map WHERE branch_id=@b AND posting_type='tender_cash'),@dep,true),(@b,'booking_deposit_refund',@dep,(SELECT debit_account_id FROM erp_posting_map WHERE branch_id=@b AND posting_type='tender_cash'),true) ON CONFLICT DO NOTHING", ("dep", depAcc));
+        var day = await f.Scalar<DateOnly>("SELECT business_date FROM sales_shift WHERE branch_id=@b AND shift_id=@s", ("s", f.ShiftId));
+
+        var depId = Id(); var depSrc = Id();
+        await f.Call("booking-reserve", (s, a) => s.RecordBookingDepositAsync(a, new(depSrc, "m01-dep"),
+            new(depSrc, depId, bookingId, 5000, "Cash", "OR-DEP-M01", day)), f.Manager);
+
+        var bVer1 = await f.Scalar<long>("SELECT version FROM sales_booking WHERE branch_id=@b AND booking_id=@id", ("id", bookingId));
+        var commitId = Id(); var cSrc = Id();
+        await f.Call("booking-reserve", (s, a) => s.CommitBookingStockAsync(a, new(cSrc, "m01-stk"),
+            new(cSrc, bookingId, bVer1, commitId, f.Variant, f.Revision, 2)), f.Manager);
+
+        var linkedRes = Id(); var lrSrc = Id();
+        await f.Call("booking-reserve", (s, a) => s.CreateCafeReservationAsync(a, new(lrSrc, "m01-lres"),
+            new(lrSrc, linkedRes, "Event Host", "0917-555-8888", starts, 4, t3, bookingId, "Confirmed")), f.Manager);
+
+        // Refused while deposit is held and stock is committed
+        var blockedCancel = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("booking-revise", (s, a) => s.UpdateCafeReservationAsync(a, new(blockedCancel, "m01-lres-cancel-1"),
+            new(blockedCancel, linkedRes, 0, "Cancelled", CancellationReason: "Host cancelled")), f.Manager));
+
+        // Release stock, cancel booking
+        var bVer2 = await f.Scalar<long>("SELECT version FROM sales_booking WHERE branch_id=@b AND booking_id=@id", ("id", bookingId));
+        var relSrc = Id();
+        await f.Call("booking-revise", (s, a) => s.ReleaseBookingStockAsync(a, new(relSrc, "m01-rel"),
+            new(relSrc, bookingId, bVer2, "Event cancelled")), f.Manager);
+        var bVer3 = await f.Scalar<long>("SELECT version FROM sales_booking WHERE branch_id=@b AND booking_id=@id", ("id", bookingId));
+        await f.Call("booking-cancel", (s, a) => s.CancelBookingAsync(a, new(Id(), "m01-cb"),
+            new(bookingId, bVer3, "Host cancelled")), f.Manager);
+
+        // Still blocked until deposit is refunded!
+        var blockedCancel2 = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("booking-revise", (s, a) => s.UpdateCafeReservationAsync(a, new(blockedCancel2, "m01-lres-cancel-2"),
+            new(blockedCancel2, linkedRes, 0, "Cancelled", CancellationReason: "Deposit still held")), f.Manager));
+
+        var refSrc = Id();
+        await f.Exec("erp", "approve_finance", (s, a) => s.RefundBookingDepositAsync(a, new(refSrc, "m01-ref"),
+            new(refSrc, Id(), depId, bookingId, day, "REF-M01", "Deposit refunded on cancel")), f.Cashier);
+
+        // Now linked reservation cancellation succeeds cleanly and releases table t3!
+        var okLinkedCancel = Id();
+        await f.Call("booking-revise", (s, a) => s.UpdateCafeReservationAsync(a, new(okLinkedCancel, "m01-lres-cancel-ok"),
+            new(okLinkedCancel, linkedRes, 0, "Cancelled", CancellationReason: "Deposit refunded and stock released")), f.Manager);
+        Assert.Equal("Available", await f.Scalar<string>("SELECT status FROM sales_cafe_table WHERE branch_id=@b AND table_id=@id", ("id", t3)));
+    }
 }
 #endif

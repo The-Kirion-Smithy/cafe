@@ -19,6 +19,7 @@ public sealed record StandardAccountingProfile(
 
 // R04-D28: Monthly accounting period closure (distinct from daily shift close)
 public sealed record OpenMonthlyPeriod(Guid SourceId, Guid PeriodId, int Year, int Month);
+public sealed record AccountingPeriodRow(Guid PeriodId, DateOnly StartDate, DateOnly EndDate, bool Locked, long Version);
 public sealed record CloseMonthlyPeriod(Guid SourceId, Guid CloseId, Guid PeriodId, long ExpectedPeriodVersion, string Reason, bool RequireAllShiftsClosed = true);
 public sealed record MonthlyPeriodCloseRow(
     Guid CloseId, Guid PeriodId, string PeriodMonth, DateOnly StartDate, DateOnly EndDate,
@@ -123,9 +124,16 @@ public sealed partial class PostgresErpTransactions
             int mapsAdded = 0;
             foreach (var rule in CafeStandardPostingRules)
             {
-                var exists = await s.One("SELECT EXISTS(SELECT 1 FROM erp_posting_map WHERE branch_id=@branch AND posting_type=@pt)",
-                    r => r.GetBoolean(0), ("pt", rule.PostingType));
-                if (!exists)
+                var existingMaps = await s.Read("""
+                    SELECT m.policy_approved, dr.active, cr.active
+                    FROM erp_posting_map m
+                    JOIN erp_account dr ON dr.branch_id=m.branch_id AND dr.account_id=m.debit_account_id
+                    JOIN erp_account cr ON cr.branch_id=m.branch_id AND cr.account_id=m.credit_account_id
+                    WHERE m.branch_id=@branch AND m.posting_type=@pt
+                    """,
+                    r => (Approved: r.GetBoolean(0), DrActive: r.GetBoolean(1), CrActive: r.GetBoolean(2)),
+                    ("pt", rule.PostingType));
+                if (existingMaps.Count == 0)
                 {
                     await s.Changed("""
                         INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved)
@@ -133,6 +141,12 @@ public sealed partial class PostgresErpTransactions
                         """,
                         ("pt", rule.PostingType), ("dr", codeToId[rule.DebitCode]), ("cr", codeToId[rule.CreditCode]));
                     mapsAdded++;
+                }
+                else
+                {
+                    var m = existingMaps[0];
+                    if (!m.Approved || !m.DrActive || !m.CrActive)
+                        throw new InvalidOperationException($"Existing posting map '{rule.PostingType}' is unapproved or references an inactive account");
                 }
             }
 
@@ -244,6 +258,21 @@ public sealed partial class PostgresErpTransactions
                 ("oshifts", openShifts), ("clr", clearing), ("reason", c.Reason), ("actor", s.Actor), ("source", c.SourceId));
             return Document();
         }, ct);
+    }
+
+    public Task<List<AccountingPeriodRow>> AccountingPeriodsAsync(PlatformWork w, int limit, int offset, CancellationToken ct)
+    {
+        StandardAccountingEnabled();
+        if (w.Scope.Feature != "erp" || w.Scope.Action is not ("finance_read" or "journal_read" or "approve_finance"))
+            throw new UnauthorizedAccessException();
+        Page(limit, offset);
+        return new Sql(w, ct).Read("""
+            SELECT period_id, start_date, end_date, locked, version
+            FROM erp_period WHERE branch_id=@branch
+            ORDER BY start_date DESC, period_id LIMIT @limit OFFSET @offset
+            """,
+            r => new AccountingPeriodRow(r.GetGuid(0), Day(r, 1), Day(r, 2), r.GetBoolean(3), r.GetInt64(4)),
+            ("limit", limit), ("offset", offset));
     }
 
     public Task<List<MonthlyPeriodCloseRow>> MonthlyPeriodClosesAsync(PlatformWork w, int limit, int offset, CancellationToken ct)

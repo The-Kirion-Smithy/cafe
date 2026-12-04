@@ -625,6 +625,7 @@ public static class ErpWorkspace
         }));
         Write<OpenMonthlyPeriod>(e,"monthly-period-open","approve_finance",c=>c.SourceId,c=>c.PeriodId,(s,w,c,t)=>s.OpenMonthlyPeriodAsync(w,c,t));
         Write<CloseMonthlyPeriod>(e,"monthly-period-close","approve_finance",c=>c.SourceId,c=>c.CloseId,(s,w,c,t)=>s.CloseMonthlyPeriodAsync(w,c,t));
+        Read<AccountingPeriodRow>(e,"accounting-periods","journal_read",(s,w,n,o,t)=>s.AccountingPeriodsAsync(w,n,o,t));
         Read(e,"monthly-period-closes","journal_read",(s,w,l,o,t)=>s.MonthlyPeriodClosesAsync(w,l,o,t));
         e.MapGet("/fiscal-compliance-status",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
@@ -670,6 +671,36 @@ public static class ErpWorkspace
         // CX-08 Vertical 5 (R02 residual): Native Customer Receipt & Kitchen Ticket thermal print jobs
         ExpenseWrite<Cafe.Api.Modules.Sales.RequestCustomerReceiptPrint>(e,"customer-receipt-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestCustomerReceiptThermalPrintAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint>(e,"kitchen-ticket-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestKitchenTicketThermalPrintAsync(a,r,c,t));
+
+        // M01 Original #38: Onboarding CSV import (dry-run validation, duplicate detection/resolution & idempotent commit)
+        e.MapPost("/onboarding-import-dry-run",(Guid branchId,Envelope<OnboardingImportDryRun> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_setup",ct)??await Access(http,access,branchId,"party_write",ct)??await Access(http,access,branchId,"stock_read",ct);
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await tx.ExecuteAsync(scope,(w,t)=>service.OnboardingImportDryRunAsync(w,body.Command,t),ct);
+            return Results.Ok(new{result,replayed=false});
+        }));
+        e.MapPost("/onboarding-import-commit",(Guid branchId,Envelope<OnboardingImportCommit> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            if(body.Command is null||body.Command.BatchId==Guid.Empty)return Results.BadRequest();
+            var perm=body.Command.EntityKind=="Parties"?"party_write":"stock_setup";
+            var scope=await Access(http,access,branchId,perm,ct);
+            if(scope is null)return Results.Forbid();
+            var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(body.Command,Json)));
+            var identity=new MutationIdentity("onboarding-import-commit",body.Key,body.Command.SourceId,body.Command.BatchId.ToString("D"),digest);
+            var outcome=await tx.ExecuteMutationAsync(scope,identity,async(w,t)=>{
+                var result=await service.OnboardingImportCommitAsync(w,body.Command,t);
+                await w.AppendEventAsync("erp.onboarding-import-commit",JsonSerializer.Serialize(new{batchId=body.Command.BatchId,entityKind=body.Command.EntityKind},Json),t);
+                return JsonSerializer.Serialize(result,Json);
+            },ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(outcome.Json),outcome.Replayed});
+        }));
+
+        // M01 R04-D06 / R04-D10: Non-expense shift obligation handover
+        e.MapGet("/shift-obligation-handovers",(Guid branchId,string? state,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"shift.read",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftObligationHandoversAsync(w,state,limit??50,offset??0,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.RecordShiftObligationHandover>(e,"shift-obligation-handover","close",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RecordShiftObligationHandoverAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.AssumeShiftObligationHandover>(e,"shift-obligation-assume","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AssumeShiftObligationHandoverAsync(a,r,c,t));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class

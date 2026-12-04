@@ -40,27 +40,56 @@ function MerchantSettlementAndGovernancePanel(c:Context){
  const fiscal=useRead<Row>(c,'erp','fiscal-compliance-status','finance_read',false);
  const stdAcc=useRead<Row>(c,'erp','standard-accounting-profile','finance_read',false);
  const monthCloses=useRead<Row[]>(c,'erp','monthly-period-closes?limit=24&offset=0','journal_read',false);
+ const periods=useRead<Row[]>(c,'erp','accounting-periods?limit=24&offset=0','journal_read',false);
  const adjustments=useRead<Row[]>(c,'erp','balance-adjustments?limit=25&offset=0','finance_read',false);
  const advances=useRead<Row[]>(c,'erp','party-advances?limit=25&offset=0','finance_read',false);
+ const openDocs=useRead<Row[]>(c,'erp','documents?limit=50&offset=0','finance_read',false);
+ const accounts=useRead<Row[]>(c,'erp','accounts?limit=50&offset=0','journal_read',false);
+ const parties=useRead<Row[]>(c,'erp','parties?limit=50&offset=0','party_read',false);
+ const orders=useRead<Row[]>(c,'sales','orders','orders.read',false);
+ const menu=useRead<Row[]>(c,'sales','menu','menu.read',false);
  const tables=useRead<Row[]>(c,'erp','cafe-tables?limit=50&offset=0','menu.read',false,'sales');
  const reservations=useRead<Row[]>(c,'erp','cafe-reservations?limit=50&offset=0','booking.read',false,'sales');
- const now=new Date(),ym=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`,lastDay=new Date(now.getFullYear(),now.getMonth()+1,0).getDate();
+ const now=new Date(),ym=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`,lastDay=new Date(now.getFullYear(),now.getMonth()+1,0).getDate(),today=`${ym}-${String(now.getDate()).padStart(2,'0')}`;
  const [decisionReason,setDecisionReason]=useState(''),[allowFeeVar,setAllowFeeVar]=useState(false);
  const [payFrom,setPayFrom]=useState(`${ym}-01`),[payThrough,setPayThrough]=useState(`${ym}-${String(lastDay).padStart(2,'0')}`);
- const [drawer,setDrawer]=useState<''|'batch'|'refund'|'adj'|'advance'|'month'|'table'|'res'>('');
- const [ch,setCh]=useState('GCASH'),[stmtRef,setStmtRef]=useState(''),[depDate,setDepDate]=useState(`${ym}-${String(now.getDate()).padStart(2,'0')}`),[depAmt,setDepAmt]=useState(''),[feeAmt,setFeeAmt]=useState('0'),[selTenders,setSelTenders]=useState('');
+ const [drawer,setDrawer]=useState<''|'batch'|'refund'|'adj'|'alloc'|'terms'|'month'|'table'|'xfer'|'res'|'pricing'>('');
+ const [ch,setCh]=useState('GCASH'),[stmtRef,setStmtRef]=useState(''),[depDate,setDepDate]=useState(today),[depAmt,setDepAmt]=useState(''),[feeAmt,setFeeAmt]=useState('0'),[pickedTenders,setPickedTenders]=useState<string[]>([]);
  const [refSale,setRefSale]=useState(''),[refAmt,setRefAmt]=useState(''),[refFund,setRefFund]=useState('CurrentDrawer'),[refReason,setRefReason]=useState('');
  const [adjDoc,setAdjDoc]=useState(''),[adjKind,setAdjKind]=useState('BadDebtWriteOff'),[adjOff,setAdjOff]=useState(''),[adjAmt,setAdjAmt]=useState(''),[adjReason,setAdjReason]=useState('');
- const [advKind,setAdvKind]=useState('CustomerAdvance'),[advParty,setAdvParty]=useState(''),[advAmt,setAdvAmt]=useState(''),[advRef,setAdvRef]=useState('');
- const [mYear,setMYear]=useState(String(now.getFullYear())),[mMonth,setMMonth]=useState(String(now.getMonth()+1)),[closePeriodId,setClosePeriodId]=useState(''),[closeVer,setCloseVer]=useState('0'),[closeReason,setCloseReason]=useState('');
+ const [allocParty,setAllocParty]=useState(''),[allocKind,setAllocKind]=useState<'AR'|'AP'>('AR'),[allocAmt,setAllocAmt]=useState(''),[allocRef,setAllocRef]=useState(''),[allocReason,setAllocReason]=useState('Oldest-first assisted allocation');
+ const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer'),[termLimit,setTermLimit]=useState('5000.00'),[termDays,setTermDays]=useState('7'),[termGrace,setTermGrace]=useState('2'),[termBlock,setTermBlock]=useState(true);
+ const [mYear,setMYear]=useState(String(now.getFullYear())),[mMonth,setMMonth]=useState(String(now.getMonth()+1)),[closePeriodId,setClosePeriodId]=useState(''),[closeReason,setCloseReason]=useState('');
  const [tblLabel,setTblLabel]=useState(''),[tblSeats,setTblSeats]=useState('4');
- const [resName,setResName]=useState(''),[resContact,setResContact]=useState(''),[resWhen,setResWhen]=useState(`${ym}-${String(now.getDate()).padStart(2,'0')}T14:00:00Z`),[resGuests,setResGuests]=useState('2'),[resTbl,setResTbl]=useState('');
+ const [xferFrom,setXferFrom]=useState(''),[xferTo,setXferTo]=useState(''),[xferReason,setXferReason]=useState('Guests relocated to larger table');
+ const [resName,setResName]=useState(''),[resContact,setResContact]=useState(''),[resWhen,setResWhen]=useState(`${today}T14:00:00Z`),[resGuests,setResGuests]=useState('2'),[resTbl,setResTbl]=useState('');
+ const [priceVar,setPriceVar]=useState(''),[priceScope,setPriceScope]=useState<'CompanyBase'|'BranchOverride'|'ChannelOverride'>('BranchOverride'),[priceAmt,setPriceAmt]=useState(''),[priceReason,setPriceReason]=useState('Scheduled branch price update');
  if(!qualification||(!c.grant('erp','finance_read')&&!c.grant('erp','procurement_read')&&!c.grant('sales','booking.read')))return null;
+
+ const clearingForChannel=(clearing.data??[]).filter(t=>str(t.channel).toUpperCase()===ch.toUpperCase()&&!t.activeBatchState);
+ function toggleTender(tid:string){
+  const next=pickedTenders.includes(tid)?pickedTenders.filter(x=>x!==tid):[...pickedTenders,tid];
+  setPickedTenders(next);
+  const rows=(clearing.data??[]).filter(t=>next.includes(str(t.tenderId)));
+  const sumNet=rows.reduce((a,r)=>a+(typeof r.expectedNetCentavos==='number'?r.expectedNetCentavos:0),0);
+  const sumFee=rows.reduce((a,r)=>a+(typeof r.expectedFeeCentavos==='number'?r.expectedFeeCentavos:0),0);
+  if(next.length>0){setDepAmt((sumNet/100).toFixed(2));setFeeAmt((sumFee/100).toFixed(2));}
+ }
+ const openPeriods=(periods.data??[]).filter(p=>p.locked!==true);
+ const selectedPeriod=openPeriods.find(p=>str(p.periodId)===closePeriodId);
+ const occupiedTables=(tables.data??[]).filter(t=>t.status==='Occupied');
+ const availableTables=(tables.data??[]).filter(t=>t.status==='Available'&&t.enabled!==false);
+ const fromTblObj=occupiedTables.find(t=>str(t.tableId)===xferFrom);
+ const toTblObj=availableTables.find(t=>str(t.tableId)===xferTo);
+ const openArAp=(openDocs.data??[]).filter(d=>typeof d.outstandingCentavos==='number'&&d.outstandingCentavos>0);
+ const offsetAccounts=(accounts.data??[]).filter(a=>a.active!==false&&!['cash_drawer','treasury_cash','bank_settlement','merchant_clearing','accounts_receivable','accounts_payable'].includes(str(a.controlMapping)));
+
  return <>
   {c.grant('erp','finance_read')&&<Panel title="Merchant settlement & clearing reconciliation"><p>Payment confirmation posts to clearing only; bank settlement requires assisted deposit matching and independent authorization. Unexpected clearing shortages cannot auto-write-off.</p>
    <div className="action-row">
     {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('batch')}>Prepare settlement batch</Btn>}
     {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('refund')}>Request historical refund</Btn>}
+    {c.grant('sales','menu.read')&&c.grant('sales','approve-cash-operation')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setDrawer('pricing')}>Publish price schedule</button>}
    </div>
    <h3>Configured channel policies</h3><Freshness q={policies}/>{policies.data?<Table rows={policies.data} cols={[['channel','Channel'],['settlementDelayDays','Delay (days)'],['feeBasisPoints','Fee (bps)'],['fixedFeeCentavos','Fixed fee',true],['feeRoundingMode','Rounding'],['varianceToleranceCentavos','Tolerance',true],['enabled','Enabled']]}/>:<Loading q={policies}/>}
    <h3>Unsettled confirmed clearing queue</h3><Freshness q={clearing}/>{clearing.data?<Table rows={clearing.data} cols={[['channel','Channel'],['evidenceReference','Reference'],['businessDate','Sale date'],['expectedSettlementDate','Expected payout date'],['grossCentavos','Gross',true],['expectedFeeCentavos','Expected fee',true],['expectedNetCentavos','Expected net',true],['activeBatchState','Batch state']]}/>:<Loading q={clearing}/>}
@@ -69,12 +98,13 @@ function MerchantSettlementAndGovernancePanel(c:Context){
    <h3>Historical clearing-first refunds</h3><Freshness q={refunds}/>{refunds.data?<Table rows={refunds.data} cols={[['saleId','Sale'],['refundBusinessDate','Refund date'],['requestedAmountCentavos','Total',true],['clearingAmountCentavos','Clearing',true],['cashAmountCentavos','Cash',true],['cashFundingSource','Cash funding'],['state','State']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingApproval'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:true,reason:decisionReason.trim()}))}>Approve refund</Btn><button type="button" className="secondary" disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:false,reason:decisionReason.trim()}))}>Reject</button></div>:null:undefined}/>:<Loading q={refunds}/>}
   </Panel>}
   {c.grant('erp','procurement_read')&&<Panel title="Procurement pathway & three-way match policies"><Freshness q={procPolicies}/>{procPolicies.data?<Table rows={procPolicies.data} cols={[['directPurchaseLimitCentavos','Direct purchase limit',true],['receivingQtyToleranceBps','Recv qty tol (bps)'],['receivingPriceToleranceBps','Recv price tol (bps)'],['threeWayMatchMode','Three-way mode'],['invoiceVarianceToleranceCentavos','Invoice tol',true],['enabled','Enabled'],['reason','Reason']]}/>:<Loading q={procPolicies}/>}</Panel>}
-  {c.grant('erp','finance_read')&&<Panel title="Standard accounting, monthly closure, adjustments & external payroll export">
+  {c.grant('erp','finance_read')&&<Panel title="Standard accounting, monthly closure, AP/AR adjustments & external payroll export">
    {fiscal.data&&<p><strong>Internal-only accounting mode:</strong> {String(fiscal.data.accountingDisclaimer||'Internal management accounting only; statutory invoicing gated.')}</p>}
    {stdAcc.data&&<div className="action-row"><span>Template: {String(stdAcc.data.templateVersion)} · Accounts: {String(stdAcc.data.activeAccountCount)} · Posting rules: {String(stdAcc.data.approvedPostingMapCount)} · CPA validated: {String(stdAcc.data.cpaValidated)}</span>{c.grant('erp','approve_finance')&&<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Provision standard cafe chart and posting rules'}))}>Provision standard cafe CoA</Btn>}</div>}
    <div className="action-row">
     {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('adj')}>Request balance adjustment</Btn>}
-    {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('advance')}>Record party advance</Btn>}
+    {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('alloc')}>Assisted AP/AR allocation</Btn>}
+    {c.grant('erp','approve_finance')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setDrawer('terms')}>Party credit terms</button>}
     {c.grant('erp','approve_finance')&&<Btn disabled={c.busy} onClick={()=>setDrawer('month')}>Open / close accounting month</Btn>}
    </div>
    <h3>Controlled AP/AR balance adjustments</h3><Freshness q={adjustments}/>{adjustments.data?<Table rows={adjustments.data} cols={[['documentKind','Kind'],['adjustmentKind','Adjustment'],['partyName','Party'],['amountCentavos','Amount',true],['businessDate','Date'],['requestReason','Reason'],['state','State']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingApproval'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('balance-adjustment-decide',{adjustmentId:id(r.adjustmentId),expectedDocumentVersion:version(r.documentVersion??0),approve:true,reason:decisionReason.trim()}))}>Approve</Btn><button type="button" className="secondary" disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('balance-adjustment-decide',{adjustmentId:id(r.adjustmentId),expectedDocumentVersion:version(r.documentVersion??0),approve:false,reason:decisionReason.trim()}))}>Reject</button></div>:null:undefined}/>:<Loading q={adjustments}/>}
@@ -85,82 +115,123 @@ function MerchantSettlementAndGovernancePanel(c:Context){
   </Panel>}
   {(c.grant('sales','menu.read')||c.grant('sales','booking.read'))&&<Panel title="Cafe table workspace & reservations">
    <div className="action-row">
-    {c.grant('sales','register.manage')&&<Btn disabled={c.busy} onClick={()=>setDrawer('table')}>Add / update table</Btn>}
+    {c.grant('sales','booking-revise')&&<Btn disabled={c.busy} onClick={()=>setDrawer('table')}>Add / update table</Btn>}
+    {c.grant('sales','confirm-cart')&&<button type="button" className="secondary" disabled={c.busy||!occupiedTables.length||!availableTables.length} onClick={()=>setDrawer('xfer')}>Transfer table order</button>}
     {c.grant('sales','booking-reserve')&&<Btn disabled={c.busy} onClick={()=>setDrawer('res')}>New reservation</Btn>}
    </div>
    {c.grant('sales','menu.read')&&<><h3>Tables</h3><Freshness q={tables}/>{tables.data?<Table rows={tables.data} cols={[['label','Table'],['seats','Seats'],['status','Status'],['enabled','Enabled']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row">{r.status!=='Available'&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>c.run(()=>erp('cafe-table-status',{tableId:id(r.tableId),status:'Available',activeDraftId:null,expectedVersion:version(r.version)}))}>Mark available</button>}</div>:undefined}/>:<Loading q={tables}/>}</>}
    {c.grant('sales','booking.read')&&<><h3>Reservations</h3><Freshness q={reservations}/>{reservations.data?<Table rows={reservations.data} cols={[['customerName','Customer'],['contactInfo','Contact'],['reservedFor','When'],['guestCount','Guests'],['tableLabel','Table'],['status','Status']]} action={c.grant('sales','booking-revise')?r=>r.status==='Pending'||r.status==='Confirmed'?<div className="action-row"><Btn disabled={c.busy} onClick={()=>c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:r.status==='Pending'?'Confirmed':'Seated',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:'Operator status update',cancellationReason:null}))}>{r.status==='Pending'?'Confirm':'Seat'}</Btn><button type="button" className="secondary" disabled={c.busy} onClick={()=>c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:'Cancelled',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:null,cancellationReason:decisionReason.trim()||'Customer requested cancellation'}))}>Cancel</button></div>:null:undefined}/>:<Loading q={reservations}/>}</>}
   </Panel>}
-  <Dialog open={drawer==='batch'} onClose={()=>setDrawer('')} title="Prepare merchant settlement batch" variant="drawer-right">
+
+  <Dialog open={drawer==='batch'} onClose={()=>setDrawer('')} title="Prepare merchant settlement batch" subtitle="Select confirmed clearing tenders from queue" variant="drawer-right">
    <div className="form-stack">
-    <Input label="Channel (GCASH/MAYA/CARD/BANK)" value={ch} set={setCh}/>
-    <Input label="Tender IDs (comma-separated UUIDs)" value={selTenders} set={setSelTenders}/>
-    <Input label="Statement reference" value={stmtRef} set={setStmtRef}/>
+    <label>Channel<select value={ch} onChange={e=>{setCh(e.target.value);setPickedTenders([]);}}>{['GCASH','MAYA','CARD','BANK'].map(x=><option key={x} value={x}>{x}</option>)}</select></label>
+    <div className="picker-list">
+     {clearingForChannel.length===0?<span className="muted">No unsettled {ch} tenders awaiting batching.</span>:clearingForChannel.map(t=><label className="picker-row" key={str(t.tenderId)}><input type="checkbox" checked={pickedTenders.includes(str(t.tenderId))} onChange={()=>toggleTender(str(t.tenderId))}/><span>{str(t.evidenceReference)} · {str(t.businessDate)} · Net {money(t.expectedNetCentavos)}</span></label>)}
+    </div>
+    <Input label="Bank statement reference" value={stmtRef} set={setStmtRef}/>
     <Input label="Deposit date (YYYY-MM-DD)" value={depDate} set={setDepDate}/>
-    <Input label="Actual deposit (PHP)" value={depAmt} set={setDepAmt}/>
-    <Input label="Actual fee (PHP)" value={feeAmt} set={setFeeAmt}/>
-    <Btn disabled={c.busy||!stmtRef.trim()||!depAmt.trim()||!selTenders.trim()} onClick={()=>{c.run(()=>erp('merchant-settlement-prepare',{batchId:uid(),channel:ch.trim().toUpperCase(),tenderIds:selTenders.split(',').map(x=>id(x.trim())),actualDepositCentavos:cents(depAmt.trim()),actualFeeCentavos:cents(feeAmt.trim()||'0'),depositDate:depDate.trim(),statementReference:stmtRef.trim(),notes:'Operator settlement batch'}));setDrawer('');}}>Submit batch for review</Btn>
+    <Input label="Actual bank deposit (PHP)" value={depAmt} set={setDepAmt}/>
+    <Input label="Actual merchant fee (PHP)" value={feeAmt} set={setFeeAmt}/>
+    <Btn disabled={c.busy||!stmtRef.trim()||!depAmt.trim()||!pickedTenders.length} onClick={()=>{c.run(()=>erp('merchant-settlement-prepare',{batchId:uid(),channel:ch,tenderIds:pickedTenders.map(x=>id(x)),actualDepositCentavos:cents(depAmt.trim()),actualFeeCentavos:cents(feeAmt.trim()||'0'),depositDate:depDate.trim(),statementReference:stmtRef.trim(),notes:'Operator settlement batch'}));setPickedTenders([]);setDrawer('');}}>Submit batch for review</Btn>
    </div>
   </Dialog>
-  <Dialog open={drawer==='refund'} onClose={()=>setDrawer('')} title="Request historical clearing-first refund" variant="drawer-right">
+
+  <Dialog open={drawer==='refund'} onClose={()=>setDrawer('')} title="Request historical clearing-first refund" subtitle="Select fulfilled order (original channel enforced)" variant="drawer-right">
    <div className="form-stack">
-    <Input label="Original Sale ID (UUID)" value={refSale} set={setRefSale}/>
+    <label>Order to refund<select value={refSale} onChange={e=>setRefSale(e.target.value)}><option value="">Select branch order…</option>{(orders.data??[]).map(o=><option key={str(o.saleId)} value={str(o.saleId)}>{str(o.description)} · {str(o.state)} · {money(o.totalCentavos)} ({str(o.saleId).slice(0,8)})</option>)}</select></label>
     <Input label="Refund date (YYYY-MM-DD)" value={depDate} set={setDepDate}/>
     <Input label="Refund amount (PHP)" value={refAmt} set={setRefAmt}/>
     <label>Cash funding source<select value={refFund} onChange={e=>setRefFund(e.target.value)}><option value="CurrentDrawer">CurrentDrawer</option><option value="TreasuryCash">TreasuryCash</option></select></label>
     <Input label="Refund reason" value={refReason} set={setRefReason}/>
-    <Btn disabled={c.busy||!refSale.trim()||!refAmt.trim()||!refReason.trim()} onClick={()=>{c.run(()=>erp('historical-refund-request',{refundId:uid(),saleId:id(refSale.trim()),refundBusinessDate:depDate.trim(),requestedAmountCentavos:cents(refAmt.trim()),cashFundingSource:refFund,reason:refReason.trim()}));setDrawer('');}}>Submit refund request</Btn>
+    <Btn disabled={c.busy||!refSale||!refAmt.trim()||!refReason.trim()} onClick={()=>{c.run(()=>erp('historical-refund-request',{refundId:uid(),saleId:id(refSale),refundBusinessDate:depDate.trim(),requestedAmountCentavos:cents(refAmt.trim()),cashFundingSource:refFund,reason:refReason.trim()}));setDrawer('');}}>Submit refund request</Btn>
    </div>
   </Dialog>
-  <Dialog open={drawer==='adj'} onClose={()=>setDrawer('')} title="Request controlled AP/AR balance adjustment" variant="drawer-right">
+
+  <Dialog open={drawer==='adj'} onClose={()=>setDrawer('')} title="Request controlled AP/AR balance adjustment" subtitle="Non-control offset account validated server-side" variant="drawer-right">
    <div className="form-stack">
-    <Input label="Open Document ID (UUID)" value={adjDoc} set={setAdjDoc}/>
-    <label>Adjustment kind<select value={adjKind} onChange={e=>setAdjKind(e.target.value)}><option value="BadDebtWriteOff">BadDebtWriteOff</option><option value="SupplierCreditNote">SupplierCreditNote</option><option value="NegotiatedSettlement">NegotiatedSettlement</option><option value="BalanceCorrection">BalanceCorrection</option></select></label>
-    <Input label="Offset Account ID (UUID)" value={adjOff} set={setAdjOff}/>
+    <label>Open AP/AR document<select value={adjDoc} onChange={e=>setAdjDoc(e.target.value)}><option value="">Select open document…</option>{openArAp.map(d=><option key={str(d.documentId)} value={str(d.documentId)}>{str(d.kind)} · {str(d.reference)} · Bal {money(d.outstandingCentavos)}</option>)}</select></label>
+    <label>Adjustment kind<select value={adjKind} onChange={e=>setAdjKind(e.target.value)}><option value="BadDebtWriteOff">BadDebtWriteOff (AR · expense)</option><option value="SupplierCreditNote">SupplierCreditNote (AP · expense/asset/income)</option><option value="NegotiatedSettlement">NegotiatedSettlement (expense/income)</option><option value="BalanceCorrection">BalanceCorrection</option></select></label>
+    <label>Offset GL account<select value={adjOff} onChange={e=>setAdjOff(e.target.value)}><option value="">Select non-control account…</option>{offsetAccounts.map(a=><option key={str(a.accountId)} value={str(a.accountId)}>{str(a.code)} ({str(a.classification)})</option>)}</select></label>
     <Input label="Amount (PHP)" value={adjAmt} set={setAdjAmt}/>
     <Input label="Business date (YYYY-MM-DD)" value={depDate} set={setDepDate}/>
     <Input label="Documented reason" value={adjReason} set={setAdjReason}/>
-    <Btn disabled={c.busy||!adjDoc.trim()||!adjOff.trim()||!adjAmt.trim()||!adjReason.trim()} onClick={()=>{c.run(()=>erp('balance-adjustment-request',{adjustmentId:uid(),documentId:id(adjDoc.trim()),adjustmentKind:adjKind,offsetAccountId:id(adjOff.trim()),amountCentavos:cents(adjAmt.trim()),businessDate:depDate.trim(),reason:adjReason.trim()}));setDrawer('');}}>Submit adjustment request</Btn>
+    <Btn disabled={c.busy||!adjDoc||!adjOff||!adjAmt.trim()||!adjReason.trim()} onClick={()=>{c.run(()=>erp('balance-adjustment-request',{adjustmentId:uid(),documentId:id(adjDoc),adjustmentKind:adjKind,offsetAccountId:id(adjOff),amountCentavos:cents(adjAmt.trim()),businessDate:depDate.trim(),reason:adjReason.trim()}));setDrawer('');}}>Submit adjustment request</Btn>
    </div>
   </Dialog>
-  <Dialog open={drawer==='advance'} onClose={()=>setDrawer('')} title="Record customer / supplier advance" variant="drawer-right">
+
+  <Dialog open={drawer==='alloc'} onClose={()=>setDrawer('')} title="Assisted oldest-first AP/AR allocation" subtitle="Allocates oldest open documents first; excess recorded as unapplied advance" variant="drawer-right">
    <div className="form-stack">
-    <label>Advance kind<select value={advKind} onChange={e=>setAdvKind(e.target.value)}><option value="CustomerAdvance">CustomerAdvance</option><option value="SupplierAdvance">SupplierAdvance</option></select></label>
-    <Input label="Party ID (UUID)" value={advParty} set={setAdvParty}/>
-    <Input label="Amount (PHP)" value={advAmt} set={setAdvAmt}/>
-    <Input label="Reference" value={advRef} set={setAdvRef}/>
+    <label>Ledger side<select value={allocKind} onChange={e=>setAllocKind(e.target.value as 'AR'|'AP')}><option value="AR">Customer collection (AR)</option><option value="AP">Supplier payment (AP)</option></select></label>
+    <label>Party<select value={allocParty} onChange={e=>setAllocParty(e.target.value)}><option value="">Select customer/supplier…</option>{(parties.data??[]).filter(p=>allocKind==='AR'?p.customer===true:p.supplier===true).map(p=><option key={str(p.partyId)} value={str(p.partyId)}>{str(p.name)}</option>)}</select></label>
+    <Input label="Total settlement amount (PHP)" value={allocAmt} set={setAllocAmt}/>
+    <Input label="Receipt / voucher reference" value={allocRef} set={setAllocRef}/>
     <Input label="Business date (YYYY-MM-DD)" value={depDate} set={setDepDate}/>
-    <Btn disabled={c.busy||!advParty.trim()||!advAmt.trim()||!advRef.trim()} onClick={()=>{c.run(()=>erp('party-advance-record',{advanceId:uid(),kind:advKind,partyId:id(advParty.trim()),amountCentavos:cents(advAmt.trim()),reference:advRef.trim(),businessDate:depDate.trim()}));setDrawer('');}}>Record advance</Btn>
+    <Input label="Reason" value={allocReason} set={setAllocReason}/>
+    <Btn disabled={c.busy||!allocParty||!allocAmt.trim()||!allocRef.trim()||!allocReason.trim()} onClick={()=>{c.run(()=>erp('allocate-assisted',{partyId:id(allocParty),kind:allocKind,mode:'OldestFirst',totalAmountCentavos:cents(allocAmt.trim()),businessDate:depDate.trim(),reference:allocRef.trim(),reason:allocReason.trim(),manualLines:null,advanceId:null,cashAccountId:null,advanceAccountId:null}));setDrawer('');}}>Execute oldest-first allocation</Btn>
    </div>
   </Dialog>
-  <Dialog open={drawer==='month'} onClose={()=>setDrawer('')} title="Monthly accounting period open / close" variant="drawer-right">
+
+  <Dialog open={drawer==='terms'} onClose={()=>setDrawer('')} title="Publish party credit terms" subtitle="Per-party credit limits, payment days & overdue block" variant="drawer-right">
+   <div className="form-stack">
+    <label>Role<select value={termRole} onChange={e=>setTermRole(e.target.value as 'Customer'|'Supplier')}><option value="Customer">Customer</option><option value="Supplier">Supplier</option></select></label>
+    <label>Party<select value={termParty} onChange={e=>setTermParty(e.target.value)}><option value="">Select party…</option>{(parties.data??[]).map(p=><option key={str(p.partyId)} value={str(p.partyId)}>{str(p.name)}</option>)}</select></label>
+    <Input label="Credit limit (PHP)" value={termLimit} set={setTermLimit}/>
+    <Input label="Payment term days" value={termDays} set={setTermDays}/>
+    <Input label="Grace days" value={termGrace} set={setTermGrace}/>
+    <label><input type="checkbox" checked={termBlock} onChange={e=>setTermBlock(e.target.checked)}/> Block new credit when past grace</label>
+    <Btn disabled={c.busy||!termParty} onClick={()=>{c.run(()=>erp('party-credit-terms',{revisionId:uid(),partyId:id(termParty),expectedRevisionId:null,partyRole:termRole,creditLimitCentavos:cents(termLimit.trim()||'0'),paymentTermDays:Number(termDays)||7,graceDays:Number(termGrace)||0,blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}));setDrawer('');}}>Publish credit terms</Btn>
+   </div>
+  </Dialog>
+
+  <Dialog open={drawer==='month'} onClose={()=>setDrawer('')} title="Monthly accounting period open / close" subtitle="Refuses close while any Open or Counted shift exists in the period" variant="drawer-right">
    <div className="form-stack">
     <h4>Open calendar-month period</h4>
     <Input label="Year" value={mYear} set={setMYear}/>
     <Input label="Month (1-12)" value={mMonth} set={setMMonth}/>
     <Btn disabled={c.busy} onClick={()=>{c.run(()=>erp('monthly-period-open',{periodId:uid(),year:Number(mYear),month:Number(mMonth)}));setDrawer('');}}>Open monthly period</Btn>
     <h4>Close open period</h4>
-    <Input label="Period ID (UUID)" value={closePeriodId} set={setClosePeriodId}/>
-    <Input label="Expected version" value={closeVer} set={setCloseVer}/>
+    <label>Open accounting period<select value={closePeriodId} onChange={e=>setClosePeriodId(e.target.value)}><option value="">Select open period…</option>{openPeriods.map(p=><option key={str(p.periodId)} value={str(p.periodId)}>{str(p.startDate)} to {str(p.endDate)} (v{str(p.version)})</option>)}</select></label>
     <Input label="Close reason" value={closeReason} set={setCloseReason}/>
-    <Btn disabled={c.busy||!closePeriodId.trim()||!closeReason.trim()} onClick={()=>{c.run(()=>erp('monthly-period-close',{closeId:uid(),periodId:id(closePeriodId.trim()),expectedPeriodVersion:Number(closeVer),reason:closeReason.trim(),requireAllShiftsClosed:true}));setDrawer('');}}>Close accounting month</Btn>
+    <Btn disabled={c.busy||!selectedPeriod||!closeReason.trim()} onClick={()=>{if(!selectedPeriod)return;c.run(()=>erp('monthly-period-close',{closeId:uid(),periodId:id(selectedPeriod.periodId),expectedPeriodVersion:version(selectedPeriod.version),reason:closeReason.trim(),requireAllShiftsClosed:true}));setDrawer('');}}>Close accounting month</Btn>
    </div>
   </Dialog>
+
   <Dialog open={drawer==='table'} onClose={()=>setDrawer('')} title="Add / update cafe table" variant="drawer-right">
    <div className="form-stack">
     <Input label="Table label (e.g. T-01)" value={tblLabel} set={setTblLabel}/>
     <Input label="Seats" value={tblSeats} set={setTblSeats}/>
-    <Btn disabled={c.busy||!tblLabel.trim()} onClick={()=>{c.run(()=>erp('cafe-table-upsert',{tableId:uid(),label:tblLabel.trim(),seats:Number(tblSeats)||4,enabled:true}));setDrawer('');}}>Save table</Btn>
+    <Btn disabled={c.busy||!tblLabel.trim()} onClick={()=>{c.run(()=>erp('cafe-table',{tableId:uid(),expectedVersion:null,label:tblLabel.trim(),seats:Number(tblSeats)||4,enabled:true}));setDrawer('');}}>Save table</Btn>
    </div>
   </Dialog>
+
+  <Dialog open={drawer==='xfer'} onClose={()=>setDrawer('')} title="Transfer table order" subtitle="Deadlock-safe transfer; refuses overwriting unrelated active reservations" variant="drawer-right">
+   <div className="form-stack">
+    <label>Origin occupied table<select value={xferFrom} onChange={e=>setXferFrom(e.target.value)}><option value="">Select occupied table…</option>{occupiedTables.map(t=><option key={str(t.tableId)} value={str(t.tableId)}>{str(t.label)} ({str(t.seats)} seats · v{str(t.version)})</option>)}</select></label>
+    <label>Destination available table<select value={xferTo} onChange={e=>setXferTo(e.target.value)}><option value="">Select available table…</option>{availableTables.map(t=><option key={str(t.tableId)} value={str(t.tableId)}>{str(t.label)} ({str(t.seats)} seats · v{str(t.version)})</option>)}</select></label>
+    <Input label="Transfer reason" value={xferReason} set={setXferReason}/>
+    <Btn disabled={c.busy||!fromTblObj||!toTblObj||!xferReason.trim()} onClick={()=>{if(!fromTblObj||!toTblObj)return;c.run(()=>erp('cafe-table-transfer',{transferId:uid(),fromTableId:id(fromTblObj.tableId),expectedFromVersion:version(fromTblObj.version),toTableId:id(toTblObj.tableId),expectedToVersion:version(toTblObj.version),fromNextStatus:'AwaitingCleaning',reason:xferReason.trim()}));setDrawer('');}}>Transfer table</Btn>
+   </div>
+  </Dialog>
+
   <Dialog open={drawer==='res'} onClose={()=>setDrawer('')} title="New cafe reservation" variant="drawer-right">
    <div className="form-stack">
     <Input label="Customer name" value={resName} set={setResName}/>
     <Input label="Contact info" value={resContact} set={setResContact}/>
     <Input label="Reserved for (ISO timestamp)" value={resWhen} set={setResWhen}/>
     <Input label="Guest count" value={resGuests} set={setResGuests}/>
-    <Input label="Table ID (optional UUID)" value={resTbl} set={setResTbl}/>
-    <Btn disabled={c.busy||!resName.trim()||!resContact.trim()} onClick={()=>{c.run(()=>erp('cafe-reservation-create',{reservationId:uid(),customerName:resName.trim(),contactInfo:resContact.trim(),reservedFor:resWhen.trim(),guestCount:Number(resGuests)||2,tableId:resTbl.trim()?id(resTbl.trim()):null,bookingId:null,initialStatus:'Confirmed',notes:'Created via operator workspace'}));setDrawer('');}}>Create reservation</Btn>
+    <label>Assign table (optional)<select value={resTbl} onChange={e=>setResTbl(e.target.value)}><option value="">No table pre-assigned</option>{(tables.data??[]).filter(t=>t.enabled!==false).map(t=><option key={str(t.tableId)} value={str(t.tableId)}>{str(t.label)} ({str(t.seats)} seats · {str(t.status)})</option>)}</select></label>
+    <Btn disabled={c.busy||!resName.trim()||!resContact.trim()} onClick={()=>{c.run(()=>erp('cafe-reservation',{reservationId:uid(),customerName:resName.trim(),contactInfo:resContact.trim(),reservedFor:resWhen.trim(),guestCount:Number(resGuests)||2,tableId:resTbl?id(resTbl):null,bookingId:null,initialStatus:'Confirmed',notes:'Created via operator workspace'}));setDrawer('');}}>Create reservation</Btn>
+   </div>
+  </Dialog>
+
+  <Dialog open={drawer==='pricing'} onClose={()=>setDrawer('')} title="Publish scheduled price override" subtitle="Immutable price schedule (Channel > Branch > Company)" variant="drawer-right">
+   <div className="form-stack">
+    <label>Menu variant<select value={priceVar} onChange={e=>setPriceVar(e.target.value)}><option value="">Select menu item…</option>{(menu.data??[]).map(m=><option key={str(m.variantId)} value={str(m.variantId)}>{str(m.description)} · current {money(m.unitCentavos)}</option>)}</select></label>
+    <label>Price scope<select value={priceScope} onChange={e=>setPriceScope(e.target.value as 'CompanyBase'|'BranchOverride'|'ChannelOverride')}><option value="CompanyBase">CompanyBase</option><option value="BranchOverride">BranchOverride</option><option value="ChannelOverride">ChannelOverride</option></select></label>
+    <Input label="New unit price (PHP)" value={priceAmt} set={setPriceAmt}/>
+    <Input label="Reason" value={priceReason} set={setPriceReason}/>
+    <Btn disabled={c.busy||!priceVar||!priceAmt.trim()||!priceReason.trim()} onClick={()=>{c.run(()=>erp('price-schedule',{priceId:uid(),variantId:id(priceVar),scopeKind:priceScope,channel:priceScope==='ChannelOverride'?'DineIn':null,unitCentavos:cents(priceAmt.trim()),effectiveFrom:new Date().toISOString(),effectiveTo:null,enabled:true,reason:priceReason.trim()}));setDrawer('');}}>Publish price schedule</Btn>
    </div>
   </Dialog>
  </>;

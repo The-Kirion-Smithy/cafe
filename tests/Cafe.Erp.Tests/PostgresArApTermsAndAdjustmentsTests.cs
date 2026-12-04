@@ -135,5 +135,33 @@ public sealed partial class PostgresErpTests
         Assert.NotNull(cnDec.JournalId);
         Assert.Equal(6500L, await f.Scalar<long>("SELECT outstanding_centavos FROM erp_open_document WHERE branch_id=@b AND document_id=@id", ("id", inv)));
     }
+
+    [Fact]
+    public async Task M01_P0B_04_balance_adjustment_refuses_control_accounts_wrong_classifications_and_closed_periods()
+    {
+        await using var f = await Fixture.Create(); await f.SeedParties();
+        await MapFinance(f, "ar_invoice", f.Receivable, f.TenderControl);
+        var cashCtrl = Id(); var revAcc = Id(); var badDebtAcc = Id();
+        await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification,control_mapping) VALUES(@b,@id,'1010-CASH',true,'asset','cash_drawer')", ("id", cashCtrl));
+        await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'4010-REV',true,'income')", ("id", revAcc));
+        await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'6050-BD',true,'expense')", ("id", badDebtAcc));
+        await f.Run("INSERT INTO erp_credit_policy(branch_id,enabled,max_customer_outstanding_centavos,version,policy_reference,approved_by,approved_at) VALUES(@b,true,500000,0,'POL-M01',@a,now())", ("a", f.Manager));
+
+        var doc1 = Id();
+        var ar1 = new OriginateReceivable(Id(), doc1, f.Customer, "AR-M01", 10000, 0, Id(), "M01 test bill", new(2026, 11, 1));
+        await f.Tx("erp", (w, t) => f.Service.RequestReceivableAsync(w, new(Id(), ar1), t), "ar_originate");
+        await f.Tx("erp", (w, t) => f.Service.ApproveReceivableAsync(w, new(Id(), f.Actor, ar1), t), "approve_finance", f.ManagerSession);
+        await f.Tx("erp", (w, t) => f.Service.OriginateReceivableAsync(w, ar1, t), "ar_originate");
+
+        // 1. Control/cash account refused for non-cash balance adjustment
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Tx("erp", (w, t) => f.Service.RequestBalanceAdjustmentAsync(w, new(Id(), Id(), doc1, "BalanceCorrection", 1000, cashCtrl, new(2026, 11, 15), "Cash offset disallowed"), t), "settle_document"));
+
+        // 2. BadDebtWriteOff requires expense classification (income refused)
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Tx("erp", (w, t) => f.Service.RequestBalanceAdjustmentAsync(w, new(Id(), Id(), doc1, "BadDebtWriteOff", 1000, revAcc, new(2026, 11, 15), "Wrong class"), t), "settle_document"));
+
+        // 3. Closed accounting period refused at request time
+        await f.Run("UPDATE erp_period SET locked=true WHERE branch_id=@b AND start_date=DATE '2026-11-01'");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.RequestBalanceAdjustmentAsync(w, new(Id(), Id(), doc1, "BadDebtWriteOff", 1000, badDebtAcc, new(2026, 11, 15), "Closed period request"), t), "settle_document"));
+    }
 }
 #endif
