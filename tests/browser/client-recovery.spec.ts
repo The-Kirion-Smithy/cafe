@@ -95,7 +95,7 @@ test('operational HTTP refuses before any API request',async({context,page})=>{
 });
 
 const retry=(page:import('../../web/node_modules/@playwright/test').Page)=>page.getByRole('button',{name:'Recheck exact request'});
-const complete=(page:import('../../web/node_modules/@playwright/test').Page)=>page.getByRole('button',{name:'Complete existing cash intent'});
+const complete=(page:import('../../web/node_modules/@playwright/test').Page)=>page.getByRole('button',{name:/Confirm cash received/});
 async function openFinancial(page:import('../../web/node_modules/@playwright/test').Page){
  await page.goto(origin+'/#/pos');await expect(complete(page)).toBeEnabled();
  page.on('dialog',d=>void d.accept());
