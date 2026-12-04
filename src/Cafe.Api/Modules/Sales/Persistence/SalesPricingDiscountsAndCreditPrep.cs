@@ -412,6 +412,45 @@ public sealed partial class SalesTransactions
                 x => x.GetDecimal(0), ("cust", c.CustomerId));
             Must(outstanding + remaining <= erpPol.Limit, "Approved customer credit limit exceeded");
 
+#if CAFE_QUALIFICATION_BUSINESS
+            Guid? usedOverdueEx = null;
+            var custTerms = await s.Read("""
+                SELECT credit_limit_centavos, payment_terms_days, grace_period_days, block_on_overdue
+                FROM erp_party_credit_terms t
+                WHERE t.branch_id=@b AND t.party_id=@cust AND t.role='Customer' AND t.enabled
+                  AND NOT EXISTS(SELECT 1 FROM erp_party_credit_terms n WHERE n.branch_id=t.branch_id AND n.party_id=t.party_id AND n.role=t.role AND n.prior_revision_id=t.revision_id)
+                FOR SHARE
+                """, x => (Limit: x.GetInt64(0), TermsDays: x.GetInt32(1), GraceDays: x.GetInt32(2), BlockOverdue: x.GetBoolean(3)), ("cust", c.CustomerId));
+            if (custTerms.Count == 1)
+            {
+                var ctRow = custTerms[0];
+                bool overCustLimit = ctRow.Limit > 0 && outstanding + remaining > ctRow.Limit;
+                var pastGrace = ctRow.BlockOverdue
+                    ? await s.One("""
+                        SELECT count(*)
+                        FROM erp_open_document d
+                        LEFT JOIN erp_document_due_date dd ON dd.branch_id=d.branch_id AND dd.document_id=d.document_id
+                          AND NOT EXISTS(SELECT 1 FROM erp_document_due_date n WHERE n.branch_id=dd.branch_id AND n.prior_revision_id=dd.revision_id)
+                        WHERE d.branch_id=@b AND d.party_id=@cust AND d.kind='AR' AND d.outstanding_centavos>0
+                          AND @day > (COALESCE(dd.due_date, (d.business_date + (@terms * interval '1 day'))::date) + (@grace * interval '1 day'))::date
+                        """, x => x.GetInt64(0), ("cust", c.CustomerId), ("day", sh.Day), ("terms", ctRow.TermsDays), ("grace", ctRow.GraceDays))
+                    : 0L;
+                if (overCustLimit || pastGrace > 0)
+                {
+                    var exRows = await s.Read("""
+                        SELECT e.exception_id, e.max_amount_centavos
+                        FROM erp_overdue_exception_approval e
+                        WHERE e.branch_id=@b AND e.party_id=@cust AND e.document_id=@doc AND e.requested_by=@req AND e.approved_by<>@req
+                          AND NOT EXISTS(SELECT 1 FROM erp_overdue_exception_use u WHERE u.branch_id=e.branch_id AND u.exception_id=e.exception_id)
+                        FOR UPDATE
+                        """, x => (Id: x.GetGuid(0), MaxAmt: x.GetInt64(1)), ("cust", c.CustomerId), ("doc", c.ArDocumentId), ("req", sh.Cashier));
+                    Must(exRows.Count == 1 && exRows[0].MaxAmt >= remaining,
+                        pastGrace > 0 ? "Customer has overdue AR obligations past grace period; independent manager exception required" : "Customer-specific credit limit exceeded; independent manager exception required");
+                    usedOverdueEx = exRows[0].Id;
+                }
+            }
+#endif
+
             // Originate real AR journal + erp_open_document(AR) atomically (DR AR, CR TenderControl) — never a fake payment tender!
             var arMap = await PostingAccounts(s, "ar_invoice");
             var periodId = await s.One("SELECT period_id FROM erp_period WHERE branch_id=@b AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",
@@ -427,6 +466,11 @@ public sealed partial class SalesTransactions
                 ("doc", c.ArDocumentId), ("cust", c.CustomerId), ("amt", remaining), ("source", c.SourceId), ("j", journalId), ("day", sh.Day));
             await s.Change("INSERT INTO sales_credit_prep_entitlement(branch_id,entitlement_id,sale_id,customer_id,policy_revision_id,ar_document_id,ar_journal_id,authorized_amount_centavos,requested_by,approved_by,reason,source_id) VALUES(@b,@id,@sale,@cust,@pol,@doc,@j,@amt,@req,@actor,@reason,@source)",
                 ("id", c.EntitlementId), ("sale", o.Id), ("cust", c.CustomerId), ("pol", pol.Rev), ("doc", c.ArDocumentId), ("j", journalId), ("amt", remaining), ("req", sh.Cashier), ("actor", s.Actor), ("reason", reason), ("source", c.SourceId));
+#if CAFE_QUALIFICATION_BUSINESS
+            if (usedOverdueEx is Guid exId)
+                await s.Change("INSERT INTO erp_overdue_exception_use(branch_id,exception_id,document_id,actor) VALUES(@b,@ex,@doc,@actor)",
+                    ("ex", exId), ("doc", c.ArDocumentId), ("actor", s.Actor));
+#endif
 
             await Bump(s, o, "Confirmed");
             await Ticket(w, s, o, t);

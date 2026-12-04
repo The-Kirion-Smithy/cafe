@@ -106,7 +106,7 @@ public sealed partial class PostgresErpTransactions
         PositiveMoney(c.AmountCentavos);Version(c.ExpectedPolicyVersion);
         return c with{Reference=FinanceReference(c.Reference),Reason=FinanceReason(c.Reason)};
     }
-    private static async Task<Mapping> ValidateAr(Sql s,OriginateReceivable c)
+    private static async Task<(Mapping Map,Guid? ExceptionId)> ValidateAr(Sql s,OriginateReceivable c,Guid requesterId)
     {
         await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@customer AND customer AND active FOR SHARE",r=>r.GetGuid(0),("customer",c.CustomerId));
         var policy=await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@branch AND enabled AND length(trim(policy_reference))>0 FOR UPDATE",
@@ -116,14 +116,15 @@ public sealed partial class PostgresErpTransactions
         if(outstanding+c.AmountCentavos>policy.Limit)throw new InvalidOperationException("Approved customer credit limit exceeded");
         if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_credit_invoice WHERE branch_id=@branch AND customer_id=@customer AND normalized_reference=@reference)",r=>r.GetBoolean(0),("customer",c.CustomerId),("reference",c.Reference)))
             throw new InvalidOperationException("Duplicate credit document reference");
-        return await Mapped(s,"ar_invoice");
+        var exceptionId=await CheckCustomerTermsAndOverdue(s,c.CustomerId,c.DocumentId,requesterId,c.AmountCentavos,c.BusinessDate);
+        return (await Mapped(s,"ar_invoice"),exceptionId);
     }
     public Task<ErpResult> RequestReceivableAsync(PlatformWork w,RequestReceivable c,CancellationToken ct)
     {
         Scope(w,"ar_originate");c=c with{Command=NormalizeAr(c.Command)};
         if(c.SourceId==c.Command.SourceId||c.SourceId==c.Command.ApprovalId)throw new ArgumentException("Separate request source required");
         return Execute(w,"proc_ar_request",c.SourceId,c,async s=>{
-            await ValidateAr(s,c.Command);
+            await ValidateAr(s,c.Command,s.Actor);
             var digest=ApprovalDigest(s.Branch,s.Actor,"ar_request",c.Command);
             await s.Changed("INSERT INTO erp_credit_request(branch_id,approval_id,document_id,requester_id,source_id,digest,command_json,created_at) VALUES(@branch,@approval,@doc,@actor,@source,@digest,@command,now())",
                 ("approval",c.Command.ApprovalId),("doc",c.Command.DocumentId),("actor",s.Actor),("source",c.SourceId),("digest",digest),("command",JsonSerializer.Serialize(c.Command,Json)));
@@ -174,7 +175,7 @@ public sealed partial class PostgresErpTransactions
         c=c with{Command=NormalizeAr(c.Command)};
         return Execute(w,"proc_approve_ar",c.SourceId,c,async s=>{
             await RequireCreditRequest(s,c.RequesterId,c.Command);
-            var map=await ValidateAr(s,c.Command);
+            var (map,_)=await ValidateAr(s,c.Command,c.RequesterId);
             await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,"ar_originate",new{Command=c.Command,Map=map});
             return Document();
         },ct);
@@ -184,7 +185,7 @@ public sealed partial class PostgresErpTransactions
         Scope(w,"ar_originate");c=NormalizeAr(c);
         return Execute(w,"proc_ar_origin",c.SourceId,c,async s=>{
             await RequireCreditRequest(s,s.Actor,c);
-            var map=await ValidateAr(s,c);
+            var (map,usedException)=await ValidateAr(s,c,s.Actor);
             var approval=await ConsumeFinanceApproval(s,c.ApprovalId,"ar_originate",new{Command=c,Map=map});
             await RequireUnusedApproval(s,c.ApprovalId);
             var journal=await Journal(s,c.SourceId,c.DocumentId,"ar_invoice",c.BusinessDate,Pair(map,c.AmountCentavos),null,c.ApprovalId,approval.Manager,c.Reason);
@@ -192,6 +193,11 @@ public sealed partial class PostgresErpTransactions
                 ("id",c.DocumentId),("customer",c.CustomerId),("amount",c.AmountCentavos),("source",c.SourceId),("journal",journal),("day",c.BusinessDate));
             await s.Changed("INSERT INTO erp_credit_invoice(branch_id,document_id,customer_id,normalized_reference,approval_id,policy_version,reason) VALUES(@branch,@id,@customer,@reference,@approval,@version,@reason)",
                 ("id",c.DocumentId),("customer",c.CustomerId),("reference",c.Reference),("approval",c.ApprovalId),("version",c.ExpectedPolicyVersion),("reason",c.Reason));
+#if CAFE_QUALIFICATION_BUSINESS
+            if(usedException is Guid exId)
+                await s.Changed("INSERT INTO erp_overdue_exception_use(branch_id,exception_id,document_id,actor) VALUES(@branch,@ex,@doc,@actor)",
+                    ("ex",exId),("doc",c.DocumentId),("actor",s.Actor));
+#endif
             return Document(journal);
         },ct);
     }

@@ -593,6 +593,30 @@ public static class ErpWorkspace
         ExpenseWrite<Cafe.Api.Modules.Sales.SubmitExpenseRequest>(e,"expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SubmitExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.WithdrawExpenseRequest>(e,"withdraw-expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.WithdrawExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.DecideExpenseRequest>(e,"expense-decision","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.DecideExpenseRequestAsync(a,r,c,approval,t));
+        // CX-08 Vertical 1: R04-D24, R04-D25, R04-D26 (Assisted AP/AR allocation, party terms/overdue & balance adjustments)
+        e.MapGet("/allocation-suggestion",(Guid branchId,Guid partyId,string kind,long amountCentavos,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.SuggestOldestFirstAllocationAsync(w,partyId,kind,amountCentavos,t),ct));
+        }));
+        Write<AllocateAssisted>(e,"allocate-assisted","settle_document",c=>c.SourceId,c=>c.PartyId,(s,w,c,t)=>s.AllocateAssistedAsync(w,c,t));
+        Write<ApplyAdvanceToDocument>(e,"apply-advance","settle_document",c=>c.SourceId,c=>c.ApplicationId,(s,w,c,t)=>s.ApplyAdvanceToDocumentAsync(w,c,t));
+        e.MapGet("/party-advances",(Guid branchId,Guid? partyId,string? kind,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PartyAdvancesAsync(w,partyId,kind,limit??50,offset??0,t),ct));
+        }));
+        Write<PublishPartyCreditTerms>(e,"party-credit-terms","approve_finance",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishPartyCreditTermsAsync(w,c,t));
+        e.MapGet("/party-credit-terms",(Guid branchId,Guid? partyId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PartyCreditTermsAsync(w,partyId,limit??50,offset??0,t),ct));
+        }));
+        Write<ApproveOverdueException>(e,"overdue-exception-approve","approve_finance",c=>c.SourceId,c=>c.ExceptionId,(s,w,c,t)=>s.ApproveOverdueExceptionAsync(w,c,t));
+        e.MapGet("/party-obligations",(Guid branchId,string kind,DateOnly asOf,Guid? partyId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PartyObligationsAsync(w,kind,asOf,partyId,limit??50,offset??0,t),ct));
+        }));
+        Write<RequestBalanceAdjustment>(e,"balance-adjustment-request","settle_document",c=>c.SourceId,c=>c.AdjustmentId,(s,w,c,t)=>s.RequestBalanceAdjustmentAsync(w,c,t));
+        Write<DecideBalanceAdjustment>(e,"balance-adjustment-decide","approve_finance",c=>c.SourceId,c=>c.AdjustmentId,(s,w,c,t)=>s.DecideBalanceAdjustmentAsync(w,c,t));
+        Read(e,"balance-adjustments","finance_read",(s,w,l,o,t)=>s.BalanceAdjustmentsAsync(w,l,o,t));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
