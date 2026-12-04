@@ -140,7 +140,9 @@ main {
   align-self: start;
 }
 .breadcrumb { color: var(--ink-muted); font-size: 12px; margin-bottom: 8px; }
-.page-title { margin-bottom: 16px; }
+.page-title { margin-bottom: 16px; display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.page-branch { display: grid; grid-template-columns: auto minmax(150px, 240px); align-items: center; gap: 10px; color: var(--ink-muted); font-size: 13px; }
+.page-branch select { width: 100%; min-width: 0; min-height: 48px; padding: 10px 12px; border: 1px solid #7f9286; border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; font-size: 1rem; }
 
 /* Notices & Cards */
 .notice {
@@ -493,6 +495,8 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 }
 
 @media (max-width: 520px) {
+  .page-title { align-items: stretch; flex-direction: column; gap: 10px; }
+  .page-branch { grid-template-columns: 1fr; gap: 4px; }
   .cart-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .cart-line > span { grid-column: 1 / -1; }
   .panel, .metric { padding: 14px; }

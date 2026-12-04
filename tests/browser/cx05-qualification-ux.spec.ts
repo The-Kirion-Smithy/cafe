@@ -44,6 +44,11 @@ async function loginUi(
   const res = await resPromise;
   expect(res.status(), `Login for ${username} must succeed`).toBe(200);
   await expect(page.getByRole('button', {name: 'Sign out'})).toBeEnabled();
+  const workspace = username.includes('kitchen') ? 'Kitchen display'
+    : username.includes('cashier') ? 'Point of sale'
+    : username.includes('manager') ? 'Overview & approvals'
+    : 'Overview & approvals';
+  await expect(page.getByRole('heading', {name: workspace, exact: true}), `Role-first landing for ${username}`).toBeVisible();
   return {context, page};
 }
 
@@ -308,6 +313,7 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     await expect(p.getByText('No current shift (server confirmed).')).toBeVisible();
 
     await p.getByRole('tab', {name: /Thermal Printer/}).click();
+    await expect(p.getByText('Native terminal printing unavailable', {exact: true})).toBeVisible();
     await expect(p.getByRole('heading', {name: 'Closed Shift Summaries'})).toBeVisible();
     await expect(p.getByRole('cell', {name: 'ORIGINAL', exact: true})).toBeVisible({timeout: 12000});
     await snap(p, '10-thermal-shift-close-queue.png');

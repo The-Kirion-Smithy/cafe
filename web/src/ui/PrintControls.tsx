@@ -102,6 +102,10 @@ export function ShiftCloseThermalPanel({
           <span>{loadError}</span>
         </div>
       )}
+      <div className="notice" role="status">
+        <strong>Native terminal printing unavailable</strong>
+        <span>This workspace can queue and reconcile server print jobs, but no verified native printer bridge is connected. Queueing a job does not send paper from this browser.</span>
+      </div>
       <section className="panel" aria-labelledby="shift-close-summaries-heading">
         <div className="panel-head">
           <div>
