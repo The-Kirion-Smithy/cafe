@@ -53,16 +53,17 @@ Paths without a root prefix are under src/Cafe.Api/Modules, except Platform unde
 | R04-D17 | PARTIAL | Sales/Persistence/SalesOrderDraftsChannelsKitchen.cs | Channel policies exist; scheduled branch prices pending |
 | R04-D18 | PARTIAL | Erp/Persistence/PostgresErpStockOperations.cs | Stock adjustment path exists; approval thresholds pending |
 | R04-D19 | PARTIAL | Erp/Persistence/PostgresErpStockOperations.cs | Counts exist; concurrent cycle count assessment pending |
-| R04-D20 | PARTIAL | Erp/Persistence/PostgresReplenishment.cs | Recommendations exist; consumption/lead-time coverage pending |
+| R04-D20 | PARTIAL | Erp/Persistence/PostgresReplenishment.cs | Consumption/lead-time recommendation implemented and tested; supplier commitment still requires approval |
 | R04-D21 | PARTIAL | Erp/Persistence/PostgresErpProcurement.cs | Procurement authority exists; pathway thresholds pending |
 | R04-D22 | PARTIAL | Erp/Persistence/PostgresErpPurchaseBatches.cs | Partial receiving exists; configurable variance controls pending |
 | R04-D23 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs | Invoice/AP path exists; three-way policy pending |
 
 ## Retained scope
 
-R01 PARTIAL: composed product workspaces; connected task journeys not yet rerun. R02 PARTIAL: composed native transport/ledger; product call-point integration underway. R03/R04 see all 41 IDs above. R05 NOT ASSESSED: exact-composition PostgreSQL/browser/restore evidence pending; independent Nox/Jane acceptance excluded. R06 PARTIAL: existing deploy/beta manifests/runbooks, exact candidate packaging and populated restore pending. Original issues #1–40 and #45 still require individual reconciliation; omission is not completion.
+R01 PARTIAL: composed product workspaces; connected task journeys not yet rerun. R02 PARTIAL: native bridge wired to shift-close product queue; Android/Windows compile passed, physical qualification pending. R03/R04 see all 41 IDs above. R05 NOT ASSESSED: exact-composition PostgreSQL/browser/restore evidence pending; independent Nox/Jane acceptance excluded. R06 PARTIAL: existing deploy/beta manifests/runbooks, exact candidate packaging and populated restore pending. Original issues #1–40 and #45 still require individual reconciliation; omission is not completion.
 
 ## Current evidence and continuation
 
-PASS: strict qualification API build with Host/Business/Cart/FinanceCustody/Recovery enabled, zero warnings/errors on initial donor composition. Printing/web checks running for first native call-point vertical. Next: finish native integration tests/recovery review, checkpoint; continue business requirements. No final integrated acceptance claimed.
+PASS: strict qualification API build with Host/Business/Cart/FinanceCustody/Recovery enabled, zero warnings/errors on initial donor composition. Completed: PostgreSQL Sales 67/67, ERP 98/98, Printing 15/15, web 16/16, client browser 17/17; Windows and Android Release builds zero warnings/errors; three web profiles and isolation passed. Exact receipts: tests/*/TestResults/cx07-*.trx. Next: connected full-day fixture, remaining business verticals, deployment recovery. No final integrated acceptance claimed.
+
 
