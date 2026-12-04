@@ -406,7 +406,12 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var sh=await Own(s,c.Custody,"Counted");await Clear(s,sh.Id);var count=await CountBy(s,sh);Must(count.Expected==await Expected(s,sh),"Count snapshot changed");Guid? manager=null;
         if(count.Expected!=count.Actual){Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
+#if CAFE_QUALIFICATION_BUSINESS
+        var disposition=await RequireClosingDisposition(s,sh,count);
+        await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by,disposition_policy_revision_id) VALUES(@b,@id,@v,now(),@manager,@disposition)",("id",sh.Id),("v",count.Version),("manager",manager),("disposition",disposition));
+#else
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by) VALUES(@b,@id,@v,now(),@manager)",("id",sh.Id),("v",count.Version),("manager",manager));
+#endif
         await Bump(s,sh,"Closed");
         await CreateShiftCloseSummaryAndPrintJobAsync(w,s,sh,count,manager,r.SourceId,string.IsNullOrWhiteSpace(c.Reason)?"Balanced shift close":Reason(c.Reason),t);
         return View(sh,"Closed");

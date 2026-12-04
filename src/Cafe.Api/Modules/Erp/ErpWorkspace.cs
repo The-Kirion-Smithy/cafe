@@ -459,6 +459,16 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OpeningRegistersAsync(w,t),ct));
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishOpeningFloatPolicy>(e,"opening-float-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishOpeningFloatPolicyAsync(a,r,c,t));
+        e.MapGet("/closing-disposition-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDispositionPoliciesAsync(w,t),ct));
+        }));
+        e.MapGet("/closing-drop-queue",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDropQueueAsync(w,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishClosingDispositionPolicy>(e,"closing-disposition-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishClosingDispositionPolicyAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.AcknowledgeDropRecipient>(e,"drop-recipient-ack","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AcknowledgeDropRecipientAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.SubmitExpenseRequest>(e,"expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SubmitExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.WithdrawExpenseRequest>(e,"withdraw-expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.WithdrawExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.DecideExpenseRequest>(e,"expense-decision","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.DecideExpenseRequestAsync(a,r,c,approval,t));

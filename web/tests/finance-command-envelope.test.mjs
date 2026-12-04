@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+
+test('cash policy and recipient commands preserve their source-bound identity',async()=>{
+  globalThis.location={protocol:'https:',hostname:'localhost'};
+  const result=await build({entryPoints:['src/qualification-api.ts'],bundle:true,format:'esm',platform:'browser',write:false,
+    define:{'import.meta.env.MODE':'"test"','import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS':'"1"'}});
+  const module=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+  const revision='11111111-1111-4111-8111-111111111111',ack='22222222-2222-4222-8222-222222222222';
+  for(const action of ['expense-allowance','daily-expense-schedule','opening-float-policy','closing-disposition-policy']){
+    const envelope=module.erp(action,{revisionId:revision});
+    assert.equal(envelope.body.command.sourceId,revision,action);
+  }
+  assert.equal(module.erp('drop-recipient-ack',{ackId:ack}).body.command.sourceId,ack);
+  assert.notEqual(module.erp('expense-request',{requestId:ack}).body.command.sourceId,ack);
+});
