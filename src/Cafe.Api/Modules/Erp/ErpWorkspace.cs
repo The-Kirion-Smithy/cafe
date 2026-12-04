@@ -617,6 +617,20 @@ public static class ErpWorkspace
         Write<RequestBalanceAdjustment>(e,"balance-adjustment-request","settle_document",c=>c.SourceId,c=>c.AdjustmentId,(s,w,c,t)=>s.RequestBalanceAdjustmentAsync(w,c,t));
         Write<DecideBalanceAdjustment>(e,"balance-adjustment-decide","approve_finance",c=>c.SourceId,c=>c.AdjustmentId,(s,w,c,t)=>s.DecideBalanceAdjustmentAsync(w,c,t));
         Read(e,"balance-adjustments","finance_read",(s,w,l,o,t)=>s.BalanceAdjustmentsAsync(w,l,o,t));
+        // CX-08 Vertical 2: R04-D27, R04-D28, R04-D29 (Standard cafe accounting, monthly period close & internal-only fiscal gate)
+        Write<ProvisionStandardCafeAccounting>(e,"standard-accounting-provision","approve_finance",c=>c.SourceId,c=>c.SetupId,(s,w,c,t)=>s.ProvisionStandardCafeAccountingAsync(w,c,t));
+        e.MapGet("/standard-accounting-profile",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.StandardAccountingProfileAsync(w,t),ct));
+        }));
+        Write<OpenMonthlyPeriod>(e,"monthly-period-open","approve_finance",c=>c.SourceId,c=>c.PeriodId,(s,w,c,t)=>s.OpenMonthlyPeriodAsync(w,c,t));
+        Write<CloseMonthlyPeriod>(e,"monthly-period-close","approve_finance",c=>c.SourceId,c=>c.CloseId,(s,w,c,t)=>s.CloseMonthlyPeriodAsync(w,c,t));
+        Read(e,"monthly-period-closes","journal_read",(s,w,l,o,t)=>s.MonthlyPeriodClosesAsync(w,l,o,t));
+        e.MapGet("/fiscal-compliance-status",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct)??await Access(http,access,branchId,"journal_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.FiscalComplianceStatusAsync(w,t),ct));
+        }));
+        Write<StatutoryInvoiceAttempt>(e,"statutory-invoice-issue","approve_finance",c=>c.SourceId,c=>c.DocumentId,(s,w,c,t)=>s.IssueStatutoryInvoiceAsync(w,c,t));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
