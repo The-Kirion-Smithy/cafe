@@ -400,11 +400,13 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     public Task<MutationOutcome> ApproveCloseAsync(BranchScope scope,SalesRequest r,ApproveClose c,CancellationToken ct=default)=>Run(scope,r,"approve-close",c.ShiftId,c,async(w,s,t)=>{
         var sh=await ShiftBy(s,c.ShiftId);Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current count required");var count=await CountBy(s,sh);
-        Must(count.Expected!=count.Actual,"No variance approval required");await Approve(s,sh,null,c.ApprovalId,"close",CloseDigest(sh,count,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"close");
+        Must(count.Expected!=count.Actual,"No variance approval required");
+        await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);
+        await Approve(s,sh,null,c.ApprovalId,"close",CloseDigest(sh,count,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"close");
     },ct);
     public Task<MutationOutcome> CloseAsync(BranchScope scope,SalesRequest r,CloseDrawer c,CancellationToken ct=default)=>Run(scope,r,"close",c.Custody.ShiftId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody,"Counted");await Clear(s,sh.Id);var count=await CountBy(s,sh);Must(count.Expected==await Expected(s,sh),"Count snapshot changed");Guid? manager=null;
-        if(count.Expected!=count.Actual){Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
+        if(count.Expected!=count.Actual){await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
         await RecordDailyExpenseHandovers(s,sh,count,c.DailyExpenseHandovers,r.SourceId);
 #if CAFE_QUALIFICATION_BUSINESS

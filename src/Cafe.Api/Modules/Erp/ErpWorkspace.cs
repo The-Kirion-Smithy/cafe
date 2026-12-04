@@ -471,6 +471,11 @@ public static class ErpWorkspace
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.ExpenseCategoryCommand>(e,"expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseCategoryAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.RetireExpenseCategory>(e,"retire-expense-category","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RetireExpenseCategoryAsync(a,r,c,t));
+        e.MapGet("/expense-category-risks",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ExpenseCategoryRisksAsync(w,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishExpenseCategoryRisk>(e,"expense-category-risk","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseCategoryRiskAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishExpenseAllowance>(e,"expense-allowance","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishExpenseAllowanceAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishDailyExpenseSchedule>(e,"daily-expense-schedule","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDailyExpenseScheduleAsync(a,r,c,t));
         e.MapGet("/opening-float-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
@@ -481,7 +486,16 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OpeningRegistersAsync(w,t),ct));
         }));
+        e.MapGet("/opening-additional-fundings",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OpeningAdditionalFundingsAsync(w,t),ct));
+        }));
+        e.MapGet("/shift-cash-transfers",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftCashTransfersAsync(w,t),ct));
+        }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishOpeningFloatPolicy>(e,"opening-float-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishOpeningFloatPolicyAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.ApproveOpeningAdditionalFunding>(e,"opening-additional-funding","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.ApproveOpeningAdditionalFundingAsync(a,r,c,t));
         e.MapGet("/closing-disposition-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDispositionPoliciesAsync(w,t),ct));
@@ -492,6 +506,18 @@ public static class ErpWorkspace
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishClosingDispositionPolicy>(e,"closing-disposition-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishClosingDispositionPolicyAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.AcknowledgeDropRecipient>(e,"drop-recipient-ack","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AcknowledgeDropRecipientAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.VerifyNextShiftTransfer>(e,"verify-next-shift-transfer","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.VerifyNextShiftTransferAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.RecordClosingTreasuryDeposit>(e,"closing-treasury-deposit","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RecordClosingTreasuryDepositAsync(a,r,c,t));
+        e.MapGet("/discrepancy-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DiscrepancyPoliciesAsync(w,t),ct));
+        }));
+        e.MapGet("/discrepancy-investigations",(Guid branchId,Guid? shiftId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DiscrepancyInvestigationsAsync(w,shiftId,t),ct));
+        }));
+        ExpenseWrite<Cafe.Api.Modules.Sales.PublishDiscrepancyPolicy>(e,"discrepancy-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDiscrepancyPolicyAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.RecordDiscrepancyInvestigation>(e,"discrepancy-investigation","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RecordDiscrepancyInvestigationAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.SubmitExpenseRequest>(e,"expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.SubmitExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.WithdrawExpenseRequest>(e,"withdraw-expense-request","drawer-operation-complete",c=>c.SourceId,(s,a,r,c,approval,t)=>s.WithdrawExpenseRequestAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.DecideExpenseRequest>(e,"expense-decision","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.DecideExpenseRequestAsync(a,r,c,approval,t));
