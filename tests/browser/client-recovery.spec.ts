@@ -78,7 +78,7 @@ test('403 after uncertain response retains command through reload',async({contex
 test('paired replay refuses missing authoritative original device ID',async({context,page})=>{
  const f=await fixture(context,'sales');
  await page.goto(origin+'/#/pos');
- await page.getByLabel('Opening cash (PHP)').fill('100');
+ await page.getByLabel(/Opening cash.*\(PHP\)/).fill('100');
  await expect(page.getByRole('button',{name:'Open shift',exact:true})).toBeEnabled();
  await page.getByRole('button',{name:'Open shift',exact:true}).click();
  await expect(page.getByRole('button',{name:'Recheck exact request'})).toBeEnabled();
