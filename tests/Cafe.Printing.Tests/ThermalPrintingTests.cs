@@ -1113,8 +1113,9 @@ public sealed class ThermalPrintingTests
 
             // 3. H4: Uncertain job unblocked ONLY after server-verified resolvedBy + newer updatedAt + Pending
             var uncertainJob = Guid.NewGuid();
+            var initialServerTime = DateTimeOffset.UtcNow;
             var ledger = new ThermalPrintJobLedger();
-            Assert.True(ledger.TryBeginJob(branchId, terminalId, uncertainJob, out _, out _));
+            Assert.True(ledger.TryBeginJob(branchId, terminalId, uncertainJob, out _, out _, serverUpdatedAtUtc: initialServerTime));
             ledger.CompleteJob(branchId, terminalId, uncertainJob, ThermalPrintOutcomeStatus.Uncertain, "WRITE_INTERRUPTED");
 
             // Stale timestamp or non-resolved retry stays blocked
@@ -1175,5 +1176,116 @@ public sealed class ThermalPrintingTests
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Ledger_ServerClockBaseline_HandlesDeviceClockSkewAndPostCrashRecovery()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "cafe-ledger-skew-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var ledgerPath = Path.Combine(tempDir, "ledger.json");
+
+        try
+        {
+            var branchId = Guid.NewGuid();
+            var terminalId = "POS-01";
+
+            // 1. Device clock ahead of server clock / post-crash recovery overwriting UpdatedAtUtc with UtcNow:
+            //    BaselineServerUpdatedAtUtc is preserved across CompleteJob and LoadLocked(), so a newer server timestamp still allows retry.
+            var aheadJobId = Guid.NewGuid();
+            var serverBaselinePast = DateTimeOffset.UtcNow.AddHours(-2);
+            var serverResolvedPast = serverBaselinePast.AddMinutes(5); // Still < device UtcNow!
+
+            var ledger1 = new ThermalPrintJobLedger(ledgerPath);
+            Assert.True(ledger1.TryBeginJob(branchId, terminalId, aheadJobId, out _, out _, serverUpdatedAtUtc: serverBaselinePast));
+
+            // Simulate crash while InFlight -> LoadLocked() overwrites UpdatedAtUtc with DateTimeOffset.UtcNow, preserving BaselineServerUpdatedAtUtc
+            var ledger2 = new ThermalPrintJobLedger(ledgerPath);
+
+            // Unresolved or same-timestamp server retry stays blocked
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, aheadJobId, out var unresolvedCode, out _, serverResolvedRetry: false, serverUpdatedAtUtc: serverResolvedPast));
+            Assert.Equal("JOB_UNCERTAIN", unresolvedCode);
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, aheadJobId, out var sameTimeCode, out _, serverResolvedRetry: true, serverUpdatedAtUtc: serverBaselinePast));
+            Assert.Equal("JOB_UNCERTAIN", sameTimeCode);
+
+            // Server resolved with timestamp strictly newer than BaselineServerUpdatedAtUtc unblocks despite device clock being ahead
+            Assert.True(ledger2.TryBeginJob(branchId, terminalId, aheadJobId, out _, out _, serverResolvedRetry: true, serverUpdatedAtUtc: serverResolvedPast));
+            ledger2.CompleteJob(branchId, terminalId, aheadJobId, ThermalPrintOutcomeStatus.Delivered, null);
+
+            // 2. Device clock behind server clock:
+            //    Server timestamps are ahead of device UtcNow, so stale/equal serverUpdatedAtUtc <= BaselineServerUpdatedAtUtc MUST remain blocked!
+            var behindJobId = Guid.NewGuid();
+            var serverAttempt2Time = DateTimeOffset.UtcNow.AddHours(2);
+            Assert.True(ledger2.TryBeginJob(branchId, terminalId, behindJobId, out _, out _, serverUpdatedAtUtc: serverAttempt2Time));
+            ledger2.CompleteJob(branchId, terminalId, behindJobId, ThermalPrintOutcomeStatus.Uncertain, "WRITE_INTERRUPTED");
+
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, behindJobId, out var staleCode, out _, serverResolvedRetry: true, serverUpdatedAtUtc: serverAttempt2Time));
+            Assert.Equal("JOB_UNCERTAIN", staleCode);
+            Assert.False(ledger2.TryBeginJob(branchId, terminalId, behindJobId, out var olderCode, out _, serverResolvedRetry: true, serverUpdatedAtUtc: serverAttempt2Time.AddMinutes(-1)));
+            Assert.Equal("JOB_UNCERTAIN", olderCode);
+
+            // Only strictly newer server resolution timestamp unblocks
+            Assert.True(ledger2.TryBeginJob(branchId, terminalId, behindJobId, out _, out _, serverResolvedRetry: true, serverUpdatedAtUtc: serverAttempt2Time.AddSeconds(1)));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class SendThrowingTransport : IThermalPrinterTransport
+    {
+        public string TransportKind => "send-throwing";
+        public Task<IReadOnlyList<ThermalPrinterDevice>> DiscoverPairedAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>([new("AA:BB:CC:DD:EE:01", "POS-80", TransportKind, true)]);
+
+        public Task<ThermalPrintResult> SendEscPosAsync(ThermalPrinterTarget target, byte[] payload, TimeSpan timeout, CancellationToken ct = default) =>
+            throw new InvalidOperationException("Simulated mid-write transport exception");
+    }
+
+    [Fact]
+    public async Task Dispatcher_ThrowingTransportOnPrintJob_ReturnsUncertain_AndPreDispatchCancelDoesNotMarkUncertain()
+    {
+        var approved = new Uri("https://pos.cafe.internal/");
+        var branchId = Guid.NewGuid();
+        var terminalId = "POS-01";
+        var ledger = new ThermalPrintJobLedger();
+        var dispatcher = new ThermalPrintBridgeDispatcher(new SendThrowingTransport(), ledger: ledger);
+        var b64 = Convert.ToBase64String(new EscPosBuilder().Initialize().Line("RECEIPT").Cut().ToBytes());
+
+        await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"configure","branchId":"{{branchId}}","terminalId":"{{terminalId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80}""");
+
+        // Pre-dispatch cancellation must NOT mark the job Uncertain in the ledger
+        var preCancelJobId = Guid.NewGuid();
+        using var preCts = new CancellationTokenSource();
+        preCts.Cancel();
+        var preCancelJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{preCancelJobId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","requestId":"req-precancel"}""",
+            preCts.Token);
+        using (var doc = JsonDocument.Parse(preCancelJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("CANCELLED", doc.RootElement.GetProperty("code").GetString());
+            Assert.Equal("Failed", doc.RootElement.GetProperty("outcome").GetString());
+            Assert.False(doc.RootElement.GetProperty("requiresPhysicalVerification").GetBoolean());
+        }
+        Assert.DoesNotContain(preCancelJobId, ledger.GetPendingUncertainJobIds(branchId, terminalId));
+
+        // ThrowingTransport on print-job returns Uncertain + WRITE_INTERRUPTED + requiresPhysicalVerification=true + safeToRetry=false
+        var jobId = Guid.NewGuid();
+        var resJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{jobId}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{b64}}","requestId":"req-throw"}""");
+        using (var doc = JsonDocument.Parse(resJson))
+        {
+            Assert.False(doc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("WRITE_INTERRUPTED", doc.RootElement.GetProperty("code").GetString());
+            Assert.Equal("Uncertain", doc.RootElement.GetProperty("outcome").GetString());
+            Assert.Equal("Uncertain", doc.RootElement.GetProperty("status").GetString());
+            Assert.True(doc.RootElement.GetProperty("requiresPhysicalVerification").GetBoolean());
+            Assert.False(doc.RootElement.GetProperty("safeToRetry").GetBoolean());
+        }
+        Assert.Contains(jobId, ledger.GetPendingUncertainJobIds(branchId, terminalId));
     }
 }

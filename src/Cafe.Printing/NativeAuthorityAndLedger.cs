@@ -631,7 +631,8 @@ public sealed record LocalPrintJobRecord(
     LocalPrintJobState State,
     int Attempts,
     DateTimeOffset UpdatedAtUtc,
-    string? LastError);
+    string? LastError,
+    DateTimeOffset? BaselineServerUpdatedAtUtc = null);
 
 public sealed class ThermalPrintJobLedger
 {
@@ -689,7 +690,8 @@ public sealed class ThermalPrintJobLedger
                 {
                     var canRetryResolved = serverResolvedRetry &&
                                            serverUpdatedAtUtc.HasValue &&
-                                           serverUpdatedAtUtc.Value > existing.UpdatedAtUtc;
+                                           existing.BaselineServerUpdatedAtUtc.HasValue &&
+                                           serverUpdatedAtUtc.Value > existing.BaselineServerUpdatedAtUtc.Value;
                     if (!canRetryResolved)
                     {
                         blockCode = "JOB_UNCERTAIN";
@@ -707,7 +709,8 @@ public sealed class ThermalPrintJobLedger
                 LocalPrintJobState.InFlight,
                 attempts,
                 DateTimeOffset.UtcNow,
-                null);
+                null,
+                serverUpdatedAtUtc ?? existing?.BaselineServerUpdatedAtUtc);
             SaveLocked();
             blockCode = null;
             blockMessage = null;
@@ -722,7 +725,9 @@ public sealed class ThermalPrintJobLedger
 
         lock (_gate)
         {
-            var attempts = _records.TryGetValue(key, out var existing) ? existing.Attempts : 1;
+            var hasExisting = _records.TryGetValue(key, out var existing);
+            var attempts = hasExisting ? existing!.Attempts : 1;
+            var baselineServerUpdatedAtUtc = hasExisting ? existing!.BaselineServerUpdatedAtUtc : null;
             var nextState = outcome switch
             {
                 ThermalPrintOutcomeStatus.Delivered => LocalPrintJobState.Delivered,
@@ -736,7 +741,8 @@ public sealed class ThermalPrintJobLedger
                 nextState,
                 attempts,
                 DateTimeOffset.UtcNow,
-                outcome == ThermalPrintOutcomeStatus.Delivered ? null : error);
+                outcome == ThermalPrintOutcomeStatus.Delivered ? null : error,
+                baselineServerUpdatedAtUtc);
             SaveLocked();
         }
     }

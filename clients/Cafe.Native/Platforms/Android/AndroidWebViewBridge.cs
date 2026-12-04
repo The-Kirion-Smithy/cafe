@@ -23,18 +23,22 @@ public sealed class AndroidWebViewBridge : IDisposable
     private readonly Android.Webkit.WebView _webView;
     private readonly NativePrintBridge _bridge;
     private readonly CafeWebMessageListener _listener;
+    private readonly Func<Uri?>? _targetOriginProvider;
     private long _attachGeneration;
     private bool _listenerAdded;
     private string? _attachedOriginRule;
+    private volatile bool _loadFailed;
     private bool _disposed;
 
     public AndroidWebViewBridge(
         Android.Webkit.WebView webView,
         NativePrintBridge bridge,
-        WebViewHandler? mauiHandler = null)
+        WebViewHandler? mauiHandler = null,
+        Func<Uri?>? targetOriginProvider = null)
     {
         _webView = webView ?? throw new ArgumentNullException(nameof(webView));
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
+        _targetOriginProvider = targetOriginProvider;
         _listener = new CafeWebMessageListener(this);
 
         ConfigureSettings(_webView.Settings);
@@ -46,13 +50,38 @@ public sealed class AndroidWebViewBridge : IDisposable
         _bridge.Detached += OnBridgeDetached;
     }
 
+    private Uri? ExpectedOrigin => _bridge.ApprovedOrigin ?? _targetOriginProvider?.Invoke();
+
+    public bool LastLoadFailed => _loadFailed;
+
+    public void PrepareOrigin(Uri approvedOrigin)
+    {
+        if (_disposed)
+            return;
+        ArgumentNullException.ThrowIfNull(approvedOrigin);
+        _loadFailed = false;
+        EnsureListenerAttachedOnMainThread(approvedOrigin);
+    }
+
     public static Task<string?> GetCookieHeaderAsync(Uri approvedOrigin)
     {
         if (approvedOrigin is null)
             return Task.FromResult<string?>(null);
 
         var cookie = Android.Webkit.CookieManager.Instance?.GetCookie(approvedOrigin.AbsoluteUri);
-        return Task.FromResult(string.IsNullOrWhiteSpace(cookie) ? null : cookie);
+        if (string.IsNullOrWhiteSpace(cookie) || ContainsControlChars(cookie))
+            return Task.FromResult<string?>(null);
+        return Task.FromResult<string?>(cookie);
+    }
+
+    private static bool ContainsControlChars(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch is '\r' or '\n' or '\0' || ch < 0x20 || ch == 0x7F)
+                return true;
+        }
+        return false;
     }
 
     public void Detach()
@@ -225,9 +254,14 @@ public sealed class AndroidWebViewBridge : IDisposable
         if (_disposed)
             return;
 
-        var approved = _bridge.ApprovedOrigin;
-        if (approved is not null && !NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
+        var expected = ExpectedOrigin;
+        if (expected is not null && NativePrintBridgeGuard.IsApprovedOrigin(expected, url))
         {
+            _loadFailed = false;
+        }
+        else if (expected is not null)
+        {
+            _loadFailed = true;
             _bridge.Detach();
             RemoveListenerOnMainThread();
         }
@@ -238,10 +272,17 @@ public sealed class AndroidWebViewBridge : IDisposable
         if (_disposed || view is null)
             return;
 
-        var approved = _bridge.ApprovedOrigin;
-        if (_bridge.IsAttached && approved is not null && NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
+        if (_loadFailed)
         {
-            EnsureListenerAttachedOnMainThread(approved);
+            _bridge.Detach();
+            RemoveListenerOnMainThread();
+            return;
+        }
+
+        var expected = ExpectedOrigin;
+        if (_bridge.IsAttached && expected is not null && NativePrintBridgeGuard.IsApprovedOrigin(expected, url))
+        {
+            EnsureListenerAttachedOnMainThread(expected);
             view.EvaluateJavascript("if (window === window.top && window.location.protocol === 'https:') { window.__cafeNativePrintHost = 'android-webview'; }", null);
         }
         else
@@ -255,6 +296,7 @@ public sealed class AndroidWebViewBridge : IDisposable
     {
         if (_disposed)
             return;
+        _loadFailed = true;
         _bridge.Detach();
         RemoveListenerOnMainThread();
     }
@@ -290,8 +332,8 @@ public sealed class AndroidWebViewBridge : IDisposable
         public override bool ShouldOverrideUrlLoading(Android.Webkit.WebView? view, IWebResourceRequest? request)
         {
             var url = request?.Url?.ToString();
-            var approved = _owner._bridge.ApprovedOrigin;
-            if (approved is not null && !NativePrintBridgeGuard.IsApprovedOrigin(approved, url))
+            var expected = _owner.ExpectedOrigin;
+            if (expected is not null && !NativePrintBridgeGuard.IsApprovedOrigin(expected, url))
             {
                 if (request?.IsForMainFrame == true)
                     _owner.HandleNavigationFailure();

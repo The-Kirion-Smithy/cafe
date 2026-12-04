@@ -38,7 +38,22 @@ public sealed class WindowsWebViewBridge : IDisposable
     {
         if (_disposed)
             return Task.CompletedTask;
-        return _initializeTask ??= InitializeCoreAsync();
+        if (_initializeTask is { IsFaulted: false, IsCanceled: false })
+            return _initializeTask;
+        return _initializeTask = InitializeWithResetAsync();
+    }
+
+    private async Task InitializeWithResetAsync()
+    {
+        try
+        {
+            await InitializeCoreAsync();
+        }
+        catch
+        {
+            _initializeTask = null;
+            throw;
+        }
     }
 
     private async Task InitializeCoreAsync()
@@ -214,75 +229,82 @@ public sealed class WindowsWebViewBridge : IDisposable
 
     private async void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (_disposed)
-            return;
-
-        var expectedOrigin = ExpectedOrigin;
-        var sourceUrl = args.Source;
-        var topLevelUrl = sender.Source;
-
-        var isMainFrame = Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) &&
-                          Uri.TryCreate(topLevelUrl, UriKind.Absolute, out var topUri) &&
-                          Uri.Compare(sourceUri, topUri, UriComponents.SchemeAndServer | UriComponents.PathAndQuery, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
-
-        if (expectedOrigin is null ||
-            !NativePrintBridgeGuard.IsApprovedOrigin(expectedOrigin, sourceUrl) ||
-            !isMainFrame)
-        {
-            return;
-        }
-
-        string rawJson;
         try
         {
-            rawJson = args.TryGetWebMessageAsString() ?? string.Empty;
-        }
-        catch (ArgumentException)
-        {
-            rawJson = args.WebMessageAsJson ?? string.Empty;
-        }
+            if (_disposed)
+                return;
 
-        string responseJson;
-        try
-        {
-            responseJson = await _bridge.HandleWebMessageAsync(sourceUrl, isMainFrame, rawJson);
-        }
-        catch (Exception ex)
-        {
-            responseJson = JsonSerializer.Serialize(new
+            var expectedOrigin = ExpectedOrigin;
+            var sourceUrl = args.Source;
+            var topLevelUrl = sender.Source;
+
+            var isMainFrame = Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) &&
+                              Uri.TryCreate(topLevelUrl, UriKind.Absolute, out var topUri) &&
+                              Uri.Compare(sourceUri, topUri, UriComponents.SchemeAndServer | UriComponents.PathAndQuery, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
+
+            if (expectedOrigin is null ||
+                !NativePrintBridgeGuard.IsApprovedOrigin(expectedOrigin, sourceUrl) ||
+                !isMainFrame)
             {
-                ok = false,
-                requestId = Guid.NewGuid().ToString("D"),
-                code = "BRIDGE_ERROR",
-                outcome = "Failed",
-                status = "Failed",
-                message = ex.Message,
-                safeToRetry = false,
-                requiresPhysicalVerification = false
-            }, Json);
-        }
+                return;
+            }
 
-        try
-        {
-            await MainThread.InvokeOnMainThreadAsync(() =>
+            string rawJson;
+            try
             {
-                if (_disposed || _coreWebView2 is null)
-                    return;
+                rawJson = args.TryGetWebMessageAsString() ?? string.Empty;
+            }
+            catch (ArgumentException)
+            {
+                rawJson = args.WebMessageAsJson ?? string.Empty;
+            }
 
-                var currentExpected = ExpectedOrigin;
-                if (currentExpected is null ||
-                    currentExpected != expectedOrigin ||
-                    !NativePrintBridgeGuard.IsApprovedOrigin(currentExpected, _coreWebView2.Source))
+            string responseJson;
+            try
+            {
+                responseJson = await _bridge.HandleWebMessageAsync(sourceUrl, isMainFrame, rawJson);
+            }
+            catch (Exception ex)
+            {
+                responseJson = JsonSerializer.Serialize(new
                 {
-                    return;
-                }
+                    ok = false,
+                    requestId = Guid.NewGuid().ToString("D"),
+                    code = "BRIDGE_ERROR",
+                    outcome = "Failed",
+                    status = "Failed",
+                    message = ex.Message,
+                    safeToRetry = false,
+                    requiresPhysicalVerification = false
+                }, Json);
+            }
 
-                _coreWebView2.PostWebMessageAsString(responseJson);
-            });
+            try
+            {
+                await MainThread.InvokeOnMainThreadAsync(() =>
+                {
+                    if (_disposed || _coreWebView2 is null)
+                        return;
+
+                    var currentExpected = ExpectedOrigin;
+                    if (currentExpected is null ||
+                        currentExpected != expectedOrigin ||
+                        !NativePrintBridgeGuard.IsApprovedOrigin(currentExpected, _coreWebView2.Source))
+                    {
+                        return;
+                    }
+
+                    _coreWebView2.PostWebMessageAsString(responseJson);
+                });
+            }
+            catch
+            {
+                // Ignore only if WebView2 closed while async dispatch was running.
+            }
         }
         catch
         {
-            // Ignore only if WebView2 closed while async dispatch was running.
+            /* fail closed; never crash WinUI process */
         }
     }
 }

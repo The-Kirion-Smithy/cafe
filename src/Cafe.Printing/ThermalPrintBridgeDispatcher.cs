@@ -289,6 +289,7 @@ public sealed class ThermalPrintBridgeDispatcher
                         }
 
                         var jobId = r.JobId!.Value;
+                        ct.ThrowIfCancellationRequested();
                         if (!_ledger.TryBeginJob(
                                 r.BranchId,
                                 r.TerminalId,
@@ -319,7 +320,6 @@ public sealed class ThermalPrintBridgeDispatcher
                         ThermalPrintResult res;
                         try
                         {
-                            ct.ThrowIfCancellationRequested();
                             dispatchedToTransport = true;
                             res = await _coordinator.PrintAsync(target, payloadToPrint, ct: ct);
                         }
@@ -383,12 +383,12 @@ public sealed class ThermalPrintBridgeDispatcher
             {
                 ok = false,
                 requestId,
-                code = "BRIDGE_TRANSPORT_ERROR",
-                outcome = "Failed",
-                status = "Failed",
+                code = dispatchedToTransport ? "WRITE_INTERRUPTED" : "BRIDGE_TRANSPORT_ERROR",
+                outcome = dispatchedToTransport ? "Uncertain" : "Failed",
+                status = dispatchedToTransport ? "Uncertain" : "Failed",
                 message = ex.Message,
                 safeToRetry = false,
-                requiresPhysicalVerification = false
+                requiresPhysicalVerification = dispatchedToTransport
             }, Json);
         }
     }

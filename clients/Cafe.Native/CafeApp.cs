@@ -79,7 +79,8 @@ public sealed class CafeApp : Application
             _androidBridge = new AndroidWebViewBridge(
                 androidWebView,
                 _printBridge,
-                web.Handler as Microsoft.Maui.Handlers.WebViewHandler);
+                web.Handler as Microsoft.Maui.Handlers.WebViewHandler,
+                approvedOriginProvider);
         }
 #elif WINDOWS
         if (web.Handler?.PlatformView is Microsoft.UI.Xaml.Controls.WebView2 winWebView)
@@ -156,7 +157,11 @@ public sealed class CafeApp : Application
         web.Navigated += (_, e) =>
         {
             _printBridge.SetNavigating(false);
-            if (e.Result == WebNavigationResult.Success && SameOrigin(approved, e.Url))
+            var navigationSucceeded = e.Result == WebNavigationResult.Success && SameOrigin(approved, e.Url);
+#if ANDROID
+            navigationSucceeded = navigationSucceeded && !(_androidBridge?.LastLoadFailed ?? false);
+#endif
+            if (navigationSucceeded)
             {
                 _printBridge.Attach(approved!);
                 Preferences.Default.Set(OriginPreference, approved!.AbsoluteUri);
@@ -191,10 +196,14 @@ public sealed class CafeApp : Application
             {
                 try
                 {
-                    await (_windowsInitTask ?? _windowsBridge.InitializeAsync());
+                    var initTask = _windowsInitTask is { IsFaulted: false, IsCanceled: false }
+                        ? _windowsInitTask
+                        : (_windowsInitTask = _windowsBridge.InitializeAsync());
+                    await initTask;
                 }
                 catch (Exception ex)
                 {
+                    _windowsInitTask = null;
                     _printBridge.Detach();
                     approved = null;
                     entry.IsEnabled = true;
@@ -203,6 +212,8 @@ public sealed class CafeApp : Application
                     return;
                 }
             }
+#elif ANDROID
+            _androidBridge?.PrepareOrigin(approved!);
 #endif
             web.Source = new UrlWebViewSource { Url = approved!.AbsoluteUri };
         };
