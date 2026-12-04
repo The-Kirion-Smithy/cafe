@@ -80,7 +80,7 @@ export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell}:{
 
 export function Input({label,value,set,type='text',inputMode,placeholder}:{label:string;value:string;set:(s:string)=>void;type?:string;inputMode?:'text'|'decimal'|'numeric';placeholder?:string}){return <label>{label}<input type={type} inputMode={inputMode} placeholder={placeholder} value={value} onChange={e=>set(e.target.value)}/></label>;}
 
-export function Btn({children,onClick,disabled=false}:{children:ReactNode;onClick:()=>void;disabled?:boolean}){return <button type="button" className="primary" disabled={disabled} onClick={onClick}>{children}</button>;}
+export function Btn({children,onClick,disabled=false,className}:{children:ReactNode;onClick:()=>void;disabled?:boolean;className?:string}){return <button type="button" className={className??'primary'} disabled={disabled} onClick={onClick}>{children}</button>;}
 
 export function Panel({title,children}:{title:string;children:ReactNode}){return <section className="panel" aria-label={title}><h2>{title}</h2>{children}</section>;}
 

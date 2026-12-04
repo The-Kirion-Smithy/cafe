@@ -141,8 +141,18 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     await assertNoHorizontalOverflow(o, 'Setup guide desktop');
     await snap(o, '03-setup-guide-desktop.png');
 
-    // Seed register, location, item, stock balance, direct stock receipt, and menu variant via real qualification API
+    // Seed standard cafe CoA, open accounting month, register, fixed opening float policy, location, item, stock balance, receipt, and menu variant via real qualification API
     const qRoot = `/api/v1/qualification/branches/${branchId}`;
+    const setupId = randomUUID();
+    expect((await apiPost(o, `${qRoot}/erp/standard-accounting-provision`, {
+      key: randomUUID(), command: {sourceId: setupId, setupId, reason: 'CX05 standard cafe CoA'},
+    })).status()).toBe(200);
+    const periodId = randomUUID();
+    const [yr, mo] = today.split('-').map(Number);
+    await apiPost(o, `${qRoot}/erp/monthly-period-open`, {
+      key: randomUUID(), command: {sourceId: periodId, periodId, year: yr, month: mo, reason: 'CX05 open current month'},
+    });
+
     const regAdminRes = await o.request.get(`${qRoot}/sales/register-admin`);
     expect(regAdminRes.status()).toBe(200);
     const regAdmin = (await regAdminRes.json()) as {qualificationTerminalId: string};
@@ -151,6 +161,10 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     expect((await apiPost(o, `${qRoot}/sales/registers/${drawerId}`, {
       sourceId: randomUUID(), key: randomUUID(), terminalId, enabled: true, label: 'Front Counter 01',
     }, 'PUT')).status()).toBe(200);
+    const floatRev = randomUUID();
+    expect((await apiPost(o, `${qRoot}/erp/opening-float-policy`, {
+      key: randomUUID(), command: {sourceId: floatRev, revisionId: floatRev, drawerId, expectedRevisionId: null, amountCentavos: 100000, enabled: true, reason: 'CX05 fixed float', fundingMode: 'FixedFloat', allowAdditionalFunding: false},
+    })).status()).toBe(200);
 
     const locId = randomUUID();
     const itemId = randomUUID();
@@ -170,6 +184,10 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     })).status()).toBe(200);
     expect((await apiPost(o, `${qRoot}/erp/catalog-variant`, {
       key: randomUUID(), command: {sourceId: revId, variantId, expectedRevisionId: null, revisionId: revId, description: 'Iced Spanish Latte', unitCentavos: 18000, key: {locationId: locId, itemId}, unitsPerItem: 1, enabled: true},
+    })).status()).toBe(200);
+    const polRev = randomUUID();
+    expect((await apiPost(o, `${qRoot}/erp/channel-policy`, {
+      key: randomUUID(), command: {sourceId: polRev, variantId, revisionId: polRev, expectedRevisionId: null, counterEnabled: true, dineInEnabled: true, takeoutEnabled: true, deliveryEnabled: true, kitchenStation: 'BAR'},
     })).status()).toBe(200);
 
     // Pair named device for cx05-cashier via Owner Devices UI
@@ -229,32 +247,30 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     await expect(p.getByText('No current shift (server confirmed).')).toBeVisible();
 
     // Inline decimal validation check (Nairis UX-02)
-    await p.getByLabel('Opening cash (PHP)').fill('abc');
+    await p.getByLabel('Opening cash counted (PHP)').fill('abc');
     await expect(p.locator('.field-error')).toBeVisible();
     await expect(p.getByRole('button', {name: 'Open shift', exact: true})).toBeDisabled();
-    await p.getByLabel('Opening cash (PHP)').fill('1000.00');
-    await expect(p.getByText('₱1,000.00')).toBeVisible();
+    await p.getByLabel('Opening cash counted (PHP)').fill('1000.00');
+    await p.getByLabel('Opening count evidence reference').fill('CX05-FLOAT-01');
+    await expect(p.getByText('₱1,000.00').first()).toBeVisible();
     await p.getByRole('button', {name: 'Open shift', exact: true}).click();
 
-    // Auto-transitions to Sell & Tender side-by-side layout at 1024x768!
+    // Auto-transitions to Sell & Tender side-by-side touch POS at 1024x768!
     await expect(p.getByRole('tab', {name: /Sell & Tender/})).toHaveAttribute('aria-selected', 'true');
     await expect(p.getByText('Front Counter 01 · Open')).toBeVisible();
-    await p.getByRole('button', {name: /Iced Spanish Latte/}).click();
-    await p.getByLabel('Quantity', {exact: true}).fill('2');
-    const addBtn = p.getByRole('button', {name: 'Add to cart', exact: true});
-    await expect(addBtn).toBeEnabled();
-    await addBtn.click();
-    await expect(p.getByRole('button', {name: /Confirm multi-item cart/})).toBeEnabled();
+    await p.locator('button.product', {hasText: 'Iced Spanish Latte'}).click();
+    await p.locator('button.product', {hasText: 'Iced Spanish Latte'}).click();
+    await expect(p.getByRole('button', {name: /Confirm order/})).toBeEnabled();
     await assertNoHorizontalOverflow(p, 'POS Sell & Tender tablet 1024px');
     await snap(p, '06-pos-sell-tablet-1024.png');
 
-    await p.getByRole('button', {name: /Confirm multi-item cart/}).click();
+    await p.getByRole('button', {name: /Confirm order/}).click();
     await expect(p.getByText(/Total ₱360\.00/)).toBeVisible();
     await p.getByLabel('Cash received (PHP)').fill('400.00');
     await p.getByRole('button', {name: /Record cash payment/}).click();
     await expect(p.getByRole('button', {name: /Confirm cash received/})).toBeVisible();
     await p.getByRole('button', {name: /Confirm cash received/}).click();
-    await expect(p.getByText(/Confirmed payment ₱360\.00/)).toBeVisible();
+    await expect(p.getByText(/Paid ₱360\.00/)).toBeVisible();
 
     // 4. Kitchen Display (Tablet Landscape 1024x768)
     const kitchen = await loginUi(browser, 'cx05-kitchen', staffPass, {width: 1024, height: 768});
@@ -276,7 +292,8 @@ test('CX05-05 connected desktop & tablet UX qualification, blind close, thermal 
     await p.getByRole('button', {name: 'Refresh data'}).click();
     await expect(p.getByRole('button', {name: 'Confirm handoff'})).toBeVisible({timeout: 12000});
     await p.getByRole('button', {name: 'Confirm handoff'}).click();
-    await expect(p.getByText(/Fulfilled · Total/)).toBeVisible();
+    await expect(p.locator('.pill.status-delivered', {hasText: 'Fulfilled'})).toBeVisible();
+    await expect(p.getByText(/Total ₱360\.00/)).toBeVisible();
 
     await p.getByRole('tab', {name: /Shift & Blind Count/}).click();
     await p.getByLabel('Actual counted cash (PHP)').fill('1355.00');

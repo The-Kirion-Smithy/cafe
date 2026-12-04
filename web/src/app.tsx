@@ -6,12 +6,13 @@ import {businessEnabled,operationalBuild,operational} from './qualification-mode
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
 const PeopleWorkspace = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./people-documents')) : null;
 
-type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
+type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'menu'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
 const routes:{id:Route;name:string;group:string}[]=[
   {id:'pos',name:'Point of sale',group:'Daily service'},
   {id:'kitchen',name:'Kitchen display',group:'Daily service'},
   {id:'fulfillment',name:'Delivery & bookings',group:'Daily service'},
   {id:'owner',name:'Overview & approvals',group:'Operations'},
+  {id:'menu',name:'Menu & products',group:'Operations'},
   {id:'erp',name:'Inventory & receiving',group:'Operations'},
   {id:'reports',name:'Financial reports',group:'Operations'},
   {id:'people',name:'People & attendance',group:'Administration'},
@@ -221,6 +222,7 @@ export function App(){
   const fulfillmentAccess=sales&&['delivery-rates.read','delivery.read','booking-resources.read','booking.read'].some(a=>has(effective,'sales',a));
   const deviceAccess=businessEnabled&&(admin||has(effective,'platform','device.pair'));
   const erpAccess=erp&&!!effective?.permissions.some(p=>p.feature==='erp');
+  const menuAccess=erp&&(has(effective,'erp','catalog_read')||has(effective,'erp','catalog_write'));
   const reportsAccess=erp&&['stock_read','procurement_read','finance_read','journal_read'].some(a=>has(effective,'erp',a));
   const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
   const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
@@ -234,6 +236,7 @@ export function App(){
     (session&&x.id==='kitchen'&&kitchen)||
     (session&&x.id==='fulfillment'&&fulfillmentAccess)||
     (session&&x.id==='owner')||
+    (session&&x.id==='menu'&&menuAccess)||
     (session&&x.id==='erp'&&erpAccess)||
     (session&&x.id==='reports'&&reportsAccess)||
     (session&&x.id==='people'&&peopleAccess)||
@@ -269,11 +272,12 @@ export function App(){
   );
   else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
   else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={async()=>{await refresh();}} onError={onError}/>;
-  else if(route==='setup')view=<div className="thermal-stack"><SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>{Qualification&&businessEnabled&&erpAccess&&<Suspense fallback={<section className="panel">Loading onboarding &amp; import…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" onError={onError}/></Suspense>}</div>;
+  else if(route==='setup')view=Qualification&&businessEnabled&&erpAccess?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" onError={onError}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
   else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
-  else if(Qualification&&businessEnabled&&((route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
+  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
   else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
+  else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
   else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
   else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
   else if(route==='devices')view=<Note title="Access denied">Device custody requires an available qualified workspace and current device or administration grant.</Note>;

@@ -7,6 +7,7 @@ import {WorkspaceTabs} from '../ui/Tabs';
 import {ExportBar} from '../ui/ExportBar';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {Dialog} from '../ui/Dialog';
+import {AddProductWizard} from './menu';
 import { useRead, str, bounded, Panel, Freshness, Pick, stockAmount, baseUnit, Input, Btn, Loading, Table, stockCells, useErpPages, rowId, MoreRecords, projectionLabel, businessDate, manilaDate, Receivables } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 
@@ -278,49 +279,6 @@ function PurchasingUnits(c:Context){
 }
 
 
-function AddProductWizard({c,stocks,recipes,items}:{c:Context;stocks:Row[];recipes:Row[];items:Row[]}){
- const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[err,setErr]=useState('');
- const [prodName,setProdName]=useState(''),[category,setCategory]=useState('Espresso & Coffee'),[size,setSize]=useState('16oz Iced'),[pricePhp,setPricePhp]=useState('165.00'),[stockSel,setStockSel]=useState(''),[unitsPer,setUnitsPer]=useState('1'),[station,setStation]=useState('BAR'),[recipeVer,setRecipeVer]=useState('');
- if(!qualification||!c.grant('erp','catalog_write'))return null;
- const selStock=stocks.find(s=>s.selection===stockSel);
- async function submit(){
-  if(!selStock||!prodName.trim()||!pricePhp.trim())return;
-  setBusy(true);setErr('');
-  try{
-   const variantId=uid(),revisionId=uid();
-   const description=`${prodName.trim()} (${size.trim()||'Regular'})`;
-   await execute(c.branch,erp('catalog-variant',{variantId,expectedRevisionId:null,revisionId,description,unitCentavos:cents(pricePhp.trim()),key:key(selStock),unitsPerItem:quantity(unitsPer.trim()||'1'),enabled:true}));
-   await execute(c.branch,erp('menu-label',{revisionId:uid(),variantId,expectedRevisionId:null,productName:prodName.trim(),category:category.trim()||'Espresso & Coffee',size:size.trim()||'Regular',sku:null,barcode:null,kitchenStation:station}));
-   if(recipeVer&&c.grant('sales','recipe.manage')){
-    await execute(c.branch,{module:'sales',path:'recipe-bindings/'+id(variantId),method:'PUT',body:{key:uid(),sourceId:uid(),expectedRevisionId:revisionId,revisionId:uid(),recipeVersionId:id(recipeVer)}});
-   }
-   setOpen(false);setProdName('');c.refresh();
-  }catch(e){setErr(reason(e));}
-  finally{setBusy(false);}
- }
- return <>
-  <div className="panel compact-notice"><div className="panel-head" style={{marginBottom:0}}><div><strong>Guided product publishing</strong><span className="muted"> — Create a menu product with category, size, price, kitchen station &amp; optional recipe in one step.</span></div><Btn disabled={c.busy} onClick={()=>setOpen(true)}>+ Add menu product</Btn></div></div>
-  <Dialog open={open} onClose={()=>setOpen(false)} title="Add sellable menu product" subtitle="Publishes catalog variant, menu label, kitchen routing, and optional recipe link" variant="drawer-right">
-   <div className="form-stack">
-    {err&&<p role="alert" className="notice">{err}</p>}
-    <Input label="Product name (e.g. Spanish Latte)" value={prodName} set={setProdName}/>
-    <div className="form-stack form-grid-2">
-     <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}><option>Espresso &amp; Coffee</option><option>Non-Coffee &amp; Tea</option><option>Pastries &amp; Bakery</option><option>Food &amp; Sandwiches</option><option>Beans &amp; Merchandise</option></select></label>
-     <Input label="Variant / size (e.g. 16oz Iced)" value={size} set={setSize}/>
-    </div>
-    <div className="form-stack form-grid-2">
-     <Input label="Selling price (PHP)" value={pricePhp} set={setPricePhp}/>
-     <label>Kitchen station<select value={station} onChange={e=>setStation(e.target.value)}><option value="BAR">BAR (Espresso / Cold Bar)</option><option value="HOT_KITCHEN">HOT_KITCHEN</option><option value="PASTRY">PASTRY</option><option value="EXPO">EXPO</option></select></label>
-    </div>
-    <Pick label="Backing stock balance" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)+' ('+unitText(baseUnit(items,r.itemId))+')'} value={stockSel} set={setStockSel}/>
-    <Input label="Stock units per item (when non-recipe)" value={unitsPer} set={setUnitsPer}/>
-    {c.grant('sales','recipe.manage')&&<label>Link published recipe (optional)<select value={recipeVer} onChange={e=>setRecipeVer(e.target.value)}><option value="">Packaged / direct-stock item (no recipe)</option>{recipes.map(r=><option key={str(r.versionId)} value={str(r.versionId)}>{str(r.description)} (yield {str(r.yield)})</option>)}</select></label>}
-    <Btn disabled={busy||c.busy||!prodName.trim()||!selStock||!pricePhp.trim()} onClick={()=>void submit()}>{busy?'Publishing product…':'Publish product to POS'}</Btn>
-   </div>
-  </Dialog>
- </>;
-}
-
 function CycleCountsAndDirectPurchase({c,stocks,parties}:{c:Context;stocks:Row[];parties:Row[]}){
  const sessions=useRead<Row[]>(c,'erp',qualification?'cycle-counts?limit=25&offset=0':'','stock_read',false);
  const [mode,setMode]=useState<'Full'|'Selective'|'Continuous'>('Selective'),[freeze,setFreeze]=useState(false),[ccReason,setCcReason]=useState('Scheduled weekly cycle count');
@@ -378,7 +336,7 @@ export function Erp(c:Context){
  const erpTabs=[
   {id:'receive',label:'Receive stock',badge:pos.data?.length||undefined,content:<div className="operational-grid">{purchasingPanel}<div className="thermal-stack"><PurchaseBatches {...c}/>{qualification&&<Replenishment {...c}/>}</div></div>},
   {id:'stock',label:'Stock & lots',badge:stockRows.length||undefined,content:<div className="operational-grid">{inventoryPanel}<div className="thermal-stack"><StockOperations {...c}/>{qualification&&<><InventoryLots {...c}/><CycleCountsAndDirectPurchase c={c} stocks={stocks} parties={partyRows}/></>}</div></div>},
-  {id:'catalog',label:'Menu & pricing',content:<div className="thermal-stack"><AddProductWizard c={c} stocks={stocks} recipes={recipes.data??[]} items={items.data??[]}/><div className="operational-grid">{catalogPanel}{recipesPanel}<div ref={configurationReview}/><ProductConfiguration recipes={recipes} catalog={catalog} items={items} locations={locations} stock={stock} busy={c.busy} canSetup={c.grant('erp','stock_setup')} prepareStock={(item,loc)=>{setItemId(item);setLocation(loc);setStockLocation(loc);setStockSearch(itemLabel(item));setErpTab('stock');}} reviewRecipe={reviewRecipe} reviewVariant={reviewVariant} selectRecipe={selectReviewRecipe} selectVariant={selectReviewVariant}/>{qualification&&<><MenuLabels {...c}/><MenuModifiers {...c}/><VariantStrategies {...c}/><ChannelPolicies {...c}/></>}</div></div>},
+  {id:'catalog',label:'Menu & pricing',content:<div className="thermal-stack"><AddProductWizard c={c} stocks={stocks} recipes={recipes.data??[]} items={items.data??[]} locations={locations.data??[]}/><div className="operational-grid">{catalogPanel}{recipesPanel}<div ref={configurationReview}/><ProductConfiguration recipes={recipes} catalog={catalog} items={items} locations={locations} stock={stock} busy={c.busy} canSetup={c.grant('erp','stock_setup')} prepareStock={(item,loc)=>{setItemId(item);setLocation(loc);setStockLocation(loc);setStockSearch(itemLabel(item));setErpTab('stock');}} reviewRecipe={reviewRecipe} reviewVariant={reviewVariant} selectRecipe={selectReviewRecipe} selectVariant={selectReviewVariant}/>{qualification&&<><MenuLabels {...c}/><MenuModifiers {...c}/><VariantStrategies {...c}/><ChannelPolicies {...c}/></>}</div></div>},
   {id:'payables',label:'Payables & parties',badge:docs.data?.length||undefined,content:<div className="operational-grid">{payablesPanel}{partiesPanel}{qualification&&<SupplierDisbursements {...c}/>}<Receivables {...c}/></div>},
   {id:'setup',label:'Locations & setup',content:<div className="operational-grid">{locationsPanel}{qualification&&<><PurchasingUnits {...c}/><TreasuryMethods {...c}/></>}{tracePanel}</div>}
  ];
