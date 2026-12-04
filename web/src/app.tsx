@@ -147,8 +147,18 @@ function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh
 export function App(){
   const [route,setRoute]=useState(readRoute),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const generation=useRef(0),selected=useRef(''),authBusy=useRef(false);
-  const menuBtnRef=useRef<HTMLButtonElement>(null),closeNavBtnRef=useRef<HTMLButtonElement>(null),mainRef=useRef<HTMLElement>(null);
+  const menuBtnRef=useRef<HTMLButtonElement>(null),closeNavBtnRef=useRef<HTMLButtonElement>(null),mainRef=useRef<HTMLElement>(null),headerRef=useRef<HTMLElement>(null),asideRef=useRef<HTMLElement>(null);
+  const [isNarrow,setIsNarrow]=useState(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 860px)').matches);
   const {value,refresh:refreshHealth}=useHealth();
+
+  useEffect(()=>{
+    if(typeof window==='undefined')return;
+    const mq=window.matchMedia('(max-width: 860px)');
+    const onChange=(e:MediaQueryListEvent)=>setIsNarrow(e.matches);
+    setIsNarrow(mq.matches);
+    mq.addEventListener('change',onChange);
+    return()=>mq.removeEventListener('change',onChange);
+  },[]);
 
   const closeNav=useCallback((restoreFocus=false)=>{
     setNav(false);
@@ -166,14 +176,20 @@ export function App(){
     return()=>document.removeEventListener('keydown',onKey);
   },[nav,closeNav]);
 
-  // Mark <main> inert while the compact overlay drawer is open on narrow screens.
+  // Enforce focus containment & hide closed off-screen drawer from keyboard tab order on narrow screens.
   useEffect(()=>{
-    const el=mainRef.current as (HTMLElement & {inert?:boolean})|null;
-    if(!el)return;
-    const isNarrow=typeof window!=='undefined'&&window.matchMedia('(max-width: 860px)').matches;
-    el.inert=nav&&isNarrow;
-    return()=>{el.inert=false;};
-  },[nav]);
+    const mainEl=mainRef.current as (HTMLElement & {inert?:boolean})|null;
+    const headerEl=headerRef.current as (HTMLElement & {inert?:boolean})|null;
+    const asideEl=asideRef.current as (HTMLElement & {inert?:boolean})|null;
+    if(mainEl)mainEl.inert=isNarrow&&nav;
+    if(headerEl)headerEl.inert=isNarrow&&nav;
+    if(asideEl)asideEl.inert=isNarrow&&!nav;
+    return()=>{
+      if(mainEl)mainEl.inert=false;
+      if(headerEl)headerEl.inert=false;
+      if(asideEl)asideEl.inert=false;
+    };
+  },[nav,isNarrow]);
 
   const clear=useCallback(()=>{generation.current++;selected.current='';setSession(null);setBranches([]);setBranchId('');setEffective(null);},[]);
   const onError=useCallback((e:unknown)=>{if(e instanceof ApiError&&e.status===401){clear();setError('Session expired or revoked. Sign in again.');location.hash='/login';}else if(e instanceof ApiError&&e.status===403){setEffective(null);setError(reason(e));}},[clear]);
@@ -198,7 +214,7 @@ export function App(){
   const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
   const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
 
-  const setupAccess=admin||deviceAccess||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||has(effective,'erp','stock_setup');
+  const setupAccess=admin||deviceAccess||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
   const visible=routes.filter(x=>
@@ -256,7 +272,7 @@ export function App(){
   return (
     <div className="shell">
       <a className="skip" href="#main" onClick={e=>{e.preventDefault();document.getElementById('main')?.focus();}}>Skip to content</a>
-      <header className="top">
+      <header ref={headerRef} className="top">
         <div className="top-left">
           <button
             ref={menuBtnRef}
@@ -281,7 +297,7 @@ export function App(){
         </div>
       </header>
       {nav&&<div className="drawer-backdrop" aria-hidden="true" onClick={()=>closeNav(true)}/>}
-      <aside id="navigation" className={'sidebar '+(nav?'open':'')} aria-label="Workspace navigation">
+      <aside ref={asideRef} id="navigation" className={'sidebar '+(nav?'open':'')} aria-label="Workspace navigation">
         <div className="drawer-head">
           <strong>Navigation</strong>
           <button ref={closeNavBtnRef} type="button" className="secondary compact-btn drawer-close" onClick={()=>closeNav(true)} aria-label="Close navigation menu">

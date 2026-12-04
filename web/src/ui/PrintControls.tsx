@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useState} from 'react';
-import {has,type Effective} from '../iam';
-import {execute,money,read,uid,type Row} from '../qualification-api';
+import {ApiError,has,reason as formatError,type Effective} from '../iam';
+import {erp,money,read,uid,type Operation,type Row} from '../qualification-api';
 import {operationalBuild} from '../qualification-mode';
 
 function str(v: unknown, fallback = '—') {
@@ -11,22 +11,27 @@ export function ShiftCloseThermalPanel({
   branch,
   effective,
   terminalId,
+  rev,
+  busy,
+  run,
   onError,
-  onMessage,
   compact = false,
 }: {
   branch: string;
   effective: Effective;
   terminalId?: string;
+  rev: number;
+  busy: boolean;
+  run: (op: () => Operation) => void;
   onError: (e: unknown) => void;
-  onMessage: (msg: string) => void;
   compact?: boolean;
 }) {
   const [summaries, setSummaries] = useState<Row[]>([]);
   const [jobs, setJobs] = useState<Row[]>([]);
   const [configs, setConfigs] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
   const [reason, setReason] = useState('');
   const [cfgTerminal, setCfgTerminal] = useState(terminalId ?? '');
   const [transportKind, setTransportKind] = useState('BluetoothClassic');
@@ -38,6 +43,7 @@ export function ShiftCloseThermalPanel({
   const canReadSummary = has(effective, 'sales', 'report.read') || has(effective, 'sales', 'shift.read');
   const canReadJobs = canReadSummary || has(effective, 'sales', 'approve-close') || has(effective, 'sales', 'register.manage');
   const canWritePrint = has(effective, 'sales', 'close') || has(effective, 'sales', 'approve-close') || has(effective, 'sales', 'register.manage');
+  const canTestPrint = has(effective, 'sales', 'close') || has(effective, 'sales', 'register.manage');
   const canManagePrinter = has(effective, 'sales', 'register.manage');
 
   useEffect(() => {
@@ -47,6 +53,7 @@ export function ShiftCloseThermalPanel({
   const load = useCallback(async () => {
     if (operationalBuild || !canReadJobs) return;
     setLoading(true);
+    setLoadError('');
     try {
       const [s, j, c] = await Promise.all([
         canReadSummary ? read<Row[]>(branch, 'erp', 'shift-close-summaries?limit=20&offset=0') : Promise.resolve([]),
@@ -59,7 +66,8 @@ export function ShiftCloseThermalPanel({
       setJobs(Array.isArray(j) ? j : []);
       setConfigs(Array.isArray(c) ? c : []);
     } catch (e) {
-      onError(e);
+      setLoadError(formatError(e));
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) onError(e);
     } finally {
       setLoading(false);
     }
@@ -67,26 +75,31 @@ export function ShiftCloseThermalPanel({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, rev]);
 
   if (operationalBuild) return null;
 
-  async function postPrint(path: string, command: Row, okMessage: string) {
-    setBusy(true);
-    try {
-      const r = await execute(branch, {module: 'erp', path, method: 'POST', body: {key: uid(), command}});
-      onMessage(r.replayed ? `${okMessage} (replayed)` : okMessage);
-      setReason('');
-      await load();
-    } catch (e) {
-      onError(e);
-    } finally {
-      setBusy(false);
-    }
+  function submitPrint(path: string, command: Row, okMessage: string) {
+    setLoadError('');
+    setStatusMessage(okMessage);
+    setReason('');
+    run(() => erp(path, command));
   }
 
   return (
     <div className="thermal-stack">
+      {loadError && (
+        <div className="notice" role="alert">
+          <strong>Thermal print data unavailable</strong>
+          <span>{loadError}</span>
+        </div>
+      )}
+      {statusMessage && (
+        <div className="notice" role="status">
+          <strong>Thermal print action submitted</strong>
+          <span>{statusMessage}</span>
+        </div>
+      )}
       <section className="panel" aria-labelledby="shift-close-summaries-heading">
         <div className="panel-head">
           <div>
@@ -95,11 +108,13 @@ export function ShiftCloseThermalPanel({
               Generated automatically only after shift closure (blind count remains confidential while shift is open). Non-fiscal internal control copy.
             </p>
           </div>
-          <button type="button" className="secondary" disabled={loading || busy} onClick={() => void load()}>
+          <button type="button" className="secondary" disabled={loading || busy || !canReadJobs} onClick={() => void load()}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
-        {summaries.length === 0 ? (
+        {!canReadSummary ? (
+          <p className="muted">Permission unavailable for shift-close summaries.</p>
+        ) : summaries.length === 0 ? (
           <p className="muted">No closed shift summaries recorded yet for your authorized scope.</p>
         ) : (
           <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="shift-close-summaries-heading">
@@ -143,10 +158,10 @@ export function ShiftCloseThermalPanel({
                             onClick={() => {
                               const why = reason.trim() || 'Manager binder reprint copy';
                               const src = uid();
-                              void postPrint(
+                              submitPrint(
                                 'shift-close-reprint',
                                 {sourceId: src, jobId: uid(), shiftId: sid, reason: why},
-                                `Audited COPY/REPRINT queued for ${str(row.closingReference)}`,
+                                `Audited COPY/REPRINT requested for ${str(row.closingReference)}`,
                               );
                             }}
                           >
@@ -171,7 +186,7 @@ export function ShiftCloseThermalPanel({
               Original shift-close receipts enqueue automatically on close. Failed jobs can be retried safely; Uncertain jobs require physical paper verification first.
             </p>
           </div>
-          {canWritePrint && (cfgTerminal || terminalId) && (
+          {canTestPrint && (cfgTerminal || terminalId) && (
             <button
               type="button"
               className="secondary"
@@ -179,10 +194,10 @@ export function ShiftCloseThermalPanel({
               onClick={() => {
                 const targetTerm = (cfgTerminal || terminalId || '').trim();
                 const src = uid();
-                void postPrint(
+                submitPrint(
                   'thermal-test-print',
                   {sourceId: src, jobId: uid(), terminalId: targetTerm, reason: reason.trim() || '80mm printer connectivity test'},
-                  'Thermal test print queued',
+                  'Thermal test print requested',
                 );
               }}
             >
@@ -205,7 +220,9 @@ export function ShiftCloseThermalPanel({
           </div>
         )}
 
-        {jobs.length === 0 ? (
+        {!canReadJobs ? (
+          <p className="muted">Permission unavailable for thermal print queue.</p>
+        ) : jobs.length === 0 ? (
           <p className="muted">No thermal print jobs queued.</p>
         ) : (
           <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="thermal-queue-heading">
@@ -242,10 +259,10 @@ export function ShiftCloseThermalPanel({
                               disabled={busy}
                               onClick={() => {
                                 const src = uid();
-                                void postPrint(
+                                submitPrint(
                                   'thermal-print-job-retry',
                                   {sourceId: src, jobId: jid, reason: reason.trim() || 'Operator retried failed print'},
-                                  'Failed print job re-queued',
+                                  'Failed print job re-queue requested',
                                 );
                               }}
                             >
@@ -260,10 +277,10 @@ export function ShiftCloseThermalPanel({
                                 disabled={busy}
                                 onClick={() => {
                                   const src = uid();
-                                  void postPrint(
+                                  submitPrint(
                                     'thermal-print-job-resolve',
                                     {sourceId: src, jobId: jid, resolution: 'ConfirmedDelivered', reason: reason.trim() || 'Operator confirmed paper printed'},
-                                    'Marked print job Confirmed Delivered',
+                                    'Confirmed Delivered resolution submitted',
                                   );
                                 }}
                               >
@@ -275,10 +292,10 @@ export function ShiftCloseThermalPanel({
                                 disabled={busy}
                                 onClick={() => {
                                   const src = uid();
-                                  void postPrint(
+                                  submitPrint(
                                     'thermal-print-job-resolve',
                                     {sourceId: src, jobId: jid, resolution: 'ConfirmedNotPrinted', reason: reason.trim() || 'Operator verified no paper output'},
-                                    'Marked Not Printed (ready for Retry)',
+                                    'Not Printed resolution submitted (ready for retry)',
                                   );
                                 }}
                               >
@@ -323,7 +340,7 @@ export function ShiftCloseThermalPanel({
               const existing = configs.find(c => String(c.terminalId) === targetTerm);
               const rev = uid();
               const widthNum = paperWidth === '58' ? 58 : 80;
-              void postPrint(
+              submitPrint(
                 'printer-config',
                 {
                   sourceId: rev,
@@ -339,7 +356,7 @@ export function ShiftCloseThermalPanel({
                   encoding,
                   autoPrintShiftClose: true,
                 },
-                `Saved ${widthNum}mm printer configuration`,
+                `${widthNum}mm printer configuration submitted`,
               );
             }}
           >

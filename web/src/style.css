@@ -398,7 +398,7 @@ main {
   background: var(--surface-subtle);
 }
 .review-confirm-box h3 { margin-bottom: 10px; }
-.field-error { color: var(--danger); font-weight: 600; font-size: 13px; }
+.field-error { color: var(--danger-ink); font-weight: 600; font-size: 13px; }
 
 /* Responsive Tables */
 .table-scroll {
@@ -470,11 +470,12 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
     height: 100dvh;
     z-index: 40;
     overflow-y: auto;
+    visibility: hidden;
     transform: translateX(-105%);
-    transition: transform 0.18s ease-out;
+    transition: transform 0.18s ease-out, visibility 0.18s;
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.2);
   }
-  .sidebar.open { transform: translateX(0); }
+  .sidebar.open { visibility: visible; transform: translateX(0); }
   .drawer-head { display: flex; }
   .drawer-backdrop {
     display: block;

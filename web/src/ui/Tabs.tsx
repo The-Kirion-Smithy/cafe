@@ -74,6 +74,7 @@ export function WorkspaceTabs({
               id={`${idPrefix}-tab-${t.id}`}
               data-tab-id={t.id}
               aria-selected={selected}
+              aria-controls={`${idPrefix}-panel-${t.id}`}
               tabIndex={selected ? 0 : -1}
               className="ws-tab"
               onClick={() => selectTab(t.id)}
