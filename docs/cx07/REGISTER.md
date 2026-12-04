@@ -36,10 +36,10 @@ Paths without a root prefix are under src/Cafe.Api/Modules, except Platform unde
 | R03-D18 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs; Sales | AR exists; credit prep entitlement not implemented |
 | R04-D01 | PARTIAL | Erp/Persistence/PostgresAgingAndTreasury.cs | Treasury methods exist; settlement schedule/fee policy pending |
 | R04-D02 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs | Clearing exists; assisted statement matching pending |
-| R04-D03 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs; ExpenseAllowanceMigration.cs | Category, independent approval and configured daily/shift limits implemented; recurring schedules pending |
+| R04-D03 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs; ExpenseAllowanceMigration.cs; DailyExpenseScheduleMigration.cs | Category, independent approval, daily/shift limits and versioned daily schedule implemented; per-transaction policy and high-risk classification pending |
 | R04-D04 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Recurring preauthorization pending |
 | R04-D05 | PARTIAL | Sales/Persistence/SalesTransactions.cs; SalesExpenseRequests.cs | Allowance caps reserve request capacity; actual drawer movement alone posts cash/expense; business-day dynamic policy needs more coverage |
-| R04-D06 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Daily obligation handover and uniqueness pending |
+| R04-D06 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs; DailyExpenseScheduleMigration.cs; web/src/qualification-shared.tsx | One scheduled request per branch/category/business day enforced; next-shift obligation transfer and closing rules pending |
 | R04-D07 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Opening float exists; verified incoming transfer pending |
 | R04-D08 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Drawer operations exist; full disposition lifecycle pending |
 | R04-D09 | PARTIAL | Sales/Domain/CashierShift.cs | Blind discrepancy approval exists; configurable escalation pending |
@@ -65,5 +65,7 @@ R01 PARTIAL: composed product workspaces; connected task journeys not yet rerun.
 ## Current evidence and continuation
 
 PASS: strict qualification API build with Host/Business/Cart/FinanceCustody/Recovery enabled, zero warnings/errors on initial donor composition. Completed: PostgreSQL Sales 67/67, ERP 98/98, Printing 15/15, web 16/16, client browser 17/17; Windows and Android Release builds zero warnings/errors; three web profiles and isolation passed. Exact receipts: tests/*/TestResults/cx07-*.trx. Next: connected full-day fixture, remaining business verticals, deployment recovery. No final integrated acceptance claimed.
+
+Daily schedule increment (2026-12-04): versioned, manager-published daily expense list; explicit cashier request binds the exact enabled revision, amount, and description to the current shift business day. A branch/category/day unique index prevents duplicate scheduled requests across concurrent cashiers and subsequent shifts. Existing allowance, independent approval, physical intent/completion, and journal controls remain in force. Focused synthetic PostgreSQL schedule test passed (1/1, `tests/Cafe.Sales.Tests/TestResults/cx07-daily-schedule.trx`); strict qualification API and web production builds passed. Expense suite and connected UI qualification remain pending at this checkpoint.
 
 

@@ -80,5 +80,34 @@ public sealed partial class PostgresSalesTests
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND posting_type='cash_expense'"));
         Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_request WHERE branch_id=@b"));
     }
+    [Fact]
+    public async Task Daily_schedule_is_unique_per_branch_day_and_stays_an_explicit_request()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var category=Id();var categoryRequest=new SalesRequest(category,Id().ToString("N"));
+        await f.Call("approve-cash-operation",(s,a)=>s.PublishExpenseCategoryAsync(a,categoryRequest,new(category,category,"Daily supplies")),f.Manager);
+        foreach(var scope in new[]{"Daily","Shift"})
+        {
+            var rev=Id();var policyRequest=new SalesRequest(rev,Id().ToString("N"));
+            await f.Call("approve-cash-operation",(s,a)=>s.PublishExpenseAllowanceAsync(a,policyRequest,new(rev,rev,category,scope,null,1000,true,"Synthetic cap")),f.Manager);
+        }
+        var scheduleId=Id();var scheduleRequest=new SalesRequest(scheduleId,Id().ToString("N"));
+        var schedule=new PublishDailyExpenseSchedule(scheduleId,scheduleId,category,null,250,"Daily cleaning",true,"Owner daily list");
+        await f.Call("approve-cash-operation",(s,a)=>s.PublishDailyExpenseScheduleAsync(a,scheduleRequest,schedule),f.Manager);
+        Assert.Single(await f.ReadWork("sales","approve-cash-operation",(s,w,t)=>s.DailyExpenseSchedulesAsync(w,t),f.Manager));
+        async Task<MutationOutcome> Submit(Guid revision,long amount,string description)
+        {
+            var request=Request();return await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,request,new(request.SourceId,Id(),f.At(1),category,amount,description,"synthetic-receipt",revision)));
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Submit(scheduleId,251,"Daily cleaning"));
+        var first=await Submit(scheduleId,250,"Daily cleaning");
+        Assert.True(Read<System.Text.Json.JsonElement>(first).TryGetProperty("requestId",out _));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Submit(scheduleId,250,"Daily cleaning"));
+        var next=Id();var nextRequest=new SalesRequest(next,Id().ToString("N"));
+        await f.Call("approve-cash-operation",(s,a)=>s.PublishDailyExpenseScheduleAsync(a,nextRequest,schedule with{SourceId=next,RevisionId=next,ExpectedRevisionId=scheduleId}),f.Manager);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Submit(next,250,"Daily cleaning"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_request WHERE branch_id=@b AND schedule_revision_id IS NOT NULL"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+    }
 }
 #endif

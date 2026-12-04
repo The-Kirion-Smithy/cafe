@@ -4,12 +4,14 @@ namespace Cafe.Api.Modules.Sales;
 
 public sealed record ExpenseCategoryCommand(Guid SourceId,Guid CategoryId,string Name);
 public sealed record RetireExpenseCategory(Guid SourceId,Guid CategoryId);
-public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,Guid CategoryId,long AmountCentavos,string Description,string EvidenceReference);
+public sealed record SubmitExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,Guid CategoryId,long AmountCentavos,string Description,string EvidenceReference,Guid? ScheduleRevisionId=null);
 public sealed record DecideExpenseRequest(Guid SourceId,Guid RequestId,long ShiftVersion,Guid? ApprovalId,bool Approve,string Reason);
 public sealed record WithdrawExpenseRequest(Guid SourceId,Guid RequestId,Custody Custody,string Reason);
 public sealed record ExpenseCategoryRow(Guid CategoryId,string Name,bool Retired);
 public sealed record PublishExpenseAllowance(Guid SourceId,Guid RevisionId,Guid CategoryId,string Scope,Guid? ExpectedRevisionId,long LimitCentavos,bool Enabled,string Reason);
 public sealed record ExpenseAllowanceRow(Guid CategoryId,string Scope,Guid RevisionId,long LimitCentavos,bool Enabled,string Reason);
+public sealed record PublishDailyExpenseSchedule(Guid SourceId,Guid RevisionId,Guid CategoryId,Guid? ExpectedRevisionId,long AmountCentavos,string Description,bool Enabled,string Reason);
+public sealed record DailyExpenseScheduleRow(Guid CategoryId,Guid RevisionId,long AmountCentavos,string Description,bool Enabled,string Reason,DateOnly? LastRequestedBusinessDate);
 public sealed record ExpenseRequestRow(Guid RequestId,Guid CategoryId,string Category,Guid ShiftId,long ShiftVersion,Guid RequestedBy,long AmountCentavos,string Description,string EvidenceReference,string MovementReason,string State,Guid? ApprovalId,Guid? JournalId);
 
 public sealed partial class SalesTransactions
@@ -62,10 +64,38 @@ public sealed partial class SalesTransactions
         return new Sql(w,ct).Read("SELECT p.category_id,p.scope,p.revision_id,p.limit_centavos,p.enabled,p.reason FROM sales_expense_allowance p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) ORDER BY p.category_id,p.scope",
             x=>new ExpenseAllowanceRow(x.GetGuid(0),x.GetString(1),x.GetGuid(2),x.GetInt64(3),x.GetBoolean(4),x.GetString(5)));
     }
+    public Task<MutationOutcome> PublishDailyExpenseScheduleAsync(BranchScope scope,SalesRequest r,PublishDailyExpenseSchedule c,CancellationToken ct=default)=>
+        RunExpense(scope,r,"approve-cash-operation","daily-expense-schedule",c.RevisionId,c,async(w,s,t)=>{
+            Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId&&c.AmountCentavos>0,"Source-bound positive daily expense required");
+            var prior=await s.Read("SELECT revision_id FROM sales_daily_expense_schedule p WHERE branch_id=@b AND category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",x=>x.GetGuid(0),("category",Id(c.CategoryId)));
+            Must(prior.Count<=1&&(prior.Count==0?null:(Guid?)prior[0])==c.ExpectedRevisionId,"Daily expense schedule revision changed");
+            await s.Change("INSERT INTO sales_daily_expense_schedule(branch_id,revision_id,prior_revision_id,category_id,description,amount_centavos,enabled,reason,actor) VALUES(@b,@rev,@prior,@category,@description,@amount,@enabled,@reason,@actor)",
+                ("rev",c.RevisionId),("prior",c.ExpectedRevisionId),("category",c.CategoryId),("description",Bounded(c.Description,160)),("amount",c.AmountCentavos),("enabled",c.Enabled),("reason",Bounded(c.Reason,160)),("actor",s.Actor));
+            return new{c.RevisionId,c.CategoryId};
+        },ct);
+    public Task<List<DailyExpenseScheduleRow>> DailyExpenseSchedulesAsync(PlatformWork w,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
+        return new Sql(w,ct).Read("""
+            SELECT p.category_id,p.revision_id,p.amount_centavos,p.description,p.enabled,p.reason,
+              (SELECT max(r.scheduled_business_date) FROM sales_expense_request r WHERE r.branch_id=p.branch_id AND r.category_id=p.category_id AND r.schedule_revision_id IS NOT NULL)
+            FROM sales_daily_expense_schedule p WHERE p.branch_id=@b
+              AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
+            ORDER BY p.category_id
+            """,x=>new DailyExpenseScheduleRow(x.GetGuid(0),x.GetGuid(1),x.GetInt64(2),x.GetString(3),x.GetBoolean(4),x.GetString(5),x.IsDBNull(6)?null:DateOnly.FromDateTime(x.GetDateTime(6))));
+    }
     public Task<MutationOutcome> SubmitExpenseRequestAsync(BranchScope scope,SalesRequest r,SubmitExpenseRequest c,CancellationToken ct=default)=>
         RunExpense(scope,r,"drawer-operation-complete","expense-request",c.RequestId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.AmountCentavos>0,"Source and positive amount required");
             var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);
+            if(c.ScheduleRevisionId.HasValue)
+            {
+                var schedule=await s.One("SELECT revision_id,amount_centavos,description FROM sales_daily_expense_schedule p WHERE p.branch_id=@b AND p.category_id=@category AND p.revision_id=@revision AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+                    x=>(Revision:x.GetGuid(0),Amount:x.GetInt64(1),Description:x.GetString(2)),("category",Id(c.CategoryId)),("revision",Id(c.ScheduleRevisionId.Value)));
+                Must(schedule.Amount==c.AmountCentavos&&schedule.Description==c.Description,"Exact current daily schedule amount and description required");
+                Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_request WHERE branch_id=@b AND category_id=@category AND scheduled_business_date=@day)",x=>x.GetBoolean(0),("category",c.CategoryId),("day",sh.Day)),"Daily expense already requested for this business day");
+            }
             // PlatformTransactions holds the branch lock; allowance and spend reads share that transaction.
             var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
                 x=>(Scope:x.GetString(0),Limit:x.GetInt64(1),Enabled:x.GetBoolean(2)),("category",Id(c.CategoryId)));
@@ -86,8 +116,8 @@ public sealed partial class SalesTransactions
             var category=await s.One("SELECT c.name FROM sales_expense_category c LEFT JOIN sales_expense_category_retirement r USING(branch_id,category_id) WHERE c.branch_id=@b AND c.category_id=@id AND r.category_id IS NULL",x=>x.GetString(0),("id",Id(c.CategoryId)));
             var description=Bounded(c.Description,160);var evidence=Bounded(c.EvidenceReference,160);
             var reason=Reason(category+": "+description+" [ref: "+evidence+"]");
-            await s.Change("INSERT INTO sales_expense_request(branch_id,request_id,category_id,shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,description,evidence_reference,reason) VALUES(@b,@id,@category,@shift,@epoch,@terminal,@actor,@amount,@description,@evidence,@reason)",
-                ("id",c.RequestId),("category",c.CategoryId),("shift",sh.Id),("epoch",sh.Epoch),("terminal",sh.Terminal),("actor",s.Actor),("amount",c.AmountCentavos),("description",description),("evidence",evidence),("reason",reason));
+            await s.Change("INSERT INTO sales_expense_request(branch_id,request_id,category_id,shift_id,custody_epoch,terminal_id,requested_by,amount_centavos,description,evidence_reference,reason,schedule_revision_id,scheduled_business_date) VALUES(@b,@id,@category,@shift,@epoch,@terminal,@actor,@amount,@description,@evidence,@reason,@revision,CAST(@scheduled_day AS date))",
+                ("id",c.RequestId),("category",c.CategoryId),("shift",sh.Id),("epoch",sh.Epoch),("terminal",sh.Terminal),("actor",s.Actor),("amount",c.AmountCentavos),("description",description),("evidence",evidence),("reason",reason),("revision",c.ScheduleRevisionId),("scheduled_day",c.ScheduleRevisionId.HasValue?sh.Day.ToDateTime(TimeOnly.MinValue):DBNull.Value));
             return new{c.RequestId,state="Pending"};
         },ct);
     private sealed record Expense(Guid Shift,long Epoch,Guid Terminal,Guid Requester,long Amount,string Reason);
