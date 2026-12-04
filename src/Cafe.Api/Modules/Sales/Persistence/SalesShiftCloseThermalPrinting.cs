@@ -41,6 +41,8 @@ public sealed record RetryPrintJob(Guid SourceId,Guid JobId,string Reason);
 public sealed record ResolveUncertainPrintJob(Guid SourceId,Guid JobId,string Resolution,string Reason);
 public sealed record RequestShiftCloseReprint(Guid SourceId,Guid JobId,Guid ShiftId,string Reason);
 public sealed record RequestThermalTestPrint(Guid SourceId,Guid JobId,Guid TerminalId,string Reason);
+public sealed record RequestCustomerReceiptPrint(Guid SourceId,Guid JobId,Guid SaleId,Guid TerminalId,string Reason);
+public sealed record RequestKitchenTicketPrint(Guid SourceId,Guid JobId,Guid SaleId,Guid TerminalId,string? Station,string Reason);
 
 public sealed partial class SalesTransactions
 {
@@ -403,6 +405,128 @@ public sealed partial class SalesTransactions
             await s.Change("INSERT INTO sales_thermal_print_event(branch_id,event_id,job_id,event_kind,detail,actor) VALUES(@b,@ev,@job,'Enqueued','Test print queued',@actor)",
                 ("ev",Guid.NewGuid()),("job",c.JobId),("actor",s.Actor));
             return JsonSerializer.Serialize(new{c.JobId,c.TerminalId,paperWidthMm,documentKind="TestPrint",status="Pending"},Json);
+        },ct);
+    }
+
+    public Task<MutationOutcome> RequestCustomerReceiptThermalPrintAsync(BranchScope scope,SalesRequest r,RequestCustomerReceiptPrint c,CancellationToken ct=default,Guid? boundTerminalId=null)
+    {
+        ShiftClosePrintingEnabled();
+        if(scope.Feature!="sales"||scope.Action is not ("confirm-cart" or "close" or "approve-close" or "register.manage"))
+            throw new UnauthorizedAccessException("Sales receipt print authority required");
+        return tx.ExecuteMutationAsync(scope,new("customer-receipt-print",r.Key,Id(r.SourceId),Id(c.JobId).ToString("D"),Digest(c)),async(w,t)=>{
+            Must(c.SourceId==r.SourceId,"Exact customer receipt print source required");
+            var why=Bounded(c.Reason,160);
+            if(scope.Action is "confirm-cart" or "close"&&boundTerminalId.HasValue&&Id(c.TerminalId)!=boundTerminalId.Value)
+                throw new UnauthorizedAccessException("Cashier customer receipt print must target bound terminal");
+            var s=new Sql(w,t);
+            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(c.TerminalId)));
+            var ord=await s.One("""
+                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,sh.cashier_id,
+                  COALESCE(bp."Name",o.branch_id::text),COALESCE(u."DisplayName",sh.cashier_id::text)
+                FROM sales_order o
+                JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+                LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
+                LEFT JOIN named_users u ON u."Id"=sh.cashier_id
+                WHERE o.branch_id=@b AND o.sale_id=@sale FOR SHARE OF o
+                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),CashierId:x.GetGuid(4),BranchName:x.GetString(5),CashierName:x.GetString(6)),("sale",Id(c.SaleId)));
+            var tenders=await s.Read("""
+                SELECT COALESCE(NULLIF(trim(channel),''),kind),applied_centavos,state
+                FROM sales_tender WHERE branch_id=@b AND sale_id=@sale AND state='Confirmed' ORDER BY tender_id
+                """,x=>new{channel=x.GetString(0),appliedCentavos=x.GetInt64(1),state=x.GetString(2)},("sale",c.SaleId));
+            var priorCount=await s.One("SELECT count(*)::int FROM sales_thermal_print_job WHERE branch_id=@b AND sale_id=@sale AND document_kind='CustomerReceipt'",x=>x.GetInt32(0),("sale",c.SaleId));
+            bool isReprint=priorCount>0;
+            int copyNumber=isReprint?priorCount:0;
+            var billElement=JsonSerializer.Deserialize<JsonElement>(ord.BillJson,Json);
+            var payload=JsonSerializer.Serialize(new
+            {
+                classification="INTERNAL NON-FISCAL CUSTOMER RECEIPT — NOT A BIR OFFICIAL RECEIPT OR STATUTORY TAX INVOICE",
+                documentKind="CustomerReceipt",
+                ord.BranchName,
+                ord.SaleId,
+                orderState=ord.State,
+                ord.CashierName,
+                ord.ConfirmedAt,
+                isReprint,
+                copyNumber,
+                bill=billElement,
+                tenders,
+                reason=why
+            },Json);
+            var sha=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+            await s.Change("""
+                INSERT INTO sales_thermal_print_job(branch_id,job_id,terminal_id,document_kind,sale_id,is_reprint,copy_number,
+                  payload_json,payload_sha256,status,attempt_count,reason,requested_by,source_id)
+                VALUES(@b,@job,@term,'CustomerReceipt',@sale,@reprint,@copy,@json,@sha,'Pending',0,@why,@actor,@source)
+                """,("job",c.JobId),("term",c.TerminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
+                ("json",payload),("sha",sha),("why",why),("actor",s.Actor),("source",c.SourceId));
+            await s.Change("INSERT INTO sales_thermal_print_event(branch_id,event_id,job_id,event_kind,detail,actor) VALUES(@b,@ev,@job,@kind,@detail,@actor)",
+                ("ev",Guid.NewGuid()),("job",c.JobId),("kind",isReprint?"ReprintRequested":"Enqueued"),
+                ("detail",isReprint?$"Customer receipt COPY #{copyNumber}: {why}":$"Customer receipt queued: {why}"),("actor",s.Actor));
+            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,c.TerminalId,documentKind="CustomerReceipt",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
+        },ct);
+    }
+
+    public Task<MutationOutcome> RequestKitchenTicketThermalPrintAsync(BranchScope scope,SalesRequest r,RequestKitchenTicketPrint c,CancellationToken ct=default,Guid? boundTerminalId=null)
+    {
+        ShiftClosePrintingEnabled();
+        if(scope.Feature!="sales"||scope.Action is not ("confirm-cart" or "kitchen-ack" or "close" or "approve-close" or "register.manage"))
+            throw new UnauthorizedAccessException("Kitchen ticket print authority required");
+        return tx.ExecuteMutationAsync(scope,new("kitchen-ticket-print",r.Key,Id(r.SourceId),Id(c.JobId).ToString("D"),Digest(c)),async(w,t)=>{
+            Must(c.SourceId==r.SourceId,"Exact kitchen ticket print source required");
+            var why=Bounded(c.Reason,160);
+            var stationFilter=string.IsNullOrWhiteSpace(c.Station)?null:NormalizeStation(c.Station);
+            var s=new Sql(w,t);
+            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(c.TerminalId)));
+            var ord=await s.One("""
+                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,COALESCE(bp."Name",o.branch_id::text)
+                FROM sales_order o LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
+                WHERE o.branch_id=@b AND o.sale_id=@sale FOR SHARE OF o
+                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),BranchName:x.GetString(4)),("sale",Id(c.SaleId)));
+            using var doc=JsonDocument.Parse(ord.BillJson);
+            var items=new List<object>();
+            if(doc.RootElement.TryGetProperty("lines",out var arr)&&arr.ValueKind==JsonValueKind.Array)
+            {
+                foreach(var el in arr.EnumerateArray())
+                {
+                    var st=el.TryGetProperty("kitchenStation",out var ks)&&ks.ValueKind==JsonValueKind.String?ks.GetString()!:"UNASSIGNED";
+                    if(stationFilter is not null&&!string.Equals(st,stationFilter,StringComparison.Ordinal))continue;
+                    items.Add(new
+                    {
+                        station=st,
+                        description=el.TryGetProperty("description",out var d)?d.GetString():"",
+                        quantity=el.TryGetProperty("quantity",out var q)?q.GetInt32():0
+                    });
+                }
+            }
+            Must(items.Count>0,"No kitchen ticket lines match the requested order/station");
+            var priorCount=await s.One("SELECT count(*)::int FROM sales_thermal_print_job WHERE branch_id=@b AND sale_id=@sale AND document_kind='KitchenTicket'",x=>x.GetInt32(0),("sale",c.SaleId));
+            bool isReprint=priorCount>0;
+            int copyNumber=isReprint?priorCount:0;
+            var payload=JsonSerializer.Serialize(new
+            {
+                classification="INTERNAL KITCHEN ORDER TICKET — NON-FISCAL",
+                documentKind="KitchenTicket",
+                ord.BranchName,
+                ord.SaleId,
+                orderState=ord.State,
+                station=stationFilter??"ALL",
+                ord.ConfirmedAt,
+                isReprint,
+                copyNumber,
+                items,
+                reason=why
+            },Json);
+            var sha=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+            await s.Change("""
+                INSERT INTO sales_thermal_print_job(branch_id,job_id,terminal_id,document_kind,sale_id,is_reprint,copy_number,
+                  payload_json,payload_sha256,status,attempt_count,reason,requested_by,source_id)
+                VALUES(@b,@job,@term,'KitchenTicket',@sale,@reprint,@copy,@json,@sha,'Pending',0,@why,@actor,@source)
+                """,("job",c.JobId),("term",c.TerminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
+                ("json",payload),("sha",sha),("why",why),("actor",s.Actor),("source",c.SourceId));
+            await s.Change("INSERT INTO sales_thermal_print_event(branch_id,event_id,job_id,event_kind,detail,actor) VALUES(@b,@ev,@job,@kind,@detail,@actor)",
+                ("ev",Guid.NewGuid()),("job",c.JobId),("kind",isReprint?"ReprintRequested":"Enqueued"),
+                ("detail",isReprint?$"Kitchen ticket COPY #{copyNumber}: {why}":$"Kitchen ticket queued: {why}"),("actor",s.Actor));
+            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,c.TerminalId,documentKind="KitchenTicket",station=stationFilter??"ALL",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
         },ct);
     }
 }

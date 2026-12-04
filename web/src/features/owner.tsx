@@ -36,8 +36,16 @@ function MerchantSettlementAndGovernancePanel(c:Context){
  const batches=useRead<Row[]>(c,'erp','merchant-settlement-batches?limit=50&offset=0','finance_read',true);
  const refunds=useRead<Row[]>(c,'erp','historical-refunds?limit=25&offset=0','finance_read',true);
  const procPolicies=useRead<Row[]>(c,'erp','procurement-policies','procurement_read',false);
+ const fiscal=useRead<Row>(c,'erp','fiscal-compliance-status','finance_read',false);
+ const stdAcc=useRead<Row>(c,'erp','standard-accounting-profile','finance_read',false);
+ const monthCloses=useRead<Row[]>(c,'erp','monthly-period-closes?limit=24&offset=0','journal_read',false);
+ const adjustments=useRead<Row[]>(c,'erp','balance-adjustments?limit=25&offset=0','finance_read',false);
+ const advances=useRead<Row[]>(c,'erp','party-advances?limit=25&offset=0','finance_read',false);
+ const tables=useRead<Row[]>(c,'erp','cafe-tables?limit=50&offset=0','menu.read',false,'sales');
+ const reservations=useRead<Row[]>(c,'erp','cafe-reservations?limit=50&offset=0','booking.read',false,'sales');
  const [decisionReason,setDecisionReason]=useState(''),[allowFeeVar,setAllowFeeVar]=useState(false);
- if(!qualification||(!c.grant('erp','finance_read')&&!c.grant('erp','procurement_read')))return null;
+ const [payFrom,setPayFrom]=useState('2026-12-01'),[payThrough,setPayThrough]=useState('2026-12-31');
+ if(!qualification||(!c.grant('erp','finance_read')&&!c.grant('erp','procurement_read')&&!c.grant('sales','booking.read')))return null;
  return <>
   {c.grant('erp','finance_read')&&<Panel title="Merchant settlement & clearing reconciliation"><p>Payment confirmation posts to clearing only; bank settlement requires assisted deposit matching and independent authorization. Unexpected clearing shortages cannot auto-write-off.</p>
    <h3>Configured channel policies</h3><Freshness q={policies}/>{policies.data?<Table rows={policies.data} cols={[['channel','Channel'],['settlementDelayDays','Delay (days)'],['feeBasisPoints','Fee (bps)'],['fixedFeeCentavos','Fixed fee',true],['feeRoundingMode','Rounding'],['varianceToleranceCentavos','Tolerance',true],['enabled','Enabled']]}/>:<Loading q={policies}/>}
@@ -47,6 +55,19 @@ function MerchantSettlementAndGovernancePanel(c:Context){
    <h3>Historical clearing-first refunds</h3><Freshness q={refunds}/>{refunds.data?<Table rows={refunds.data} cols={[['saleId','Sale'],['refundBusinessDate','Refund date'],['requestedAmountCentavos','Total',true],['clearingAmountCentavos','Clearing',true],['cashAmountCentavos','Cash',true],['cashFundingSource','Cash funding'],['state','State']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingApproval'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:true,reason:decisionReason.trim()}))}>Approve refund</Btn><button type="button" className="secondary" disabled={c.busy||!decisionReason.trim()} onClick={()=>c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:false,reason:decisionReason.trim()}))}>Reject</button></div>:null:undefined}/>:<Loading q={refunds}/>}
   </Panel>}
   {c.grant('erp','procurement_read')&&<Panel title="Procurement pathway & three-way match policies"><Freshness q={procPolicies}/>{procPolicies.data?<Table rows={procPolicies.data} cols={[['directPurchaseLimitCentavos','Direct purchase limit',true],['receivingQtyToleranceBps','Recv qty tol (bps)'],['receivingPriceToleranceBps','Recv price tol (bps)'],['threeWayMatchMode','Three-way mode'],['invoiceVarianceToleranceCentavos','Invoice tol',true],['enabled','Enabled'],['reason','Reason']]}/>:<Loading q={procPolicies}/>}</Panel>}
+  {c.grant('erp','finance_read')&&<Panel title="Standard accounting, monthly closure, adjustments & external payroll export">
+   {fiscal.data&&<p><strong>Internal-only accounting mode:</strong> {String(fiscal.data.accountingDisclaimer||'Internal management accounting only; statutory invoicing gated.')}</p>}
+   {stdAcc.data&&<div className="action-row"><span>Template: {String(stdAcc.data.templateVersion)} · Accounts: {String(stdAcc.data.activeAccountCount)} · Posting rules: {String(stdAcc.data.approvedPostingMapCount)} · CPA validated: {String(stdAcc.data.cpaValidated)}</span>{c.grant('erp','approve_finance')&&<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Provision standard cafe chart and posting rules'}))}>Provision standard cafe CoA</Btn>}</div>}
+   <h3>Controlled AP/AR balance adjustments</h3><Freshness q={adjustments}/>{adjustments.data?<Table rows={adjustments.data} cols={[['documentKind','Kind'],['adjustmentKind','Adjustment'],['partyName','Party'],['amountCentavos','Amount',true],['businessDate','Date'],['requestReason','Reason'],['state','State']]}/>:<Loading q={adjustments}/>}
+   <h3>Customer & supplier advances / unapplied balances</h3><Freshness q={advances}/>{advances.data?<Table rows={advances.data} cols={[['kind','Kind'],['partyName','Party'],['reference','Ref'],['originalCentavos','Original',true],['remainingCentavos','Remaining',true],['businessDate','Date']]}/>:<Loading q={advances}/>}
+   {c.grant('erp','journal_read')&&<><h3>Monthly accounting period closures</h3><Freshness q={monthCloses}/>{monthCloses.data?<Table rows={monthCloses.data} cols={[['periodMonth','Month'],['startDate','Start'],['endDate','End'],['journalCount','Journals'],['totalDebitCentavos','Debits',true],['openShiftCountAtClose','Open shifts'],['reason','Close reason']]}/>:<Loading q={monthCloses}/>}</>}
+   <h3>External payroll working-hour export (no internal payroll calculation)</h3>
+   <div className="action-row"><Input label="From (YYYY-MM-DD)" value={payFrom} set={setPayFrom}/><Input label="Through (YYYY-MM-DD)" value={payThrough} set={setPayThrough}/><a className="secondary" href={`/qualification/branches/${encodeURIComponent(c.branch)}/erp/payroll-working-hours.csv?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download CSV</a><a className="secondary" href={`/qualification/branches/${encodeURIComponent(c.branch)}/erp/payroll-working-hours.xlsx?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download XLSX</a></div>
+  </Panel>}
+  {(c.grant('sales','menu.read')||c.grant('sales','booking.read'))&&<Panel title="Cafe table workspace & reservations">
+   {c.grant('sales','menu.read')&&<><h3>Tables</h3><Freshness q={tables}/>{tables.data?<Table rows={tables.data} cols={[['label','Table'],['seats','Seats'],['status','Status'],['enabled','Enabled']]}/>:<Loading q={tables}/>}</>}
+   {c.grant('sales','booking.read')&&<><h3>Reservations</h3><Freshness q={reservations}/>{reservations.data?<Table rows={reservations.data} cols={[['customerName','Customer'],['contactInfo','Contact'],['reservedFor','When'],['guestCount','Guests'],['tableLabel','Table'],['status','Status']]}/>:<Loading q={reservations}/>}</>}
+  </Panel>}
  </>;
 }
 

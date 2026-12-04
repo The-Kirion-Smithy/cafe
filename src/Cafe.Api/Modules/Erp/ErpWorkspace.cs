@@ -667,6 +667,9 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"shift.read",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftAttendanceLinksAsync(w,shiftId,limit??50,offset??0,t),ct));
         }));
+        // CX-08 Vertical 5 (R02 residual): Native Customer Receipt & Kitchen Ticket thermal print jobs
+        ExpenseWrite<Cafe.Api.Modules.Sales.RequestCustomerReceiptPrint>(e,"customer-receipt-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestCustomerReceiptThermalPrintAsync(a,r,c,t));
+        ExpenseWrite<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint>(e,"kitchen-ticket-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestKitchenTicketThermalPrintAsync(a,r,c,t));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
