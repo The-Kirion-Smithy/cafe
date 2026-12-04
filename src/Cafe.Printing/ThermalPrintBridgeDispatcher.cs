@@ -80,7 +80,8 @@ public sealed class ThermalPrintBridgeDispatcher
         var scopedConfigured = GetConfiguredFor(req.BranchId, req.TerminalId);
         var decision = NativePrintBridgeGuard.Validate(
             approvedOrigin, callerOriginUrl, req, boundBranchId, boundTerminalId,
-            cashDrawerKickEnabled: scopedConfigured?.AllowCashDrawerKick ?? false);
+            cashDrawerKickEnabled: scopedConfigured?.AllowCashDrawerKick ?? false,
+            authoritativePayloadRequired: _authorityVerifier is not null);
 
         if (!decision.Allowed)
         {

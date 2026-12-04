@@ -5,6 +5,7 @@ export interface WorkspaceTab {
   label: string;
   badge?: string | number;
   content: ReactNode;
+  keepMounted?: boolean;
 }
 
 /**
@@ -98,7 +99,7 @@ export function WorkspaceTabs({
             hidden={!selected}
             className="ws-tabpanel"
           >
-            {selected && <div className="ws-tabpanel-inner">{t.content}</div>}
+            {(selected || t.keepMounted) && <div className="ws-tabpanel-inner">{t.content}</div>}
           </div>
         );
       })}

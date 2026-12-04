@@ -9,6 +9,17 @@ namespace Cafe.Printing.Tests;
 
 public sealed class ThermalPrintingTests
 {
+    [Fact]
+    public void Job_without_browser_bytes_requires_native_server_verifier()
+    {
+        var branch = Guid.NewGuid();
+        var origin = new Uri("https://pos.cafe.internal");
+        var request = new NativePrintBridgeRequest("print-job", branch, "terminal", Guid.NewGuid(), "Local POS");
+        Assert.Equal("PAYLOAD_REQUIRED", NativePrintBridgeGuard.Validate(origin, origin.AbsoluteUri, request, branch, "terminal").Code);
+        Assert.True(NativePrintBridgeGuard.Validate(origin, origin.AbsoluteUri, request, branch, "terminal", authoritativePayloadRequired: true).Allowed);
+        Assert.False(NativePrintBridgeGuard.Validate(origin, "https://foreign.example", request, branch, "terminal", authoritativePayloadRequired: true).Allowed);
+        Assert.False(NativePrintBridgeGuard.Validate(origin, origin.AbsoluteUri, request with { JobId = null }, branch, "terminal", authoritativePayloadRequired: true).Allowed);
+    }
     private sealed class FakeTransport : IThermalPrinterTransport
     {
         private readonly Queue<ThermalPrintResult> _results;
@@ -773,7 +784,7 @@ public sealed class ThermalPrintingTests
 
         // Retry same job1 after printer wakes up -> Delivered with AUTHORITATIVE server-rendered bytes (not forged caller bytes)!
         var okJobJson = await dispatcher.HandleAsync(approved, "https://pos.cafe.internal/pos", branchId, terminalId,
-            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job1}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"escPosBase64":"{{forgedCallerB64}}","requestId":"req-j1-b"}""");
+            $$"""{"action":"print-job","branchId":"{{branchId}}","terminalId":"{{terminalId}}","jobId":"{{job1}}","printerAddress":"AA:BB:CC:DD:EE:01","paperWidthMm":80,"requestId":"req-j1-b"}""");
         using (var doc = JsonDocument.Parse(okJobJson))
         {
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());

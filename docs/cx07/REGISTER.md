@@ -1,0 +1,68 @@
+# CX07 requirements-to-code register
+
+Authority: issue #1 comments 7406132583 and 7406057928. Development candidate only; BETA/production HOLD. Status is observed source coverage, not independent acceptance.
+
+## Composition
+
+Exact parent e1344a62bf4d48f11e5c5a1c5f506811054a15f6, tree a01aa7cc1f7221b7fffa678e36b70e0eb95be565. Exact donors 8f0dd2e841dc51257b8707f828bc810ddf8eafb2 and 564526c2c58cc8fd3bd96008d5546e31cef05833 merged with ancestry preserved. Remote pins and common parent verified. Original donor checkout untracked artifacts preserved in place. No Platform edits, grants, standard-unit activation, main merge or release.
+
+## Instructions and provenance
+
+Installed Forge port 0.3.0-rc.2 embeds canonical pin 0e8765de6e0e87ea9b4503714f08fa650e1a79c6; bootstrap/authority read. Ponytail 5.3.3 read and applied. Track Z controls read from CX04 authority; private canonical source availability still to verify. Current source reuse is REUSE/ADAPT of these exact authorized donors, not a claim of new private canonical qualification. Authenticated CLI actor Kirch-Nairu (291564617). Executor Codex, brownfield/in-flight, scoped writer, self-review non-accepting.
+
+## Decision coverage
+
+Paths without a root prefix are under src/Cafe.Api/Modules, except Platform under src/Cafe.Api. PARTIAL means source observed; actual composed runtime verification remains pending.
+
+| ID | Status | Existing source | Dependency / remaining work |
+|---|---|---|---|
+| R03-D01 | BLOCKED | Platform/Sync; clients/Cafe.Native | I01 device/sync authority; no qualified offline transaction store |
+| R03-D02 | BLOCKED | Platform; Sales/Persistence/SalesTransactions.cs | I01 allocation/device authority |
+| R03-D03 | BLOCKED | Platform | I01 expiring offline authority |
+| R03-D04 | PARTIAL | Sales/Persistence/SalesShiftCloseThermalPrinting.cs | Offline dispatch depends on I01; connected native integration in progress |
+| R03-D05 | PARTIAL | Sales/Domain/CashierShift.cs | Local count/outbox blocked by I01; existing online blind count |
+| R03-D06 | BLOCKED | Platform | Offline admission/replay requires I01 |
+| R03-D07 | PARTIAL | web/src/features/owner.tsx | Branch reports exist; central host/sync restricted |
+| R03-D08 | BLOCKED | Platform | I01 remote authority/sync |
+| R03-D09 | PARTIAL | Erp/Persistence/PostgresNonStockAndPolicies.cs | Branch revisions exist; company defaults/locks pending |
+| R03-D10 | PARTIAL | Erp/Persistence/PostgresNonStockAndPolicies.cs | Expected revision checks exist; central conflict/locks pending |
+| R03-D11 | BLOCKED | Platform | I01 device/custody transfer |
+| R03-D12 | PARTIAL | Platform/IamEndpoints.cs | Named sessions exist; PIN changes restricted |
+| R03-D13 | BLOCKED | Platform | I01 role/session step-up |
+| R03-D14 | PARTIAL | Platform/IamEndpoints.cs | Existing role authority; changes restricted |
+| R03-D15 | BLOCKED | Platform | I01 module authority |
+| R03-D16 | BLOCKED | Platform/OperatorProjections; Sales | Restricted projection; costing activation remains unqualified |
+| R03-D17 | BLOCKED | Erp/Persistence/PostgresErpTransactions.cs | Accountant-validated provisional adjustment policy/activation absent |
+| R03-D18 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs; Sales | AR exists; credit prep entitlement not implemented |
+| R04-D01 | PARTIAL | Erp/Persistence/PostgresAgingAndTreasury.cs | Treasury methods exist; settlement schedule/fee policy pending |
+| R04-D02 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs | Clearing exists; assisted statement matching pending |
+| R04-D03 | PARTIAL | Sales/Persistence/SalesExpenseRequests.cs | Category/independent approval exists; limits/schedules pending |
+| R04-D04 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Recurring preauthorization pending |
+| R04-D05 | PARTIAL | Sales/Persistence/SalesTransactions.cs; SalesExpenseRequests.cs | Actual cash movement/posting exists; allowance policy pending |
+| R04-D06 | NOT IMPLEMENTED | Sales/Persistence/SalesExpenseRequests.cs | Daily obligation handover and uniqueness pending |
+| R04-D07 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Opening float exists; verified incoming transfer pending |
+| R04-D08 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Drawer operations exist; full disposition lifecycle pending |
+| R04-D09 | PARTIAL | Sales/Domain/CashierShift.cs | Blind discrepancy approval exists; configurable escalation pending |
+| R04-D10 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Close fences exist; obligation transfer pending |
+| R04-D11 | PARTIAL | Sales/Persistence/SalesHistoricalDrawerRecovery.cs | Historical evidence boundaries exist; authorized refund funding needs assessment |
+| R04-D12 | PARTIAL | Erp/Persistence/PostgresErpMixedReversal.cs | Original tender lineage exists; integrated verification pending |
+| R04-D13 | PARTIAL | Erp/Persistence/PostgresErpMixedReversal.cs | Assess partial clearing-first allocation |
+| R04-D14 | PARTIAL | Erp/Persistence/PostgresErpTransactions.cs | Historical costs exist; condition-based recovery pending |
+| R04-D15 | PARTIAL | Sales/Persistence/SalesTransactions.cs | Pricing snapshots exist; promotion policy pending |
+| R04-D16 | NOT IMPLEMENTED | Sales | Discount compatibility/priority/limits pending |
+| R04-D17 | PARTIAL | Sales/Persistence/SalesOrderDraftsChannelsKitchen.cs | Channel policies exist; scheduled branch prices pending |
+| R04-D18 | PARTIAL | Erp/Persistence/PostgresErpStockOperations.cs | Stock adjustment path exists; approval thresholds pending |
+| R04-D19 | PARTIAL | Erp/Persistence/PostgresErpStockOperations.cs | Counts exist; concurrent cycle count assessment pending |
+| R04-D20 | PARTIAL | Erp/Persistence/PostgresReplenishment.cs | Recommendations exist; consumption/lead-time coverage pending |
+| R04-D21 | PARTIAL | Erp/Persistence/PostgresErpProcurement.cs | Procurement authority exists; pathway thresholds pending |
+| R04-D22 | PARTIAL | Erp/Persistence/PostgresErpPurchaseBatches.cs | Partial receiving exists; configurable variance controls pending |
+| R04-D23 | PARTIAL | Erp/Persistence/PostgresErpFinance.cs | Invoice/AP path exists; three-way policy pending |
+
+## Retained scope
+
+R01 PARTIAL: composed product workspaces; connected task journeys not yet rerun. R02 PARTIAL: composed native transport/ledger; product call-point integration underway. R03/R04 see all 41 IDs above. R05 NOT ASSESSED: exact-composition PostgreSQL/browser/restore evidence pending; independent Nox/Jane acceptance excluded. R06 PARTIAL: existing deploy/beta manifests/runbooks, exact candidate packaging and populated restore pending. Original issues #1–40 and #45 still require individual reconciliation; omission is not completion.
+
+## Current evidence and continuation
+
+PASS: strict qualification API build with Host/Business/Cart/FinanceCustody/Recovery enabled, zero warnings/errors on initial donor composition. Printing/web checks running for first native call-point vertical. Next: finish native integration tests/recovery review, checkpoint; continue business requirements. No final integrated acceptance claimed.
+

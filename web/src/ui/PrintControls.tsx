@@ -2,6 +2,8 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {ApiError,has,reason as formatError,type Effective} from '../iam';
 import {erp,id,money,read,uid,type Operation,type Receipt,type Row} from '../qualification-api';
 import {operationalBuild} from '../qualification-mode';
+import {businessProfile} from '../qualification-mode';
+import {configureNativePrinter,dispatchNativePrintJob,getNativePrintBridgeAvailability,type NativePrintBridgeResponse} from '../native-print-bridge';
 
 function str(v: unknown, fallback = '—') {
   return typeof v === 'string' && v.trim() ? v : fallback;
@@ -41,6 +43,14 @@ export function ShiftCloseThermalPanel({
   const [deviceAddress, setDeviceAddress] = useState('');
   const [paperWidth, setPaperWidth] = useState('80');
   const [encoding, setEncoding] = useState('CP437');
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const [nativeResult, setNativeResult] = useState<NativePrintBridgeResponse | null>(null);
+  const nativeLock = useRef(false);
+  const nativeScope = useRef(0);
+  const loadVersion = useRef(0);
+  const automaticAttempts = useRef(new Set<string>());
+  const nativeAvailable = getNativePrintBridgeAvailability().available;
+  useEffect(() => () => { nativeScope.current++; }, [branch, effective, terminalId]);
 
   const canReadSummary = has(effective, 'sales', 'report.read') || has(effective, 'sales', 'shift.read');
   const canReadJobs = canReadSummary || has(effective, 'sales', 'approve-close') || has(effective, 'sales', 'register.manage');
@@ -53,6 +63,8 @@ export function ShiftCloseThermalPanel({
   }, [terminalId, cfgTerminal]);
 
   const load = useCallback(async () => {
+    const version = ++loadVersion.current;
+    setSummaries([]);setJobs([]);setConfigs([]);
     if (operationalBuild || !canReadJobs) return;
     setLoading(true);
     setLoadError('');
@@ -64,19 +76,22 @@ export function ShiftCloseThermalPanel({
           ? read<Row[]>(branch, 'erp', 'printer-configs?limit=20&offset=0')
           : Promise.resolve([]),
       ]);
+      if (version !== loadVersion.current) return;
       setSummaries(Array.isArray(s) ? s : []);
       setJobs(Array.isArray(j) ? j : []);
       setConfigs(Array.isArray(c) ? c : []);
     } catch (e) {
+      if (version !== loadVersion.current) return;
       setLoadError(formatError(e));
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) onError(e);
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [branch, canManagePrinter, canReadJobs, canReadSummary, effective, onError, terminalId]);
 
   useEffect(() => {
     void load();
+    return () => { loadVersion.current++; };
   }, [load, rev]);
 
   useEffect(() => {
@@ -86,12 +101,51 @@ export function ShiftCloseThermalPanel({
     }
   }, [last]);
 
+  useEffect(() => {
+    if (operationalBuild || loading || busy || nativeBusy || !nativeAvailable || !terminalId || !canWritePrint) return;
+    const job = jobs.find(j => j.terminalId === terminalId && j.status === 'Pending' && j.documentKind === 'ShiftClose' && j.isReprint === false &&
+      !automaticAttempts.current.has(`${branch}/${String(j.jobId)}`) && configs.some(c => c.terminalId === terminalId && c.autoPrintShiftClose === true));
+    if (job) {
+      automaticAttempts.current.add(`${branch}/${String(job.jobId)}`);
+      void printNative(job);
+    }
+  }, [jobs, configs, loading, busy, nativeBusy, nativeAvailable, terminalId, canWritePrint, branch]);
+
   if (operationalBuild) return null;
 
   function submitPrint(path: string, buildCommand: () => Row) {
     setLoadError('');
     awaitingReceipt.current = true;
     run(() => erp(path, buildCommand()));
+  }
+
+  async function printNative(job: Row) {
+    if (nativeLock.current || busy || !nativeAvailable || !canWritePrint) return;
+    nativeLock.current = true;
+    const scope = nativeScope.current;
+    setNativeBusy(true);
+    setNativeResult(null);
+    try {
+      const config = configs.find(c => c.terminalId === job.terminalId);
+      if (!config || !['BluetoothClassic','WindowsQueue'].includes(String(config.transportKind)) || !config.deviceAddress)
+        throw new Error('Save a supported native printer configuration for this terminal first.');
+      if (config.paperWidthMm !== 58 && config.paperWidthMm !== 80)
+        throw new Error('Printer width must be 58mm or 80mm.');
+      const target: Parameters<typeof configureNativePrinter>[0] = {branchId:id(branch),terminalId:id(job.terminalId),apiProfile:businessProfile,
+        printerAddress:String(config.deviceAddress),printerName:String(config.deviceName),paperWidthMm:config.paperWidthMm as 58|80};
+      const configured = await configureNativePrinter(target);
+      if (scope !== nativeScope.current) return;
+      if (!configured.ok) { setNativeResult(configured); return; }
+      const result = await dispatchNativePrintJob({...target,jobId:id(job.jobId),isReprint:job.isReprint === true,copyNumber:Number(job.copyNumber)});
+      if (scope !== nativeScope.current) return;
+      setNativeResult(result);
+      if (['DUPLICATE_JOB','JOB_UNCERTAIN','JOB_NOT_PENDING'].includes(result.code)) return;
+      if (result.jobId !== job.jobId && result.outcome !== 'Uncertain') return;
+      // Reporting uses the workspace's durable mutation recovery; never redispatch to retry a report.
+      submitPrint('thermal-print-job-report', () => ({jobId:id(job.jobId),outcome:result.outcome,
+        errorDetail:result.outcome === 'Delivered' ? null : `${result.code}: ${result.message}`.slice(0,300)}));
+    } catch (e) { setLoadError(formatError(e)); }
+    finally { nativeLock.current = false; setNativeBusy(false); }
   }
 
   return (
@@ -103,9 +157,10 @@ export function ShiftCloseThermalPanel({
         </div>
       )}
       <div className="notice" role="status">
-        <strong>Native terminal printing unavailable</strong>
-        <span>This workspace can queue and reconcile server print jobs, but no verified native printer bridge is connected. Queueing a job does not send paper from this browser.</span>
+        <strong>{nativeAvailable ? 'Native terminal printing available' : 'Native terminal printing unavailable'}</strong>
+        <span>{nativeAvailable ? 'Native dispatch verifies the current session, terminal and server job before sending to the configured printer. Verify physical paper output.' : 'This browser can queue and reconcile server print jobs. Queueing does not send paper.'}</span>
       </div>
+      {nativeResult && <div className="notice" role="status"><strong>{nativeResult.code}</strong><span>{nativeResult.message}</span>{nativeResult.requiresPhysicalVerification && <span>Output is uncertain. Inspect the printer and resolve this job before any retry.</span>}</div>}
       <section className="panel" aria-labelledby="shift-close-summaries-heading">
         <div className="panel-head">
           <div>
@@ -260,6 +315,11 @@ export function ShiftCloseThermalPanel({
                       <td>{str(j.lastError ?? j.resolutionNote ?? j.reason)}</td>
                       <td>
                         <div className="action-row">
+                          {canWritePrint && nativeAvailable && status === 'Pending' && (
+                            <button type="button" className="primary compact-btn" disabled={busy || nativeBusy} onClick={() => void printNative(j)}>
+                              {nativeBusy ? 'Dispatching…' : 'Send to native printer'}
+                            </button>
+                          )}
                           {canWritePrint && status === 'Failed' && (
                             <button
                               type="button"

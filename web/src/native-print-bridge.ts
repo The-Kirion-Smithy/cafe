@@ -802,7 +802,7 @@ export function dispatchNativePrintJob(
     terminalId: string;
     jobId: string;
     printerAddress: string;
-    escPosBase64: string;
+    escPosBase64?: string;
     printerName?: string;
     paperWidthMm?: 80 | 58;
     requestCashDrawerKick?: boolean;
