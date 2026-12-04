@@ -109,5 +109,26 @@ public sealed partial class PostgresSalesTests
         Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_request WHERE branch_id=@b AND schedule_revision_id IS NOT NULL"));
         Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
     }
+    [Fact]
+    public async Task Optional_transaction_limit_restricts_each_expense_without_replacing_daily_and_shift_caps()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        var category=Id();var categoryRequest=new SalesRequest(category,Id().ToString("N"));
+        await f.Call("approve-cash-operation",(s,a)=>s.PublishExpenseCategoryAsync(a,categoryRequest,new(category,category,"Daily supplies")),f.Manager);
+        foreach(var (scope,limit) in new[]{("Daily",500L),("Shift",500L),("Transaction",200L)})
+        {
+            var rev=Id();var r=new SalesRequest(rev,Id().ToString("N"));
+            await f.Call("approve-cash-operation",(s,a)=>s.PublishExpenseAllowanceAsync(a,r,new(rev,rev,category,scope,null,limit,true,"Owner limit")),f.Manager);
+        }
+        async Task Submit(long amount)
+        {
+            var r=Request();await f.Call("drawer-operation-complete",(s,a)=>s.SubmitExpenseRequestAsync(a,r,new(r.SourceId,Id(),f.At(1),category,amount,"Supplies","synthetic-receipt")));
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Submit(201));
+        await Submit(200);await Submit(200);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>Submit(101));
+        Assert.Equal(2L,await f.Scalar<long>("SELECT count(*) FROM sales_expense_request WHERE branch_id=@b"));
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_cash_movement WHERE branch_id=@b"));
+    }
 }
 #endif

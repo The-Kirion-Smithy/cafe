@@ -50,7 +50,7 @@ public sealed partial class SalesTransactions
         },ct);
     public Task<MutationOutcome> PublishExpenseAllowanceAsync(BranchScope scope,SalesRequest r,PublishExpenseAllowance c,CancellationToken ct=default)=>
         RunExpense(scope,r,"approve-cash-operation","expense-allowance",c.RevisionId,c,async(w,s,t)=>{
-            Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId&&c.LimitCentavos>0&&c.Scope is "Daily" or "Shift","Valid source-bound positive allowance required");
+            Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId&&c.LimitCentavos>0&&c.Scope is "Daily" or "Shift" or "Transaction","Valid source-bound positive allowance required");
             var prior=await s.Read("SELECT revision_id FROM sales_expense_allowance p WHERE branch_id=@b AND category_id=@category AND scope=@scope AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",x=>x.GetGuid(0),("category",Id(c.CategoryId)),("scope",c.Scope));
             Must(prior.Count<=1&&(prior.Count==0?null:(Guid?)prior[0])==c.ExpectedRevisionId,"Allowance revision changed");
             await s.Change("INSERT INTO sales_expense_allowance(branch_id,revision_id,prior_revision_id,category_id,scope,limit_centavos,enabled,reason,actor) VALUES(@b,@rev,@prior,@category,@scope,@limit,@enabled,@reason,@actor)",
@@ -99,9 +99,14 @@ public sealed partial class SalesTransactions
             // PlatformTransactions holds the branch lock; allowance and spend reads share that transaction.
             var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
                 x=>(Scope:x.GetString(0),Limit:x.GetInt64(1),Enabled:x.GetBoolean(2)),("category",Id(c.CategoryId)));
-            Must(allowances.Count==2&&allowances.All(x=>x.Enabled)&&allowances.Select(x=>x.Scope).Distinct().Count()==2,"Daily and shift expense allowances must both be configured and enabled");
+            Must(allowances.All(x=>x.Enabled)&&allowances.Select(x=>x.Scope).Distinct().Count()==allowances.Count&&allowances.Any(x=>x.Scope=="Daily")&&allowances.Any(x=>x.Scope=="Shift"),"Daily and shift expense allowances must both be configured and enabled");
             foreach(var allowance in allowances)
             {
+                if(allowance.Scope=="Transaction")
+                {
+                    Must(c.AmountCentavos<=allowance.Limit,"Transaction expense allowance exceeded");
+                    continue;
+                }
                 var spent=await s.One("""
                     SELECT COALESCE(sum(r.amount_centavos),0)::bigint FROM sales_expense_request r
                     JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
