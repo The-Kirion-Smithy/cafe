@@ -412,7 +412,8 @@ main {
 }
 .table-scroll table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .table-scroll thead { position: sticky; top: 0; z-index: 2; }
-.table-scroll th, .table-scroll td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.table-scroll th, .table-scroll td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
+.table-scroll button { white-space: nowrap; }
 .table-scroll thead th { background: var(--surface-subtle); font-weight: 700; color: var(--ink); }
 .table-scroll tbody tr:last-child td, .table-scroll tbody tr:last-child th { border-bottom: 0; }
 .table-scroll td { min-width: 84px; }
@@ -440,6 +441,8 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 .fulfillment-record h3 { margin: 0 0 6px; }
 .fulfillment-record small { display: block; margin-bottom: 8px; }
 .qualification .notice a, .qualification a { color: var(--accent); text-decoration: underline; }
+.qualification a.primary { color: #fff; text-decoration: none; }
+.qualification a.secondary { color: var(--ink); text-decoration: none; }
 .qualification .notice button { justify-self: start; }
 .report-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 0; }
 .report-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
@@ -453,6 +456,7 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .operational-grid, .admin-grid, .login-grid { grid-template-columns: minmax(0, 1fr); }
   .login-aside { min-height: 220px; }
+  .ws-tab { padding: 10px 11px; font-size: 14px; }
 }
 
 /* Tablet Portrait & Mobile Navigation Overlay Drawer (<= 860px) */

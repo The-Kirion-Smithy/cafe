@@ -214,7 +214,7 @@ export function App(){
   const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
   const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
 
-  const setupAccess=admin||deviceAccess||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
+  const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
   const visible=routes.filter(x=>
