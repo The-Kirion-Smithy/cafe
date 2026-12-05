@@ -304,6 +304,9 @@ export function Owner(c:Context){
  const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
  async function verifyMovement(row:Row,action:'approve'|'cancel'){if(movementLock.current||c.busy)return;movementLock.current=true;setMovementChecking(true);setMovementError('');try{const snapshot=await read<Row[]>(c.branch,'sales','drawer-review');const latest=snapshot.find(x=>x.shiftId===row.shiftId);if(!latest||latest.shiftVersion!==row.shiftVersion||JSON.stringify(latest.pendingOperation)!==JSON.stringify(row.pendingOperation)){setMovementError('Drawer custody changed. Review the refreshed shift version and submit again. No approval or cancellation was sent.');c.refresh();return;}if(action==='approve'){if(movementKind==='Expense'&&!financeCustody)throw Error('Expense accounting unavailable. Refresh finance authority.');c.run(()=>sales('approve-cash-operation',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:uid(),kind:movementKind,amountCentavos:cents(movementAmount),approvalId:uid(),reason:drawerReason.trim()}));}else{const pending=row.pendingOperation as Row;c.run(()=>sales('drawer-operation-cancel',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:id(pending.operationId),reason:drawerReason.trim()}));}}catch(e){setMovementError(reason(e));c.onError(e);}finally{movementLock.current=false;setMovementChecking(false);}}
  const [ownerTab,setOwnerTab]=useState('approvals');
+ const readiness=useRead<Row>(c,'erp',qualification&&c.grant('erp','stock_read')?'setup-readiness':'','stock_read');
+ const readinessChecks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
+ const incompleteChecks=readinessChecks.filter(ch=>ch.ready!==true);
  const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(drawerReview.data?.filter(r=>!!r.pendingOperation).length??0);
  const ownerTabs=[
   {id:'approvals',label:'Approvals queue',badge:approvalBadge||undefined,content:<div className="operational-grid">{review.allowed&&<Panel title="Independent count review"><Freshness q={review}/>{review.data?<><p className="muted">Select a specific counted shift below to verify exact variance and record your approval reason before confirming.</p><Table rows={review.data} cols={[['shiftId','Shift'],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true]]} action={r=><button type="button" className={selectedReviewShiftId===str(r.shiftId)?'primary compact-btn':'secondary compact-btn'} onClick={()=>{setSelectedReviewShiftId(str(r.shiftId));setWhy('');}}>{selectedReviewShiftId===str(r.shiftId)?'Reviewing':'Review shift'}</button>}/>{selectedReview&&<div className="review-confirm-box" role="region" aria-label="Confirm shift variance approval"><h3>Selected shift variance review</h3><dl className="report-detail"><div><dt>Shift ID</dt><dd>{str(selectedReview.shiftId)}</dd></div><div><dt>Cashier</dt><dd>{typeof selectedReview.cashierName==='string'&&selectedReview.cashierName.trim()?selectedReview.cashierName:'Not projected in close queue'}</dd></div><div><dt>Register</dt><dd>{typeof selectedReview.registerLabel==='string'&&selectedReview.registerLabel.trim()?selectedReview.registerLabel:'Not projected in close queue'}</dd></div><div><dt>Expected cash</dt><dd>{money(selectedReview.expectedCentavos)}</dd></div><div><dt>Counted cash</dt><dd>{money(selectedReview.actualCentavos)}</dd></div><div><dt>Variance</dt><dd><strong>{money(selectedReview.varianceCentavos)}</strong></dd></div></dl><div className="form-stack"><Input label="Approval reason for this shift" value={why} set={setWhy}/><div className="action-row"><Btn disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')} onClick={()=>{if(window.confirm(`Approve variance of ${money(selectedReview.varianceCentavos)} for shift ${str(selectedReview.shiftId).slice(0,8)}?`)){c.run(()=>sales('approve-close',{shiftId:id(selectedReview.shiftId),countVersion:version(selectedReview.countVersion),approvalId:uid(),reason:why.trim()}));setSelectedReviewShiftId('');setWhy('');}}}>Approve difference ({money(selectedReview.varianceCentavos)})</Btn><button type="button" className="secondary" onClick={()=>{setSelectedReviewShiftId('');setWhy('');}}>Cancel</button></div></div></div>}</>:<Loading q={review}/>}</Panel>}
@@ -320,5 +323,29 @@ export function Owner(c:Context){
   ...(qualification&&(c.grant('sales','menu.read')||c.grant('sales','booking.read'))?[{id:'tables',label:'Tables & reservations',content:<div className="thermal-stack"><MerchantSettlementAndGovernancePanel {...c} section="tables"/></div>}]:[]),
   {id:'setup',label:'Policies & readiness',content:<div className="operational-grid">{qualification&&<><SetupReadinessAndDrafts {...c}/><BranchPoliciesPanel {...c}/><MerchantSettlementAndGovernancePanel {...c} section="policies"/></>}{(regs.allowed||bindings.allowed||report.allowed)&&<Panel title="Quick workspace shortcuts"><p>Prepare inventory, named terminal custody, and authoritative reports from the dedicated workspaces below.</p><div className="form-stack">{c.grant('erp','stock_read')&&<a href="#/erp">Inventory, receiving, recipes and menu setup</a>}{c.grant('platform','device.pair')&&<a href="#/devices">Named device custody and pairing</a>}{(c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<a href="#/reports">{qualification?'Financial reports (PDF, Excel, CSV)':'Financial reports'}</a>}</div></Panel>}</div>}
  ];
- return <WorkspaceTabs label="Overview and approval sections" idPrefix="owner" tabs={ownerTabs} activeId={ownerTab} onSelect={setOwnerTab}/>;
+ return (
+  <div className="owner-workspace">
+   {qualification&&readiness.data&&readiness.data.configurationReady===false&&(
+    <section className="setup-welcome-banner" role="region" aria-label="First-time café setup">
+     <div className="setup-welcome-copy">
+      <h2>Finish setting up your café</h2>
+      <p>Complete {incompleteChecks.length} remaining {incompleteChecks.length===1?'step':'steps'} before opening daily service: {incompleteChecks.slice(0,3).map(ch=>str(ch.label)).join(', ')}{incompleteChecks.length>3?` and ${incompleteChecks.length-3} more`:''}.</p>
+     </div>
+     <div className="setup-welcome-actions">
+      <a href="#/setup" className="primary-link-btn">Continue café setup</a>
+      <a href="#/devices" className="secondary-link-btn">Terminal custody</a>
+     </div>
+    </section>
+   )}
+   {report.data&&(
+    <section className="owner-snapshot-strip" aria-label="Branch business summary">
+     <div className="snapshot-stat"><span>Pending approvals</span><strong>{approvalBadge}</strong></div>
+     <div className="snapshot-stat"><span>Closed shifts</span><strong>{report.data.closedShifts.length}</strong></div>
+     <div className="snapshot-stat"><span>Stocked items</span><strong>{report.data.stock.length}</strong></div>
+     <div className="snapshot-stat"><span>Posted journals</span><strong>{report.data.journals.length}</strong></div>
+    </section>
+   )}
+   <WorkspaceTabs label="Overview and approval sections" idPrefix="owner" tabs={ownerTabs} activeId={ownerTab} onSelect={setOwnerTab}/>
+  </div>
+ );
 }
