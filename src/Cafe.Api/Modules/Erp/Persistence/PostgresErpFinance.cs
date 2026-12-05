@@ -35,7 +35,7 @@ public sealed partial class PostgresErpTransactions
     {
         Required(id);Required(requester);
         if(requester==s.Actor)throw new UnauthorizedAccessException("Independent finance approval required");
-        await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@branch AND \"ActorId\"=@requester AND \"Enabled\" FOR SHARE",r=>r.GetGuid(0),("requester",requester));
+        await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@branch AND \"ActorId\"=@requester AND \"Enabled\"",r=>r.GetGuid(0),("requester",requester));
         var digest=ApprovalDigest(s.Branch,requester,action,command);
         await s.Changed("INSERT INTO erp_finance_approval(branch_id,approval_id,action,requester_id,approved_by,approved_session_id,digest,expires_at,created_at) VALUES(@branch,@id,@action,@requester,@manager,@session,@digest,now()+interval '10 minutes',now())",
             ("id",id),("action",action),("requester",requester),("manager",s.Actor),("session",w.Scope.SessionId),("digest",digest));
@@ -109,7 +109,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task<(Mapping Map,Guid? ExceptionId)> ValidateAr(Sql s,OriginateReceivable c,Guid requesterId)
     {
         await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@customer AND customer AND active FOR SHARE",r=>r.GetGuid(0),("customer",c.CustomerId));
-        var policy=await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@branch AND enabled AND length(trim(policy_reference))>0 FOR UPDATE",
+        var policy=await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@branch AND enabled AND length(trim(policy_reference))>0",
             r=>new CreditPolicy(r.GetInt64(0),r.GetInt64(1)));
         if(policy.Version!=c.ExpectedPolicyVersion)throw new InvalidOperationException("Credit policy changed");
         var outstanding=await s.One("SELECT COALESCE(sum(outstanding_centavos),0) FROM erp_open_document WHERE branch_id=@branch AND party_id=@customer AND kind='AR'",r=>r.GetDecimal(0),("customer",c.CustomerId));
@@ -134,7 +134,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task RequireCreditRequest(Sql s,Guid requester,OriginateReceivable c)
     {
         var digest=ApprovalDigest(s.Branch,requester,"ar_request",c);
-        var rows=await s.Read("SELECT approval_id FROM erp_credit_request WHERE branch_id=@branch AND approval_id=@approval AND document_id=@doc AND requester_id=@requester AND digest=@digest FOR UPDATE",
+        var rows=await s.Read("SELECT approval_id FROM erp_credit_request WHERE branch_id=@branch AND approval_id=@approval AND document_id=@doc AND requester_id=@requester AND digest=@digest",
             r=>r.GetGuid(0),("approval",c.ApprovalId),("doc",c.DocumentId),("requester",requester),("digest",digest));
         if(rows.Count!=1)throw new UnauthorizedAccessException("Exact persisted credit request required");
     }

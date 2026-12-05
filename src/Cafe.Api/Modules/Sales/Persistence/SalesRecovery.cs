@@ -61,7 +61,7 @@ public sealed partial class SalesTransactions
     }
     private static Task<DispatchReview> DispatchReviewBy(Sql s,Guid id)=>s.One("""
         SELECT sale_id,delivery_version,sale_version,original_assignee_id,observer_id,observation,evidence_digest
-        FROM sales_delivery_recovery_review WHERE branch_id=@b AND review_id=@id FOR SHARE
+        FROM sales_delivery_recovery_review WHERE branch_id=@b AND review_id=@id
         """,x=>new DispatchReview(x.GetGuid(0),x.GetInt64(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetString(5),x.GetString(6)),("id",Id(id)));
     private static async Task<DispatchReview> VerifiedDispatchReview(Sql s,ResolveRevokedDispatch c)
     {

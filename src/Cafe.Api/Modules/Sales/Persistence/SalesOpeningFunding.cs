@@ -47,7 +47,7 @@ public sealed partial class SalesTransactions
             Must(c.SourceId==r.SourceId&&c.SourceId==c.ApprovalId&&c.AmountCentavos>0,"Source-bound positive additional opening funding required");
             Must(Id(c.CashierId)!=s.Actor,"Independent authorization required for additional opening funding");
             await s.One("SELECT drawer_id FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND enabled FOR SHARE",x=>x.GetGuid(0),("drawer",Id(c.DrawerId)));
-            await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@cashier AND \"Enabled\" FOR SHARE",x=>x.GetGuid(0),("cashier",c.CashierId));
+            await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@cashier AND \"Enabled\"",x=>x.GetGuid(0),("cashier",c.CashierId));
             await s.Change("INSERT INTO sales_opening_additional_funding(branch_id,approval_id,drawer_id,cashier_id,approved_by,amount_centavos,reason) VALUES(@b,@id,@drawer,@cashier,@actor,@amount,@reason)",
                 ("id",c.ApprovalId),("drawer",c.DrawerId),("cashier",c.CashierId),("actor",s.Actor),("amount",c.AmountCentavos),("reason",Bounded(c.Reason,160)));
             return new{c.ApprovalId,c.DrawerId,c.CashierId,c.AmountCentavos};
@@ -82,7 +82,7 @@ public sealed partial class SalesTransactions
     private static async Task<OpeningPolicy?> RequireOpeningFunding(Sql s,OpenDrawer c)
     {
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
-        var policies=await s.Read("SELECT p.revision_id,p.amount_centavos,p.enabled,p.funding_mode,p.allow_additional_funding FROM sales_opening_float_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND NOT EXISTS(SELECT 1 FROM sales_opening_float_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+        var policies=await s.Read("SELECT p.revision_id,p.amount_centavos,p.enabled,p.funding_mode,p.allow_additional_funding FROM sales_opening_float_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND NOT EXISTS(SELECT 1 FROM sales_opening_float_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
             x=>new OpeningPolicy(x.GetGuid(0),x.GetInt64(1),x.GetBoolean(2),x.GetString(3),x.GetBoolean(4)),("drawer",c.DrawerId));
         Must(policies.Count<=1,"Ambiguous opening float policy");
         if(policies.Count==0){Must(c.Funding is null,"Opening funding policy is absent");return null;}
@@ -100,7 +100,6 @@ public sealed partial class SalesTransactions
                 JOIN sales_shift prev ON prev.branch_id=t.branch_id AND prev.shift_id=t.from_shift_id AND prev.state='Closed'
                 LEFT JOIN sales_shift_cash_transfer_acceptance a ON a.branch_id=t.branch_id AND a.transfer_id=t.transfer_id
                 WHERE t.branch_id=@b AND t.transfer_id=@tid AND t.drawer_id=@drawer AND a.transfer_id IS NULL
-                FOR UPDATE OF t
                 """,x=>x.GetInt64(0),("tid",Id(transferId)),("drawer",c.DrawerId));
         }
         else if(policy.FundingMode=="PriorShiftTransfer")
@@ -116,7 +115,6 @@ public sealed partial class SalesTransactions
                 SELECT a.amount_centavos FROM sales_opening_additional_funding a
                 LEFT JOIN sales_opening_additional_funding_use u ON u.branch_id=a.branch_id AND u.approval_id=a.approval_id
                 WHERE a.branch_id=@b AND a.approval_id=@aid AND a.drawer_id=@drawer AND a.cashier_id=@actor AND a.approved_by<>@actor AND u.approval_id IS NULL
-                FOR UPDATE OF a
                 """,x=>x.GetInt64(0),("aid",Id(addId)),("drawer",c.DrawerId),("actor",s.Actor));
         }
 

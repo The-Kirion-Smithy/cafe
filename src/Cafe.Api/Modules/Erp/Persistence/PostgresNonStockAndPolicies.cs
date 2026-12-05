@@ -101,7 +101,7 @@ public sealed partial class PostgresErpTransactions
         catch(JsonException){throw new ArgumentException("Valid JSON value required");}
         c=c with{PolicyKey=spec.Key,ValueJson=normalized,Reason=Label(c.Reason)};
         return Execute(w,"proc_branch_policy",c.SourceId,c,async s=>{
-            var companyLock=await s.Read("SELECT locked FROM erp_company_policy_default p WHERE p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_company_policy_default n WHERE n.policy_key=p.policy_key AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",r=>r.GetBoolean(0),("key",c.PolicyKey));
+            var companyLock=await s.Read("SELECT locked FROM erp_company_policy_default p WHERE p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_company_policy_default n WHERE n.policy_key=p.policy_key AND n.prior_revision_id=p.revision_id)",r=>r.GetBoolean(0),("key",c.PolicyKey));
             if(companyLock.Count==1&&companyLock[0])throw new InvalidOperationException("Policy is centrally locked by company governance");
             var prior=await s.Read("SELECT revision_id FROM erp_branch_policy p WHERE p.branch_id=@branch AND p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_branch_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetGuid(0),("key",c.PolicyKey));
             if(prior.Count>1||(prior.Count==0?null:(Guid?)prior[0])!=c.ExpectedRevisionId)throw new InvalidOperationException("Branch policy revision changed");

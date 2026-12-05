@@ -53,7 +53,7 @@ public sealed partial class SalesTransactions
     public Task<MutationOutcome> PublishExpenseCategoryRiskAsync(BranchScope scope,SalesRequest r,PublishExpenseCategoryRisk c,CancellationToken ct=default)=>
         RunExpense(scope,r,"approve-cash-operation","expense-category-risk",c.RevisionId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId,"Source-bound category risk policy required");
-            await s.One("SELECT category_id FROM sales_expense_category WHERE branch_id=@b AND category_id=@category FOR SHARE",x=>x.GetGuid(0),("category",Id(c.CategoryId)));
+            await s.One("SELECT category_id FROM sales_expense_category WHERE branch_id=@b AND category_id=@category",x=>x.GetGuid(0),("category",Id(c.CategoryId)));
             var prior=await s.Read("SELECT revision_id FROM sales_expense_category_policy p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_category_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",x=>x.GetGuid(0),("category",c.CategoryId));
             Must(prior.Count<=1&&(prior.Count==0?null:(Guid?)prior[0])==c.ExpectedRevisionId,"Category risk policy revision changed");
             await s.Change("INSERT INTO sales_expense_category_policy(branch_id,revision_id,prior_revision_id,category_id,high_risk,reason,actor) VALUES(@b,@rev,@prior,@category,@risk,@reason,@actor)",
@@ -69,7 +69,7 @@ public sealed partial class SalesTransactions
     }
     private static async Task<bool> IsHighRiskCategory(Sql s,Guid categoryId)
     {
-        var rows=await s.Read("SELECT p.high_risk FROM sales_expense_category_policy p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_category_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+        var rows=await s.Read("SELECT p.high_risk FROM sales_expense_category_policy p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_category_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
             x=>x.GetBoolean(0),("category",categoryId));
         return rows.Count==1&&rows[0];
     }
@@ -126,7 +126,7 @@ public sealed partial class SalesTransactions
             if(c.ScheduleRevisionId.HasValue)
             {
                 Must(obligationDay!=DateOnly.MinValue&&obligationDay<=sh.Day,"Past or current obligation business date required");
-                var schedule=await s.One("SELECT revision_id,amount_centavos,description,preauthorized,actor,actor_session_id FROM sales_daily_expense_schedule p WHERE p.branch_id=@b AND p.category_id=@category AND p.revision_id=@revision AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+                var schedule=await s.One("SELECT revision_id,amount_centavos,description,preauthorized,actor,actor_session_id FROM sales_daily_expense_schedule p WHERE p.branch_id=@b AND p.category_id=@category AND p.revision_id=@revision AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_daily_expense_schedule n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
                     x=>(Revision:x.GetGuid(0),Amount:x.GetInt64(1),Description:x.GetString(2),Preauthorized:x.GetBoolean(3),Actor:x.GetGuid(4),Session:x.IsDBNull(5)?(Guid?)null:x.GetGuid(5)),("category",Id(c.CategoryId)),("revision",Id(c.ScheduleRevisionId.Value)));
                 Must(schedule.Amount==c.AmountCentavos&&schedule.Description==c.Description,"Exact current daily schedule amount and description required");
                 activeSchedule=schedule;
@@ -153,7 +153,7 @@ public sealed partial class SalesTransactions
                 else Must(obligationDay==sh.Day,"Past-day obligation requires an explicit prior-shift handover");
             }
             // PlatformTransactions holds the branch lock; allowance and spend reads share that transaction.
-            var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+            var allowances=await s.Read("SELECT p.scope,p.limit_centavos,p.enabled FROM sales_expense_allowance p WHERE p.branch_id=@b AND p.category_id=@category AND NOT EXISTS(SELECT 1 FROM sales_expense_allowance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
                 x=>(Scope:x.GetString(0),Limit:x.GetInt64(1),Enabled:x.GetBoolean(2)),("category",Id(c.CategoryId)));
             Must(allowances.All(x=>x.Enabled)&&allowances.Select(x=>x.Scope).Distinct().Count()==allowances.Count&&allowances.Any(x=>x.Scope=="Daily")&&allowances.Any(x=>x.Scope=="Shift"),"Daily and shift expense allowances must both be configured and enabled");
             foreach(var allowance in allowances)

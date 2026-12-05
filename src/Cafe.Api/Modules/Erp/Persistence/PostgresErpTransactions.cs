@@ -311,7 +311,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         c=c with {ApprovedQuantity=Quantity(c.ApprovedQuantity),Reason=c.Reason.Trim()};
         return Execute(w,"return",c.SourceId,c,async s=>{
             await RequireReturnApprover(s,c.ApproverId,c.ApprovalId);
-            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
+            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume'",
                 r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4),r.GetGuid(5),r.GetGuid(6)),("id",c.OriginalMovementId));
             if(c.ApprovedQuantity!=original.Quantity) throw new InvalidOperationException("Only full original movement return enabled");
             if((await s.Read("SELECT movement_id FROM erp_stock_movement WHERE branch_id=@branch AND (original_movement_id=@id OR approval_id=@approval) AND effect_kind='return'",r=>r.GetGuid(0),("id",c.OriginalMovementId),("approval",c.ApprovalId))).Count!=0)
@@ -324,7 +324,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
             if(original.Cost>0)
             {
                 if(original.Journal is not Guid old) throw new InvalidOperationException("Missing original cost journal");
-                var h=await s.One("SELECT posting_type,subject_id,source_event_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",r=>(Kind:r.GetString(0),Subject:r.GetGuid(1),Source:r.GetGuid(2)),("id",old));
+                var h=await s.One("SELECT posting_type,subject_id,source_event_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id",r=>(Kind:r.GetString(0),Subject:r.GetGuid(1),Source:r.GetGuid(2)),("id",old));
                 if(h.Kind!="cost_of_goods" || h.Subject!=original.Subject || h.Source!=original.Source) throw new InvalidOperationException("Original cost journal lineage mismatch");
                 var lines=await Lines(s,old);
                 JournalRules.Validate(lines,true);
@@ -356,7 +356,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         c=c with {Reason=c.Reason.Trim()};
         return Execute(w,"reverse_tender",c.SourceId,c,async s=>{
             await RequireCashApproval(s,c);
-            var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",
+            var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id",
                 r=>new Header(r.GetString(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetGuid(2)),("id",c.OriginalJournalId));
             if(h.Kind!="tender_cash" || h.Reversal is not null || h.Subject!=c.SaleId) throw new InvalidOperationException("Only original cash tender full reversal enabled");
             if((await s.Read("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND (reversal_of=@id OR approval_id=@approval)",r=>r.GetGuid(0),("id",c.OriginalJournalId),("approval",c.ApprovalId))).Count!=0)

@@ -356,7 +356,7 @@ public sealed partial class SalesTransactions
         return tx.ExecuteMutationAsync(scope,new("shift-close-reprint",r.Key,Id(r.SourceId),Id(c.JobId).ToString("D"),Digest(c)),async(w,t)=>{
             Must(c.SourceId==r.SourceId,"Exact reprint source required");var why=Bounded(c.Reason,160);
             var s=new Sql(w,t);
-            var summary=await s.One("SELECT summary_id,cashier_id,terminal_id,summary_json,summary_sha256 FROM sales_shift_close_summary WHERE branch_id=@b AND shift_id=@shift FOR SHARE",
+            var summary=await s.One("SELECT summary_id,cashier_id,terminal_id,summary_json,summary_sha256 FROM sales_shift_close_summary WHERE branch_id=@b AND shift_id=@shift",
                 x=>(SummaryId:x.GetGuid(0),Cashier:x.GetGuid(1),Terminal:x.GetGuid(2),JsonText:x.GetString(3),Sha:x.GetString(4)),("shift",Id(c.ShiftId)));
             if(IsCashierPrintWriteScope(scope))
             {

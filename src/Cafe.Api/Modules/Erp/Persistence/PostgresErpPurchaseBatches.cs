@@ -20,7 +20,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task<BatchHeader> LoadBatch(Sql s,Guid id,string kind)
     {
         Required(id);
-        var b=await s.One("SELECT kind,supplier_id,parent_id FROM erp_procurement_batch WHERE branch_id=@branch AND batch_id=@id FOR UPDATE",
+        var b=await s.One("SELECT kind,supplier_id,parent_id FROM erp_procurement_batch WHERE branch_id=@branch AND batch_id=@id",
             r=>new BatchHeader(r.GetString(0),r.GetGuid(1),NullableGuid(r,2)),("id",id));
         if(b.Kind!=kind)throw new InvalidOperationException("Wrong procurement batch kind");
         return b;

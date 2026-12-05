@@ -106,7 +106,7 @@ public sealed partial class PostgresErpTransactions
         c = c with { RootCause = root, Findings = findings };
         return Execute(w, "proc_stock_discrepancy_investigation", c.SourceId, c, async s =>
         {
-            var req = await s.One("SELECT requester_id,command_json FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id FOR SHARE",
+            var req = await s.One("SELECT requester_id,command_json FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id",
                 r => (Requester: r.GetGuid(0), Json: r.GetString(1)), ("id", c.RequestId));
             if (req.Requester == s.Actor) throw new UnauthorizedAccessException("Independent supervisor investigation required");
             var cmd = System.Text.Json.JsonSerializer.Deserialize<StockOperation>(req.Json, Json) ?? throw new InvalidOperationException("Invalid stored stock command");
@@ -127,7 +127,7 @@ public sealed partial class PostgresErpTransactions
         var pol = await s.Read("""
             SELECT p.investigation_qty,p.investigation_centavos,p.enabled
             FROM erp_stock_adjustment_policy p WHERE p.branch_id=@branch
-              AND NOT EXISTS(SELECT 1 FROM erp_stock_adjustment_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p
+              AND NOT EXISTS(SELECT 1 FROM erp_stock_adjustment_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
             """, r => (Qty: r.GetDecimal(0), Cost: r.GetInt64(1), Enabled: r.GetBoolean(2)));
         if (pol.Count == 1 && pol[0].Enabled && (qtyDelta > pol[0].Qty || costCentavos > pol[0].Cost))
         {
@@ -405,7 +405,7 @@ public sealed partial class PostgresErpTransactions
                 await s.One("""
                     SELECT approval_id FROM erp_receiving_variance_approval
                     WHERE branch_id=@branch AND approval_id=@aid AND order_id=@po AND receipt_id=@rr
-                      AND actual_qty=@qty AND actual_cost_centavos=@cost AND requested_by=@actor AND approved_by<>@actor FOR SHARE
+                      AND actual_qty=@qty AND actual_cost_centavos=@cost AND requested_by=@actor AND approved_by<>@actor
                     """, r => r.GetGuid(0), ("aid", aid), ("po", c.OrderId), ("rr", c.ReceiptId), ("qty", c.ActualQuantity), ("cost", c.ActualCostCentavos), ("actor", s.Actor));
             }
 
@@ -444,7 +444,7 @@ public sealed partial class PostgresErpTransactions
         c = c with { Reason = FinanceReason(c.Reason) };
         return Execute(w, "proc_approve_3way_exception", c.SourceId, c, async s =>
         {
-            await s.One("SELECT receipt_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@rr FOR SHARE", r => r.GetGuid(0), ("rr", c.ReceiptId));
+            await s.One("SELECT receipt_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@rr", r => r.GetGuid(0), ("rr", c.ReceiptId));
             await s.Changed("""
                 INSERT INTO erp_three_way_exception_approval(branch_id,approval_id,invoice_id,receipt_id,invoice_amount_centavos,requested_by,approved_by,reason,source_id)
                 VALUES(@branch,@aid,@inv,@rr,@amt,@req,@actor,@reason,@source)
@@ -462,7 +462,7 @@ public sealed partial class PostgresErpTransactions
             var rr = await s.One("""
                 SELECT rr.order_id,rr.supplier_id,rr.cost_centavos,rr.movement_id,rr.source_id,po.total_centavos
                 FROM erp_receiving_report rr JOIN erp_purchase_order po ON po.branch_id=rr.branch_id AND po.order_id=rr.order_id
-                WHERE rr.branch_id=@branch AND rr.receipt_id=@rr FOR UPDATE OF rr,po
+                WHERE rr.branch_id=@branch AND rr.receipt_id=@rr FOR UPDATE OF po
                 """, r => (OrderId: r.GetGuid(0), SupplierId: r.GetGuid(1), Cost: r.GetInt64(2), MovementId: r.GetGuid(3), SourceId: r.GetGuid(4), PoTotal: r.GetInt64(5)), ("rr", c.ReceiptId));
             if (rr.SupplierId != c.SupplierId) throw new InvalidOperationException("Invoice supplier does not match receiving report");
             if (await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@rr)", r => r.GetBoolean(0), ("rr", c.ReceiptId)))
@@ -482,7 +482,7 @@ public sealed partial class PostgresErpTransactions
                 await s.One("""
                     SELECT approval_id FROM erp_three_way_exception_approval
                     WHERE branch_id=@branch AND approval_id=@aid AND invoice_id=@inv AND receipt_id=@rr
-                      AND invoice_amount_centavos=@amt AND requested_by=@actor AND approved_by<>@actor FOR SHARE
+                      AND invoice_amount_centavos=@amt AND requested_by=@actor AND approved_by<>@actor
                     """, r => r.GetGuid(0), ("aid", aid), ("inv", c.InvoiceId), ("rr", c.ReceiptId), ("amt", c.AmountCentavos), ("actor", s.Actor));
             }
 

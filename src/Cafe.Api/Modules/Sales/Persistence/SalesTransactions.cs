@@ -170,7 +170,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     {
         await s.One("SELECT period_id FROM erp_period WHERE branch_id=@b AND @day BETWEEN start_date AND end_date AND NOT locked FOR SHARE",x=>x.GetGuid(0),("day",day));
     }
-    private static Task<(Guid Debit,Guid Credit)> PostingAccounts(Sql s,string kind)=>s.One("SELECT p.debit_account_id,p.credit_account_id FROM erp_posting_map p JOIN erp_account d ON d.branch_id=p.branch_id AND d.account_id=p.debit_account_id JOIN erp_account c ON c.branch_id=p.branch_id AND c.account_id=p.credit_account_id WHERE p.branch_id=@b AND p.posting_type=@kind AND p.policy_approved AND d.active AND c.active AND p.debit_account_id<>p.credit_account_id FOR SHARE OF p,d,c",x=>(x.GetGuid(0),x.GetGuid(1)),("kind",kind));
+    private static Task<(Guid Debit,Guid Credit)> PostingAccounts(Sql s,string kind)=>s.One("SELECT p.debit_account_id,p.credit_account_id FROM erp_posting_map p JOIN erp_account d ON d.branch_id=p.branch_id AND d.account_id=p.debit_account_id JOIN erp_account c ON c.branch_id=p.branch_id AND c.account_id=p.credit_account_id WHERE p.branch_id=@b AND p.posting_type=@kind AND p.policy_approved AND d.active AND c.active AND p.debit_account_id<>p.credit_account_id",x=>(x.GetGuid(0),x.GetGuid(1)),("kind",kind));
     private static async Task PreflightDrawer(Sql s,Shift sh,string kind)
     {
         await OpenPostingPeriod(s,sh.Day);
@@ -426,7 +426,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         return View(sh,"Closed");
     },ct);
 
-    private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
+    private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
     public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve_void",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);Must(o.Version==c.SaleVersion&&o.State=="Confirmed"&&sh.State=="Open"&&sh.Cashier!=s.Actor,"Independent pre-prep approval required");
         await NoPending(s,sh.Id);await NoEvidencePending(s,o.Id);

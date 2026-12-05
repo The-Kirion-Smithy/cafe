@@ -262,7 +262,7 @@ public sealed partial class SalesTransactions
         {
             var govRows = await s.Read("""
                 SELECT revision_id,max_combined_bps,max_combined_centavos,min_selling_price_centavos,allow_stacking_default,discretionary_approval_threshold_centavos,enabled
-                FROM sales_discount_governance p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_discount_governance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p
+                FROM sales_discount_governance p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_discount_governance n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
                 """, x => (Rev: x.GetGuid(0), MaxBps: x.GetInt32(1), MaxCent: x.IsDBNull(2) ? (long?)null : x.GetInt64(2), MinPrice: x.GetInt64(3), AllowStack: x.GetBoolean(4), DiscThresh: x.GetInt64(5), Enabled: x.GetBoolean(6)));
             // Conservative defaults if governance not published: no stacking, 100% cap, 1 centavo min price, 0 threshold (always approve discretionary)
             var gov = govRows.Count == 1 && govRows[0].Enabled
@@ -275,7 +275,7 @@ public sealed partial class SalesTransactions
                 var rule = await s.One("""
                     SELECT rule_id,code,name,kind,percentage_bps,fixed_centavos,min_quantity,variant_id,customer_id,
                       effective_from,effective_to,priority,stackable,compatibility_group,requires_approval,max_discount_centavos,enabled,reason
-                    FROM sales_discount_rule WHERE branch_id=@b AND rule_id=@id FOR SHARE
+                    FROM sales_discount_rule WHERE branch_id=@b AND rule_id=@id
                     """, x => new DiscountRuleRow(x.GetGuid(0), x.GetString(1), x.GetString(2), x.GetString(3), x.GetInt32(4), x.GetInt64(5),
                         x.GetInt32(6), x.IsDBNull(7) ? null : x.GetGuid(7), x.IsDBNull(8) ? null : x.GetGuid(8),
                         x.IsDBNull(9) ? null : DateOnly.FromDateTime(x.GetDateTime(9)), x.IsDBNull(10) ? null : DateOnly.FromDateTime(x.GetDateTime(10)),
@@ -333,7 +333,6 @@ public sealed partial class SalesTransactions
                     SELECT a.max_discount_centavos FROM sales_discount_approval a
                     LEFT JOIN sales_discount_approval_use u ON u.branch_id=a.branch_id AND u.approval_id=a.approval_id
                     WHERE a.branch_id=@b AND a.approval_id=@aid AND a.shift_id=@shift AND a.requested_by=@actor AND a.approved_by<>@actor AND u.approval_id IS NULL
-                    FOR UPDATE OF a
                     """, x => x.GetInt64(0), ("aid", c.DiscountApprovalId!.Value), ("shift", sh.Id), ("actor", s.Actor));
                 Must(approvalRequiredDiscount <= approvedMax, "Discount exceeds independently approved limit");
             }
@@ -398,14 +397,14 @@ public sealed partial class SalesTransactions
             long remaining = checked(o.Bill.Total - await PaidAmount(s, o.Id));
             Must(remaining > 0, "Order already fully paid; credit entitlement unnecessary");
 
-            var pol = await s.One("SELECT revision_id,enabled,max_order_credit_centavos FROM sales_credit_prep_policy p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
+            var pol = await s.One("SELECT revision_id,enabled,max_order_credit_centavos FROM sales_credit_prep_policy p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
                 x => (Rev: x.GetGuid(0), Enabled: x.GetBoolean(1), MaxOrder: x.GetInt64(2)));
             Must(pol.Enabled, "Branch credit preparation policy is disabled; confirmed full payment required");
             Must(remaining <= pol.MaxOrder, "Order credit exceeds branch maximum per-order credit limit");
 
             // Validate customer & branch ERP credit policy + limit
             await s.One("SELECT party_id FROM erp_party WHERE branch_id=@b AND party_id=@cust AND customer AND active FOR SHARE", x => x.GetGuid(0), ("cust", c.CustomerId));
-            var erpPol = await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@b AND enabled AND length(trim(policy_reference))>0 FOR UPDATE",
+            var erpPol = await s.One("SELECT max_customer_outstanding_centavos,version FROM erp_credit_policy WHERE branch_id=@b AND enabled AND length(trim(policy_reference))>0",
                 x => (Limit: x.GetInt64(0), Version: x.GetInt64(1)));
             Must(erpPol.Version == c.ExpectedCreditPolicyVersion, "ERP credit policy version changed");
             var outstanding = await s.One("SELECT COALESCE(sum(outstanding_centavos),0) FROM erp_open_document WHERE branch_id=@b AND party_id=@cust AND kind='AR'",
@@ -419,7 +418,7 @@ public sealed partial class SalesTransactions
                 FROM erp_party_credit_terms t
                 WHERE t.branch_id=@b AND t.party_id=@cust AND t.role='Customer' AND t.enabled
                   AND NOT EXISTS(SELECT 1 FROM erp_party_credit_terms n WHERE n.branch_id=t.branch_id AND n.party_id=t.party_id AND n.role=t.role AND n.prior_revision_id=t.revision_id)
-                FOR SHARE
+
                 """, x => (Limit: x.GetInt64(0), TermsDays: x.GetInt32(1), GraceDays: x.GetInt32(2), BlockOverdue: x.GetBoolean(3)), ("cust", c.CustomerId));
             if (custTerms.Count == 1)
             {
@@ -442,7 +441,7 @@ public sealed partial class SalesTransactions
                         FROM erp_overdue_exception_approval e
                         WHERE e.branch_id=@b AND e.party_id=@cust AND e.document_id=@doc AND e.requested_by=@req AND e.approved_by<>@req
                           AND NOT EXISTS(SELECT 1 FROM erp_overdue_exception_use u WHERE u.branch_id=e.branch_id AND u.exception_id=e.exception_id)
-                        FOR UPDATE
+
                         """, x => (Id: x.GetGuid(0), MaxAmt: x.GetInt64(1)), ("cust", c.CustomerId), ("doc", c.ArDocumentId), ("req", sh.Cashier));
                     Must(exRows.Count == 1 && exRows[0].MaxAmt >= remaining,
                         pastGrace > 0 ? "Customer has overdue AR obligations past grace period; independent manager exception required" : "Customer-specific credit limit exceeded; independent manager exception required");

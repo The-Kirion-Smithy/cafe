@@ -113,7 +113,7 @@ public sealed partial class PostgresErpTransactions
         return Execute(w, "proc_merchant_settlement_policy", c.SourceId, c, async s =>
         {
             foreach (var acc in new[] { c.ClearingAccountId, c.SettlementAccountId, c.FeeExpenseAccountId }.OrderBy(x => x))
-                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE", r => r.GetGuid(0), ("acc", acc));
+                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active", r => r.GetGuid(0), ("acc", acc));
             var prior = await s.Read(
                 "SELECT revision_id FROM erp_merchant_settlement_policy p WHERE p.branch_id=@branch AND p.channel=@ch AND NOT EXISTS(SELECT 1 FROM erp_merchant_settlement_policy n WHERE n.branch_id=p.branch_id AND n.channel=p.channel AND n.prior_revision_id=p.revision_id)",
                 r => r.GetGuid(0), ("ch", c.Channel));
@@ -240,7 +240,7 @@ public sealed partial class PostgresErpTransactions
                 FROM erp_merchant_settlement_policy p
                 WHERE p.branch_id=@branch AND p.channel=@ch AND p.revision_id=@rev
                   AND NOT EXISTS(SELECT 1 FROM erp_merchant_settlement_policy n WHERE n.branch_id=p.branch_id AND n.channel=p.channel AND n.prior_revision_id=p.revision_id)
-                FOR SHARE
+
                 """, r => new ActiveSettlementPolicy(
                     r.GetGuid(0), r.GetString(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4),
                     r.GetInt32(5), r.GetInt32(6), r.GetInt64(7), r.GetString(8), r.GetInt64(9), r.GetBoolean(10)),
@@ -260,7 +260,7 @@ public sealed partial class PostgresErpTransactions
                     JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id
                       AND j.posting_type='tender_clearing' AND j.reversal_of IS NULL
                     WHERE t.branch_id=@branch AND t.tender_id=@tid AND t.kind='ManualClearing' AND t.state='Confirmed' AND t.channel=@ch
-                    FOR UPDATE OF t,j
+                    FOR UPDATE OF t
                     """, r => new ClearingCandidate(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetString(3), r.GetString(4), Day(r, 5), r.GetInt64(6)),
                     ("tid", tid), ("ch", c.Channel));
                 if (c.DepositDate < cand.BusinessDate)
@@ -362,14 +362,14 @@ public sealed partial class PostgresErpTransactions
                 SELECT revision_id,channel,clearing_account_id,settlement_account_id,fee_expense_account_id,
                   settlement_delay_days,fee_basis_points,fixed_fee_centavos,fee_rounding_mode,
                   variance_tolerance_centavos,enabled
-                FROM erp_merchant_settlement_policy WHERE branch_id=@branch AND revision_id=@rev FOR SHARE
+                FROM erp_merchant_settlement_policy WHERE branch_id=@branch AND revision_id=@rev
                 """, r => new ActiveSettlementPolicy(
                     r.GetGuid(0), r.GetString(1), r.GetGuid(2), r.GetGuid(3), r.GetGuid(4),
                     r.GetInt32(5), r.GetInt32(6), r.GetInt64(7), r.GetString(8), r.GetInt64(9), r.GetBoolean(10)),
                 ("rev", batch.PolicyRevisionId));
 
             var items = await s.Read(
-                "SELECT tender_id,original_journal_id FROM erp_merchant_settlement_item WHERE branch_id=@branch AND batch_id=@batch ORDER BY tender_id FOR SHARE",
+                "SELECT tender_id,original_journal_id FROM erp_merchant_settlement_item WHERE branch_id=@branch AND batch_id=@batch ORDER BY tender_id",
                 r => (TenderId: r.GetGuid(0), JournalId: r.GetGuid(1)), ("batch", batch.BatchId));
             if (items.Count == 0) throw new InvalidOperationException("Settlement batch has no clearing items");
 

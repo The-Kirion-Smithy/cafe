@@ -381,7 +381,7 @@ public sealed partial class SalesTransactions
               r.table_id, t.label, r.booking_id, r.status, r.notes, r.cancellation_reason, r.version, r.updated_at
             FROM sales_cafe_reservation r
             LEFT JOIN sales_cafe_table t ON t.branch_id=r.branch_id AND t.table_id=r.table_id
-            WHERE r.branch_id=@b AND (NULLIF(@st,'') IS NULL OR r.status=@st)
+            WHERE r.branch_id=@b AND (NULLIF(@st::text,'') IS NULL OR r.status=@st::text)
             ORDER BY r.reserved_for ASC, r.reservation_id ASC LIMIT @limit OFFSET @offset
             """,
             x => new CafeReservationRow(x.GetGuid(0), x.GetString(1), x.GetString(2), new DateTimeOffset(x.GetDateTime(3), TimeSpan.Zero),

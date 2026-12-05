@@ -48,7 +48,7 @@ public sealed partial class PostgresErpTransactions
                 FROM erp_receiving_report rr JOIN erp_stock_movement m ON m.branch_id=rr.branch_id AND m.movement_id=rr.movement_id
                 WHERE rr.branch_id=@branch AND rr.receipt_id=@receipt AND m.location_id=@location AND m.item_id=@item
                   AND m.effect_kind='receive' AND m.subject_id=rr.receipt_id AND m.event_source=rr.source_id
-                  AND m.quantity_delta=rr.quantity AND m.value_delta_centavos=rr.cost_centavos FOR UPDATE OF rr
+                  AND m.quantity_delta=rr.quantity AND m.value_delta_centavos=rr.cost_centavos
                 """,r=>(Qty:r.GetDecimal(0),Cost:r.GetInt64(1),Movement:r.GetGuid(2),Source:r.GetGuid(3),Journal:NullableGuid(r,4)),("receipt",c.ReceiptId),("location",c.Key.LocationId),("item",c.Key.ItemId));
             if(qty!=rr.Qty)throw new InvalidOperationException("Only full original receiving report return enabled");
             if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt) OR EXISTS(SELECT 1 FROM erp_supplier_invoice WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))
@@ -100,7 +100,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task RequireStockRequest(Sql s,Guid requester,StockOperation c)
     {
         var digest=ApprovalDigest(s.Branch,requester,"stock_request",c);
-        var rows=await s.Read("SELECT request_id FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id AND approval_id=@approval AND requester_id=@requester AND digest=@digest FOR UPDATE",
+        var rows=await s.Read("SELECT request_id FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id AND approval_id=@approval AND requester_id=@requester AND digest=@digest",
             r=>r.GetGuid(0),("id",c.RequestId),("approval",c.ApprovalId),("requester",requester),("digest",digest));
         if(rows.Count!=1)throw new UnauthorizedAccessException("Exact stock request required");
     }

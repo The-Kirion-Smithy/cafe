@@ -102,7 +102,7 @@ public sealed partial class SalesTransactions
             SELECT handover_id, obligation_kind, obligation_ref_id, origin_shift_id, origin_cashier_id,
                    origin_business_date, successor_shift_id, assumed_by, assumed_at, state, notes, created_at
             FROM sales_shift_obligation_handover
-            WHERE branch_id=@b AND (@st::text IS NULL OR state=@st)
+            WHERE branch_id=@b AND (@st::text IS NULL OR state=@st::text)
             ORDER BY created_at DESC, handover_id
             LIMIT @limit OFFSET @offset
             """,

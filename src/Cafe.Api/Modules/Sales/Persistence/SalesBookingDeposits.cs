@@ -52,7 +52,7 @@ public sealed partial class SalesTransactions
             if(await access.RequireAsync(scope.SessionId,scope.BranchId,"erp","settle_document",t) is null)throw new UnauthorizedAccessException();
             Must(c.SourceId==r.SourceId,"Exact deposit application source required");
             var s=new Sql(w,t);
-            var dep=await s.One("SELECT amount_centavos,actor FROM sales_booking_deposit WHERE branch_id=@b AND deposit_id=@dep AND booking_id=@booking FOR UPDATE",
+            var dep=await s.One("SELECT amount_centavos,actor FROM sales_booking_deposit WHERE branch_id=@b AND deposit_id=@dep AND booking_id=@booking",
                 x=>(Amount:x.GetInt64(0),Actor:x.GetGuid(1)),("dep",Id(c.DepositId)),("booking",Id(c.BookingId)));
             Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_booking_deposit_disposition WHERE branch_id=@b AND deposit_id=@dep)",x=>x.GetBoolean(0),("dep",c.DepositId)),"Deposit already applied or refunded");
             await s.One("SELECT sale_id FROM sales_booking_conversion WHERE branch_id=@b AND booking_id=@booking AND sale_id=@sale",x=>x.GetGuid(0),("booking",c.BookingId),("sale",Id(c.SaleId)));
@@ -86,7 +86,7 @@ public sealed partial class SalesTransactions
             var reason=Bounded(c.Reason,160);var evidence=NormalizeDepositRef(c.EvidenceReference);
             var s=new Sql(w,t);
             await s.One("SELECT booking_id FROM sales_booking WHERE branch_id=@b AND booking_id=@id AND state='Cancelled' FOR UPDATE",x=>x.GetGuid(0),("id",Id(c.BookingId)));
-            var dep=await s.One("SELECT amount_centavos,actor FROM sales_booking_deposit WHERE branch_id=@b AND deposit_id=@dep AND booking_id=@booking FOR UPDATE",
+            var dep=await s.One("SELECT amount_centavos,actor FROM sales_booking_deposit WHERE branch_id=@b AND deposit_id=@dep AND booking_id=@booking",
                 x=>(Amount:x.GetInt64(0),Actor:x.GetGuid(1)),("dep",Id(c.DepositId)),("booking",c.BookingId));
             if(dep.Actor==s.Actor)throw new UnauthorizedAccessException("Independent finance approver required to refund deposit");
             Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_booking_deposit_disposition WHERE branch_id=@b AND deposit_id=@dep)",x=>x.GetBoolean(0),("dep",c.DepositId)),"Deposit already applied or refunded");

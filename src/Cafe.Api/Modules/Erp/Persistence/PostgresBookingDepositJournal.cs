@@ -18,7 +18,7 @@ public sealed partial class PostgresErpTransactions
         var map=await Mapped(s,postingType);
         // Never allow booking deposits to post directly to revenue: unearned deposit account must be classified as liability.
         var liabilityAccount=postingType=="booking_deposit_receive"?map.Credit:map.Debit;
-        var cls=await s.One("SELECT classification FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE",r=>r.GetString(0),("acc",liabilityAccount));
+        var cls=await s.One("SELECT classification FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active",r=>r.GetString(0),("acc",liabilityAccount));
         if(!string.Equals(cls.Trim(),"liability",StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Booking deposit mapping must use an active liability account (never revenue)");
         var lines=new JournalLine[]{new(map.Debit,amountCentavos,0),new(map.Credit,0,amountCentavos)};

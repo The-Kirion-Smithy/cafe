@@ -23,7 +23,7 @@ public sealed partial class PostgresErpTransactions
 
     private static async Task<Mapping> OriginalPair(Sql s,Guid id,Guid source,Guid subject,string kind,long amount)
     {
-        await s.One("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id AND source_event_id=@source AND subject_id=@subject AND posting_type=@kind AND reversal_of IS NULL FOR UPDATE",
+        await s.One("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id AND source_event_id=@source AND subject_id=@subject AND posting_type=@kind AND reversal_of IS NULL",
             r=>r.GetGuid(0),("id",id),("source",source),("subject",subject),("kind",kind));
         var lines=JournalRules.Validate(await Lines(s,id),true);
         if(lines.Count!=2 || lines.Sum(x=>x.DebitCentavos)!=amount) throw new InvalidOperationException("Original document journal mismatch");
@@ -120,7 +120,7 @@ public sealed partial class PostgresErpTransactions
         if(reference.Length is 0 or >128 || c.AmountCentavos<=0) throw new ArgumentException("Positive invoice and normalized reference required");
         c=c with {SupplierReference=reference};
         return Execute(w,"proc_invoice",c.SourceId,c,async s=>{
-            var rr=await s.One("SELECT supplier_id,cost_centavos,movement_id,source_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@id FOR UPDATE",
+            var rr=await s.One("SELECT supplier_id,cost_centavos,movement_id,source_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@id",
                 r=>new Rr(r.GetGuid(0),r.GetInt64(1),r.GetGuid(2),r.GetGuid(3)),("id",c.ReceiptId));
             if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Returned receipt cannot be invoiced");
             if(rr.Supplier!=c.SupplierId || rr.Cost!=c.AmountCentavos) throw new InvalidOperationException("Invoice must exactly match accepted receipt");

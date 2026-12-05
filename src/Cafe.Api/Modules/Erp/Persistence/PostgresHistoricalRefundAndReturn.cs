@@ -106,7 +106,7 @@ public sealed partial class PostgresErpTransactions
                   AND j.posting_type=CASE t.kind WHEN 'Cash' THEN 'tender_cash' WHEN 'ManualClearing' THEN 'tender_clearing' END
                   AND j.reversal_of IS NULL
                 WHERE t.branch_id=@branch AND t.sale_id=@sale AND t.state='Confirmed' AND t.kind IN ('Cash','ManualClearing')
-                ORDER BY t.tender_id FOR UPDATE OF t,j
+                ORDER BY t.tender_id FOR UPDATE OF t
                 """, r => new TenderCapacity(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetInt64(4)), ("sale", c.SaleId));
 
             var plan = ComputeClearingFirstAllocation(tenders, c.RequestedAmountCentavos);
@@ -120,7 +120,7 @@ public sealed partial class PostgresErpTransactions
             {
                 if (c.CashFundingSource is not ("CurrentDrawer" or "TreasuryCash") || c.FundingAccountId is not Guid fAcc || fAcc == Guid.Empty)
                     throw new ArgumentException("Explicit cash funding source (CurrentDrawer or TreasuryCash) and active funding account required");
-                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE", r => r.GetGuid(0), ("acc", fAcc));
+                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active", r => r.GetGuid(0), ("acc", fAcc));
                 if (c.CashFundingSource == "CurrentDrawer")
                 {
                     if (c.FundingShiftId is not Guid fs || fs == Guid.Empty)
@@ -229,7 +229,7 @@ public sealed partial class PostgresErpTransactions
 
             var allocs = await s.Read("""
                 SELECT tender_id,original_journal_id,original_kind,original_channel,refund_channel,allocated_centavos
-                FROM erp_historical_refund_allocation WHERE branch_id=@branch AND refund_id=@id ORDER BY tender_id FOR SHARE
+                FROM erp_historical_refund_allocation WHERE branch_id=@branch AND refund_id=@id ORDER BY tender_id
                 """, r => (
                     TenderId: r.GetGuid(0), JournalId: r.GetGuid(1), Kind: r.GetString(2),
                     OrigCh: r.GetString(3), RefCh: r.GetString(4), Amount: r.GetInt64(5)), ("id", header.Id));
@@ -339,7 +339,7 @@ public sealed partial class PostgresErpTransactions
             var original = await s.One("""
                 SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source
                 FROM erp_stock_movement
-                WHERE branch_id=@branch AND movement_id=@id AND subject_id=@sale AND effect_kind='consume' FOR UPDATE
+                WHERE branch_id=@branch AND movement_id=@id AND subject_id=@sale AND effect_kind='consume'
                 """, r => new Original(new(r.GetGuid(0), r.GetGuid(1)), r.GetDecimal(2), r.GetInt64(3), NullableGuid(r, 4), r.GetGuid(5), r.GetGuid(6)),
                 ("id", c.OriginalMovementId), ("sale", c.SaleId));
 

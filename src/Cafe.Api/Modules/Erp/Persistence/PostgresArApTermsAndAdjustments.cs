@@ -302,7 +302,7 @@ public sealed partial class PostgresErpTransactions
             LEFT JOIN erp_party p ON p.branch_id=a.branch_id AND p.party_id=a.party_id
             WHERE a.branch_id=@branch
               AND (@party IS NULL OR a.party_id=@party)
-              AND (NULLIF(@kind,'') IS NULL OR a.kind=@kind)
+              AND (NULLIF(@kind::text,'') IS NULL OR a.kind=@kind::text)
             ORDER BY a.created_at DESC, a.advance_id LIMIT @limit OFFSET @offset
             """,
             r => new PartyAdvanceRow(r.GetGuid(0), r.GetGuid(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetString(3),
@@ -381,7 +381,7 @@ public sealed partial class PostgresErpTransactions
         {
             await s.One("SELECT party_id FROM erp_party WHERE branch_id=@branch AND party_id=@party AND customer AND active FOR SHARE",
                 r => r.GetGuid(0), ("party", c.PartyId));
-            await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@branch AND \"ActorId\"=@req AND \"Enabled\" FOR SHARE",
+            await s.One("SELECT \"ActorId\" FROM branch_members WHERE \"BranchId\"=@branch AND \"ActorId\"=@req AND \"Enabled\"",
                 r => r.GetGuid(0), ("req", c.RequestedBy));
             await s.Changed("""
                 INSERT INTO erp_overdue_exception_approval(branch_id,exception_id,party_id,document_id,requested_by,approved_by,max_amount_centavos,reason,source_id)
@@ -463,7 +463,7 @@ public sealed partial class PostgresErpTransactions
             FROM erp_party_credit_terms t
             WHERE t.branch_id=@branch AND t.party_id=@party AND t.role='Customer' AND t.enabled
               AND NOT EXISTS(SELECT 1 FROM erp_party_credit_terms n WHERE n.branch_id=t.branch_id AND n.party_id=t.party_id AND n.role=t.role AND n.prior_revision_id=t.revision_id)
-            FOR SHARE
+
             """,
             r => (Limit: r.GetInt64(0), TermsDays: r.GetInt32(1), GraceDays: r.GetInt32(2), BlockOverdue: r.GetBoolean(3)),
             ("party", customerId));
@@ -492,7 +492,7 @@ public sealed partial class PostgresErpTransactions
             FROM erp_overdue_exception_approval e
             WHERE e.branch_id=@branch AND e.party_id=@party AND e.document_id=@doc AND e.requested_by=@req AND e.approved_by<>@req
               AND NOT EXISTS(SELECT 1 FROM erp_overdue_exception_use u WHERE u.branch_id=e.branch_id AND u.exception_id=e.exception_id)
-            FOR UPDATE
+
             """,
             r => (Id: r.GetGuid(0), MaxAmt: r.GetInt64(1), ApprovedBy: r.GetGuid(2)),
             ("party", customerId), ("doc", documentId), ("req", requesterId));
@@ -532,7 +532,7 @@ public sealed partial class PostgresErpTransactions
             if (c.AmountCentavos > doc.Outstanding)
                 throw new InvalidOperationException("Adjustment amount exceeds document outstanding balance");
 
-            var offset = await s.One("SELECT classification, control_mapping FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE",
+            var offset = await s.One("SELECT classification, control_mapping FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active",
                 r => (Classification: r.GetString(0), Control: r.IsDBNull(1) ? "" : r.GetString(1)), ("acc", c.OffsetAccountId));
             var map = await Mapped(s, doc.Kind == "AP" ? "ap_invoice" : "ar_invoice");
             var controlAcc = doc.Kind == "AP" ? map.Credit : map.Debit;
@@ -572,7 +572,7 @@ public sealed partial class PostgresErpTransactions
         {
             var req = await s.One("""
                 SELECT document_id, party_id, document_kind, adjustment_kind, amount_centavos, offset_account_id, business_date, reason, requested_by
-                FROM erp_balance_adjustment_request WHERE branch_id=@branch AND adjustment_id=@id FOR UPDATE
+                FROM erp_balance_adjustment_request WHERE branch_id=@branch AND adjustment_id=@id
                 """,
                 r => (DocId: r.GetGuid(0), PartyId: r.GetGuid(1), DocKind: r.GetString(2), AdjKind: r.GetString(3),
                     Amount: r.GetInt64(4), OffsetAcc: r.GetGuid(5), Day: Day(r, 6), ReqReason: r.GetString(7), RequestedBy: r.GetGuid(8)),
