@@ -391,6 +391,7 @@ public sealed partial class PostgresErpTransactions
             int priceTolBps = pol is { Enabled: true } ? pol.ReceivingPriceToleranceBps : 0;
 
             decimal remainingPoQty = Math.Max(0m, po.Quantity - po.Received);
+            if (remainingPoQty == 0m) throw new InvalidOperationException("PO quantity already fulfilled; further purchases require a new approved order");
             decimal overQty = c.ActualQuantity > remainingPoQty ? c.ActualQuantity - remainingPoQty : 0m;
             int qtyVarBps = overQty == 0m ? 0 : (int)Math.Ceiling(overQty * 10000m / po.Quantity);
             long expectedCost = (long)Math.Round((decimal)po.Total * c.ActualQuantity / po.Quantity, 0, MidpointRounding.AwayFromZero);
@@ -414,16 +415,7 @@ public sealed partial class PostgresErpTransactions
             var j = await Automatic(s, c.SourceId, c.ReceiptId, "inventory_receipt", c.BusinessDate, c.ActualCostCentavos);
             var effect = await Move(s, po.Key, b, next, c.SourceId, "receive", c.ReceiptId, null, j);
 
-            // Preserve original PO ordered_qty & total_centavos untouched; update received_qty/cost only up to PO bounds if no over-delivery, or record exact receipt in erp_receiving_variance
-            decimal boundedCumulativeQty = Math.Min(po.Quantity, po.Received + c.ActualQuantity);
-            long boundedCumulativeCost = Math.Min(po.Total, checked(po.ReceivedCost + c.ActualCostCentavos));
-            if (c.ActualQuantity <= remainingPoQty && checked(po.ReceivedCost + c.ActualCostCentavos) <= po.Total)
-            {
-                await s.Changed("INSERT INTO erp_receiving_report(branch_id,receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date,created_at) VALUES(@branch,@id,@po,@supplier,@q,@cost,@movement,@source,@actor,@day,now())",
-                    ("id", c.ReceiptId), ("po", c.OrderId), ("supplier", po.Supplier), ("q", c.ActualQuantity), ("cost", c.ActualCostCentavos), ("movement", effect.MovementId), ("source", c.SourceId), ("actor", s.Actor), ("day", c.BusinessDate));
-                await s.Changed("UPDATE erp_purchase_order SET received_qty=@qty,received_centavos=@cost,version=version+1 WHERE branch_id=@branch AND order_id=@id AND version=@version",
-                    ("qty", boundedCumulativeQty), ("cost", boundedCumulativeCost), ("id", c.OrderId), ("version", c.ExpectedOrderVersion));
-            }
+            // Record immutable variance evidence before its canonical receipt. The PO commitment stays unchanged.
             await s.Changed("""
                 INSERT INTO erp_receiving_variance(branch_id,receipt_id,order_id,expected_qty,actual_qty,expected_cost_centavos,actual_cost_centavos,qty_variance_bps,price_variance_bps,exceeded_tolerance,approval_id,movement_id,journal_id,business_date,actor)
                 VALUES(@branch,@rr,@po,@eq,@aq,@ec,@ac,@qvb,@pvb,@exc,@aid,@mov,@j,@day,@actor)
@@ -431,6 +423,10 @@ public sealed partial class PostgresErpTransactions
                 ("rr", c.ReceiptId), ("po", c.OrderId), ("eq", Math.Min(remainingPoQty, c.ActualQuantity)), ("aq", c.ActualQuantity),
                 ("ec", expectedCost), ("ac", c.ActualCostCentavos), ("qvb", qtyVarBps), ("pvb", priceVarBps),
                 ("exc", exceeded), ("aid", exceeded ? c.VarianceApprovalId : null), ("mov", effect.MovementId), ("j", j), ("day", c.BusinessDate), ("actor", s.Actor));
+            await s.Changed("INSERT INTO erp_receiving_report(branch_id,receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date,created_at) VALUES(@branch,@id,@po,@supplier,@q,@cost,@movement,@source,@actor,@day,now())",
+                ("id", c.ReceiptId), ("po", c.OrderId), ("supplier", po.Supplier), ("q", c.ActualQuantity), ("cost", c.ActualCostCentavos), ("movement", effect.MovementId), ("source", c.SourceId), ("actor", s.Actor), ("day", c.BusinessDate));
+            await s.Changed("UPDATE erp_purchase_order SET received_qty=@qty,received_centavos=@cost,version=version+1 WHERE branch_id=@branch AND order_id=@id AND version=@version",
+                ("qty", checked(po.Received + c.ActualQuantity)), ("cost", checked(po.ReceivedCost + c.ActualCostCentavos)), ("id", c.OrderId), ("version", c.ExpectedOrderVersion));
             return new ErpResult(new[] { effect }, j, c.ActualCostCentavos);
         }, ct);
     }
@@ -465,8 +461,8 @@ public sealed partial class PostgresErpTransactions
                 WHERE rr.branch_id=@branch AND rr.receipt_id=@rr FOR UPDATE OF po
                 """, r => (OrderId: r.GetGuid(0), SupplierId: r.GetGuid(1), Cost: r.GetInt64(2), MovementId: r.GetGuid(3), SourceId: r.GetGuid(4), PoTotal: r.GetInt64(5)), ("rr", c.ReceiptId));
             if (rr.SupplierId != c.SupplierId) throw new InvalidOperationException("Invoice supplier does not match receiving report");
-            if (await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@rr)", r => r.GetBoolean(0), ("rr", c.ReceiptId)))
-                throw new InvalidOperationException("Returned receipt cannot be invoiced");
+            if (await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@rr) OR EXISTS(SELECT 1 FROM erp_supplier_invoice WHERE branch_id=@branch AND receipt_id=@rr) OR EXISTS(SELECT 1 FROM erp_three_way_match WHERE branch_id=@branch AND receipt_id=@rr)", r => r.GetBoolean(0), ("rr", c.ReceiptId)))
+                throw new InvalidOperationException("Receipt already invoiced or returned");
 
             var pol = await ResolveProcurementPolicy(s, c.SupplierId);
             string mode = pol is { Enabled: true } ? pol.ThreeWayMatchMode : "Strict";
@@ -487,6 +483,12 @@ public sealed partial class PostgresErpTransactions
             }
 
             var apMap = await Mapped(s, "ap_invoice");
+            if (rr.Cost > 0)
+            {
+                var originalJournal = await s.One("SELECT journal_id FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@movement AND subject_id=@receipt AND event_source=@source AND effect_kind='receive' AND value_delta_centavos=@amount AND journal_id IS NOT NULL", r=>r.GetGuid(0), ("movement",rr.MovementId), ("receipt",c.ReceiptId), ("source",rr.SourceId), ("amount",rr.Cost));
+                var original = await OriginalPair(s, originalJournal, rr.SourceId, c.ReceiptId, "inventory_receipt", rr.Cost);
+                if (apMap.Debit != original.Credit) throw new InvalidOperationException("Invoice does not clear original receipt control account");
+            }
             var lines = new List<JournalLine>();
             if (variance == 0)
             {
@@ -497,7 +499,7 @@ public sealed partial class PostgresErpTransactions
             {
                 if (c.VarianceAccountId is not Guid vAcc || vAcc == Guid.Empty || vAcc == apMap.Debit || vAcc == apMap.Credit)
                     throw new ArgumentException("Active distinct purchase price variance account required when invoice differs from receipt");
-                lines.Add(new(apMap.Debit, rr.Cost, 0)); // clear exact RR accrual
+                if (rr.Cost > 0) lines.Add(new(apMap.Debit, rr.Cost, 0)); // clear exact RR accrual
                 if (variance > 0) lines.Add(new(vAcc, variance, 0)); // unfavorable variance DR
                 else lines.Add(new(vAcc, 0, -variance)); // favorable variance CR
                 lines.Add(new(apMap.Credit, 0, c.AmountCentavos)); // recognize full AP invoice liability

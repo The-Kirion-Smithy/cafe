@@ -53,6 +53,9 @@ public sealed partial class PostgresErpTransactions
             if(qty!=rr.Qty)throw new InvalidOperationException("Only full original receiving report return enabled");
             if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt) OR EXISTS(SELECT 1 FROM erp_supplier_invoice WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))
                 throw new InvalidOperationException("Receipt already returned or invoiced; AP credit-note policy required");
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_three_way_match WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Receipt already matched; AP credit-note policy required");
+#endif
             if(qty>b.Stock.OnHand-b.Stock.Reserved-b.Allocated||rr.Cost>b.Stock.ValueCentavos)throw new InvalidOperationException("Historical return exceeds available stock or value");
             var next=b.Stock with{OnHand=b.Stock.OnHand-qty,ValueCentavos=checked(b.Stock.ValueCentavos-rr.Cost)};
             if(next.OnHand==0&&next.ValueCentavos!=0)throw new InvalidOperationException("Historical return leaves unmatched residual value");
