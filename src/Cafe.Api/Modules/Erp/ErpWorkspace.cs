@@ -471,8 +471,10 @@ public static class ErpWorkspace
         e.MapGet("/credit-policy",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"finance_read",ct);
             if(scope is null)return Results.Forbid();
-            return Results.Json(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPolicyAsync(w,t),ct));
+            var row=await tx.ExecuteAsync(scope,(w,t)=>service.CreditPolicyAsync(w,t),ct);
+            return row is null?Results.Content("null","application/json"):Results.Json(row);
         }));
+        Write<PublishCreditPolicy>(e,"credit-policy","approve_finance",c=>c.SourceId,c=>c.SourceId,(s,w,c,t)=>s.PublishCreditPolicyAsync(w,c,t));
         e.MapGet("/journals/{journalId:guid}",(Guid branchId,Guid journalId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"journal_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.JournalDetailAsync(w,journalId,t),ct));

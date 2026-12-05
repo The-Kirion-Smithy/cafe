@@ -212,5 +212,39 @@ public sealed partial class PostgresErpTests
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",clearing)));
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
     }
+
+    [Fact]
+    public async Task PublishCreditPolicy_publishes_updates_and_enforces_version_and_authorization()
+    {
+        await using var f=await Fixture.Create();
+        // Unauthorized scope without approve_finance is refused by PublishCreditPolicyAsync
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(Id(),null,true,500000,"Unauthorized"),t),"finance_read"));
+
+        // Invalid limit / reference refused
+        await Assert.ThrowsAsync<ArgumentException>(()=>f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(Id(),null,true,0,"Zero limit"),t),"approve_finance",f.ManagerSession));
+        await Assert.ThrowsAsync<ArgumentException>(()=>f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(Id(),null,true,500000,"   "),t),"approve_finance",f.ManagerSession));
+
+        // Initial publish creates version 1 + audit entry
+        var src1=Id();
+        await f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(src1,null,true,500000,"M01 Credit v1"),t),"approve_finance",f.ManagerSession);
+        var p1=await f.Tx("erp",(w,t)=>f.Service.CreditPolicyAsync(w,t),"finance_read");
+        Assert.NotNull(p1);
+        Assert.True(p1!.Enabled);
+        Assert.Equal(500000L,p1.MaxCustomerOutstandingCentavos);
+        Assert.Equal(1L,p1.Version);
+        Assert.Equal("M01 Credit v1",p1.PolicyReference);
+
+        // Stale expectedVersion refused
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(Id(),0,true,600000,"Stale"),t),"approve_finance",f.ManagerSession));
+
+        // Authorized update increments version to 2
+        await f.Tx("erp",(w,t)=>f.Service.PublishCreditPolicyAsync(w,new(Id(),1,false,750000,"M01 Credit v2"),t),"approve_finance",f.ManagerSession);
+        var p2=await f.Tx("erp",(w,t)=>f.Service.CreditPolicyAsync(w,t),"finance_read");
+        Assert.NotNull(p2);
+        Assert.False(p2!.Enabled);
+        Assert.Equal(750000L,p2.MaxCustomerOutstandingCentavos);
+        Assert.Equal(2L,p2.Version);
+        Assert.Equal("M01 Credit v2",p2.PolicyReference);
+    }
 }
 #endif

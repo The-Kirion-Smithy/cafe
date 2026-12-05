@@ -34,6 +34,8 @@ public static class OperationalDatabase
   var expected=new HashSet<string>(StringComparer.Ordinal);
   foreach(var table in policy.RootElement.GetProperty("select").EnumerateArray())expected.Add("SELECT:"+table.GetString());
   foreach(var table in policy.RootElement.GetProperty("delete").EnumerateArray())expected.Add("DELETE:"+table.GetString());
+  if(policy.RootElement.TryGetProperty("functions",out var funcs))
+   foreach(var fn in funcs.EnumerateArray())expected.Add("FUNCTION:"+fn.GetString());
   foreach(var action in new[]{"insert","update"})
    foreach(var table in policy.RootElement.GetProperty(action).EnumerateObject())
     foreach(var column in table.Value.EnumerateArray())expected.Add(action.ToUpperInvariant()+":"+table.Name+":"+column.GetString());
@@ -45,6 +47,8 @@ public static class OperationalDatabase
     UNION ALL SELECT 'EXTRA_SELECT:'||c.relname||':'||a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND NOT has_table_privilege(current_user,c.oid,'SELECT') AND has_column_privilege(current_user,c.oid,a.attnum,'SELECT')
     UNION ALL SELECT 'REFERENCES:'||c.relname||':'||a.attname FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p','v','m') AND has_column_privilege(current_user,c.oid,a.attnum,'REFERENCES')
     UNION ALL SELECT 'SEQUENCE:'||c.relname FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='S' AND (has_sequence_privilege(current_user,c.oid,'USAGE') OR has_sequence_privilege(current_user,c.oid,'SELECT') OR has_sequence_privilege(current_user,c.oid,'UPDATE'))
+    UNION ALL SELECT 'FUNCTION:'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e') AND has_function_privilege(current_user,p.oid,'EXECUTE')
+    UNION ALL SELECT 'PUBLIC_FUNCTION:'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND NOT EXISTS(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e') AND has_function_privilege('public',p.oid,'EXECUTE')
    ) x
    """).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
   if(!expected.SetEquals(actual))

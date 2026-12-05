@@ -751,6 +751,14 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-policy",
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-authorize",
       "admitted": true,
       "feature": "sales",

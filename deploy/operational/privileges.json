@@ -276,6 +276,15 @@
       "policy_version",
       "reason"
     ],
+    "erp_credit_policy": [
+      "approved_at",
+      "approved_by",
+      "branch_id",
+      "enabled",
+      "max_customer_outstanding_centavos",
+      "policy_reference",
+      "version"
+    ],
     "erp_credit_request": [
       "approval_id",
       "branch_id",
@@ -1958,6 +1967,14 @@
     "branch_sequences": [
       "last_sequence"
     ],
+    "erp_credit_policy": [
+      "approved_at",
+      "approved_by",
+      "enabled",
+      "max_customer_outstanding_centavos",
+      "policy_reference",
+      "version"
+    ],
     "erp_cycle_count_line": [
       "adjusted_variance",
       "concurrent_net_delta",
@@ -2209,6 +2226,9 @@
   },
   "delete": [
     "role_permissions"
+  ],
+  "functions": [
+    "platform_effective_attendance_conflict(b uuid, e uuid, a uuid, starts timestamp with time zone, ends timestamp with time zone)"
   ],
   "profile": "CafeOperational source-run, full reviewed operational grants"
 }

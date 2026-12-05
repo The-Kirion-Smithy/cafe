@@ -162,6 +162,35 @@ public sealed partial class PostgresErpTransactions
             r=>new CreditPolicyRow(r.GetBoolean(0),r.GetInt64(1),r.GetInt64(2),r.GetString(3)));
         return rows.SingleOrDefault();
     }
+    public Task<ErpResult> PublishCreditPolicyAsync(PlatformWork w,PublishCreditPolicy c,CancellationToken ct)
+    {
+        Scope(w,"approve_finance");
+        var reference=(c.PolicyReference??"").Trim();
+        if(reference.Length is <1 or >200)throw new ArgumentException("Policy reference must be 1 to 200 characters");
+        if(c.MaxCustomerOutstandingCentavos<=0)throw new ArgumentException("Customer credit limit must be positive");
+        c=c with{PolicyReference=reference};
+        return Execute(w,"proc_credit_policy",c.SourceId,c,async s=>{
+            var existing=await s.Read("SELECT version FROM erp_credit_policy WHERE branch_id=@branch FOR UPDATE",r=>r.GetInt64(0));
+            long nextVersion;
+            if(existing.Count==0)
+            {
+                if(c.ExpectedVersion is not (null or 0))throw new InvalidOperationException("Credit policy changed; refresh and retry");
+                nextVersion=1;
+                await s.Changed("INSERT INTO erp_credit_policy(branch_id,enabled,max_customer_outstanding_centavos,version,policy_reference,approved_by,approved_at) VALUES(@branch,@enabled,@limit,@version,@reference,@actor,clock_timestamp())",
+                    ("enabled",c.Enabled),("limit",c.MaxCustomerOutstandingCentavos),("version",nextVersion),("reference",reference),("actor",s.Actor));
+            }
+            else
+            {
+                var currentVersion=existing[0];
+                if(c.ExpectedVersion!=currentVersion)throw new InvalidOperationException("Credit policy changed; refresh and retry");
+                nextVersion=currentVersion+1;
+                await s.Changed("UPDATE erp_credit_policy SET enabled=@enabled,max_customer_outstanding_centavos=@limit,version=@version,policy_reference=@reference,approved_by=@actor,approved_at=clock_timestamp() WHERE branch_id=@branch",
+                    ("enabled",c.Enabled),("limit",c.MaxCustomerOutstandingCentavos),("version",nextVersion),("reference",reference),("actor",s.Actor));
+            }
+            w.AppendAudit("erp_credit_policy",s.Branch.ToString("D"),c.SourceId.ToString("D"),$"credit-policy:v{nextVersion}:enabled={c.Enabled}:limit={c.MaxCustomerOutstandingCentavos}");
+            return Document();
+        },ct);
+    }
     public Task<List<CreditInvoiceRow>> CreditInvoicesAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"finance_read");
