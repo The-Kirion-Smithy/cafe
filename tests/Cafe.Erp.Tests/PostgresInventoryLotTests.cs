@@ -5,6 +5,21 @@ namespace Cafe.Erp.Tests;
 public sealed partial class PostgresErpTests
 {
     [Fact]
+    public async Task Inventory_lot_accepts_undated_inbound_batch()
+    {
+        await using var f=await Fixture.Create();await NamedStock(f,true);
+        var recv=await f.Receive(new(Id(),f.Key,1,100,0,Day));
+        var movement=Assert.Single(recv.Effects).MovementId;
+        var lot=Id();
+        await f.Tx("erp",(w,t)=>f.Service.RecordStockLotAsync(w,new(lot,lot,f.Key,movement,"undated-1",1m,null,null),t),"stock_manage");
+        var rows=await f.Tx("erp",(w,t)=>f.Service.StockLotsAsync(w,Day,7,false,50,0,t),"stock_read");
+        var row=Assert.Single(rows);
+        Assert.Equal("UNDATED-1",row.LotCode);
+        Assert.Null(row.ManufacturedDate);
+        Assert.Null(row.ExpiryDate);
+    }
+
+    [Fact]
     public async Task Inventory_lots_enforce_movement_conservation_fefo_order_and_expiry_status()
     {
         await using var f=await Fixture.Create();await NamedStock(f,true);

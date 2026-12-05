@@ -41,7 +41,7 @@ public sealed partial class PostgresErpTransactions
             if(delta<=0)throw new InvalidOperationException("Lot must link to a positive inbound stock movement");
             var allocated=await s.One("SELECT COALESCE(sum(initial_quantity),0) FROM erp_stock_lot WHERE branch_id=@branch AND movement_id=@mv",r=>r.GetDecimal(0),("mv",c.MovementId));
             if(allocated+c.Quantity>delta)throw new InvalidOperationException("Lot quantities cannot exceed inbound movement quantity");
-            await s.Changed("INSERT INTO erp_stock_lot(branch_id,lot_id,location_id,item_id,movement_id,lot_code,initial_quantity,manufactured_date,expiry_date,source_id,actor) VALUES(@branch,@lot,@location,@item,@mv,@code,@qty,@mfg,@exp,@source,@actor)",
+            await s.Changed("INSERT INTO erp_stock_lot(branch_id,lot_id,location_id,item_id,movement_id,lot_code,initial_quantity,manufactured_date,expiry_date,source_id,actor) VALUES(@branch,@lot,@location,@item,@mv,@code,@qty,(@mfg::text)::date,(@exp::text)::date,@source,@actor)",
                 ("lot",c.LotId),("location",c.Key.LocationId),("item",c.Key.ItemId),("mv",c.MovementId),("code",c.LotCode),("qty",c.Quantity),("mfg",c.ManufacturedDate),("exp",c.ExpiryDate),("source",c.SourceId),("actor",s.Actor));
             return Document();
         },ct);
