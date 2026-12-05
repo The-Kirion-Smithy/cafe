@@ -81,6 +81,7 @@
     "erp_setup_draft",
     "erp_standard_accounting_setup",
     "sales_menu_label",
+    "sales_channel_policy",
     "sales_variant_stock_strategy",
     "sales_daily_expense_schedule",
     "sales_opening_float_policy",
@@ -787,6 +788,41 @@
       "end_date",
       "locked",
       "version"
+    ],
+    "sales_menu_label": [
+      "branch_id",
+      "variant_id",
+      "revision_id",
+      "prior_revision_id",
+      "product_name",
+      "category",
+      "size",
+      "sku",
+      "barcode",
+      "actor"
+    ],
+    "sales_channel_policy": [
+      "branch_id",
+      "revision_id",
+      "variant_id",
+      "prior_revision_id",
+      "counter_enabled",
+      "dine_in_enabled",
+      "takeout_enabled",
+      "delivery_enabled",
+      "kitchen_station",
+      "source_id",
+      "actor"
+    ],
+    "sales_variant_stock_strategy": [
+      "branch_id",
+      "revision_id",
+      "variant_id",
+      "prior_revision_id",
+      "strategy",
+      "reason",
+      "source_id",
+      "actor"
     ]
   },
   "update": {

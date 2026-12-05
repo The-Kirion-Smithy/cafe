@@ -1,7 +1,7 @@
 import {businessEnabled as qualification} from '../qualification-mode';
-import {useMemo,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {reason} from '../iam';
-import {execute,erp,uid,id,cents,quantity,money,type Row} from '../qualification-api';
+import {execute,erp,read,uid,id,cents,quantity,money,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
 import {Dialog} from '../ui/Dialog';
 import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,Table,str,baseUnit,stockAmount,projectionLabel} from '../qualification-shared';
@@ -34,6 +34,23 @@ const stockRowId=(r:Row)=>id(r.locationId)+'/'+id(r.itemId);
 const keyOf=(r:Row)=>({locationId:id(r.locationId),itemId:id(r.itemId)});
 const strategyLabel=(value:unknown)=>value==='recipe_driven'?'Recipe-driven':value==='packaged_tracked'?'Packaged stock':value==='non_stock_service'?'Non-stock service':'Packaged stock';
 
+export type DraftResumeTarget={
+  seq:number;
+  variantId:string;
+  revisionId:string;
+  description:string;
+  unitCentavos:number;
+  locationId:string;
+  itemId:string;
+  unitsPerItem:number;
+  recipeVersionId:string|null;
+  strategy:StockStrategyMode;
+  existingRecipeVersionId:string;
+  label:Row|null;
+  policy:Row|null;
+  hasExplicitStrategy:boolean;
+};
+
 export function AddProductWizard({
   c,
   stocks,
@@ -41,6 +58,8 @@ export function AddProductWizard({
   items,
   locations,
   defaultOpen=false,
+  resumeTarget=null,
+  onClearResume,
 }:{
   c:Context;
   stocks:Row[];
@@ -48,6 +67,8 @@ export function AddProductWizard({
   items:Row[];
   locations:Row[];
   defaultOpen?:boolean;
+  resumeTarget?:DraftResumeTarget|null;
+  onClearResume?:()=>void;
 }){
   const [open,setOpen]=useState(defaultOpen);
   const [busy,setBusy]=useState(false);
@@ -86,6 +107,44 @@ export function AddProductWizard({
   // Resumable publish state (prevents duplicate variants or sellable incomplete orphans!)
   const [progress,setProgress]=useState<DraftProgress|null>(null);
 
+  useEffect(()=>{
+    if(!resumeTarget)return;
+    const lbl=resumeTarget.label;
+    const pol=resumeTarget.policy;
+    const m=/^(.*)\s+\(([^)]+)\)$/.exec(resumeTarget.description);
+    setStrategy(resumeTarget.strategy);
+    setProdName(lbl?str(lbl.productName):(m?m[1]:resumeTarget.description));
+    setCategory(lbl?str(lbl.category):'Espresso & Coffee');
+    setSize(lbl?str(lbl.size):(m?m[2]:'Regular'));
+    setPricePhp((resumeTarget.unitCentavos/100).toFixed(2));
+    setSku(lbl&&lbl.sku?str(lbl.sku):'');
+    setBarcode(lbl&&lbl.barcode?str(lbl.barcode):'');
+    setStation(pol?str(pol.kitchenStation):'BAR');
+    setChCounter(pol?pol.counterEnabled!==false:true);
+    setChDineIn(pol?pol.dineInEnabled!==false:true);
+    setChTakeout(pol?pol.takeoutEnabled!==false:true);
+    setChDelivery(pol?pol.deliveryEnabled!==false:true);
+    setSellLocation(resumeTarget.locationId);
+    setStockSel(`${resumeTarget.locationId}/${resumeTarget.itemId}`);
+    setUnitsPer(String(resumeTarget.unitsPerItem||1));
+    setRecipeMode(resumeTarget.existingRecipeVersionId?'existing':'inline');
+    setExistingRecipeVer(resumeTarget.existingRecipeVersionId);
+    setErr('');
+    setStatusMsg(`Resumed persisted disabled draft ${resumeTarget.variantId} (no duplicate recipe or variant will be created).`);
+    setProgress({
+      variantId:resumeTarget.variantId,
+      currentRevisionId:resumeTarget.revisionId,
+      recipeVersionId:resumeTarget.recipeVersionId,
+      draftCreated:true,
+      labelDone:!!lbl,
+      channelDone:!!pol,
+      recipeBound:!!resumeTarget.recipeVersionId,
+      strategyDone:resumeTarget.hasExplicitStrategy,
+      enabledDone:false,
+    });
+    setOpen(true);
+  },[resumeTarget]);
+
   if(!qualification||!c.grant('erp','catalog_write'))return null;
 
   const activeLocations=locations.filter(l=>l.active===true);
@@ -117,6 +176,7 @@ export function AddProductWizard({
     setProgress(null);
     setErr('');
     setStatusMsg('');
+    onClearResume?.();
   }
 
   function addInlineIngredient(){
@@ -184,7 +244,12 @@ export function AddProductWizard({
 
       setBusy(true);
       const description=`${prodName.trim()} (${size.trim()||'Regular'})`;
-      const state:DraftProgress=progress?{...progress}:{
+      const state:DraftProgress=progress?{
+        ...progress,
+        recipeVersionId:progress.recipeVersionId??(strategy==='recipe_driven'&&recipeMode==='existing'?id(existingRecipeVer):null),
+        recipeBound:strategy!=='recipe_driven'||progress.recipeBound,
+        strategyDone:strategy==='packaged_tracked'||progress.strategyDone,
+      }:{
         variantId:uid(),
         currentRevisionId:null,
         recipeVersionId:strategy==='recipe_driven'&&recipeMode==='existing'?id(existingRecipeVer):null,
@@ -364,6 +429,7 @@ export function AddProductWizard({
 
       // Success: clear draft state and refresh live data
       setProgress(null);
+      onClearResume?.();
       setProdName('');
       setSku('');
       setBarcode('');
@@ -410,7 +476,7 @@ export function AddProductWizard({
             <button
               key={val}
               type="button"
-              disabled={busy||!!progress?.draftCreated}
+              disabled={busy||!!progress?.recipeBound||!!progress?.strategyDone}
               className={strategy===val?'primary compact-btn':'secondary compact-btn'}
               aria-pressed={strategy===val}
               onClick={()=>{setStrategy(val);setErr('');}}
@@ -584,10 +650,13 @@ export function MenuWorkspace(c:Context){
   const locations=useErpPages(c,'locations','stock_read',rowId('locationId'));
   const stock=useErpPages(c,'stock','stock_read',stockRowId);
   const channelPolicies=useRead<Row[]>(c,'erp',qualification?'channel-policies?limit=100&offset=0':'','catalog_read');
+  const variantStrategies=useRead<Row[]>(c,'erp',qualification?'variant-strategies?limit=100&offset=0':'','catalog_read');
   const [tab,setTab]=useState('products');
   const [search,setSearch]=useState('');
   const [statusFilter,setStatusFilter]=useState('All');
   const [stationEdit,setStationEdit]=useState<{variantId:string;description:string;priorRev:string|null;station:string;counter:boolean;dineIn:boolean;takeout:boolean;delivery:boolean}|null>(null);
+  const [resumeDraft,setResumeDraft]=useState<DraftResumeTarget|null>(null);
+  const [resumeBusy,setResumeBusy]=useState(false);
 
   const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);
   const locLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
@@ -600,6 +669,54 @@ export function MenuWorkspace(c:Context){
     }
     return map;
   },[channelPolicies.data]);
+
+  const strategyMap=useMemo(()=>{
+    const map=new Map<string,Row>();
+    for(const s of variantStrategies.data??[]){
+      map.set(str(s.variantId),s);
+    }
+    return map;
+  },[variantStrategies.data]);
+
+  async function startResumeDraft(r:Row){
+    setResumeBusy(true);
+    try{
+      const variantId=id(r.variantId);
+      const [label,freshRecipes,freshPolicies,freshStrategies]=await Promise.all([
+        read<Row|null>(c.branch,'erp','menu-label/'+variantId).catch(()=>null),
+        recipes.data?Promise.resolve(recipes.data):read<Row[]>(c.branch,'erp','recipes?limit=100&offset=0').catch(()=>[] as Row[]),
+        channelPolicies.data?Promise.resolve(channelPolicies.data):read<Row[]>(c.branch,'erp','channel-policies?limit=100&offset=0').catch(()=>[] as Row[]),
+        variantStrategies.data?Promise.resolve(variantStrategies.data):read<Row[]>(c.branch,'erp','variant-strategies?limit=100&offset=0').catch(()=>[] as Row[]),
+      ]);
+      const pol=freshPolicies.find(p=>str(p.variantId)===variantId)??null;
+      const explicitStrat=freshStrategies.find(s=>str(s.variantId)===variantId);
+      const recipeList=freshRecipes;
+      const boundRecipeId=r.recipeVersionId?str(r.recipeVersionId):null;
+      const inferredStrategy:StockStrategyMode=
+        explicitStrat?.strategy==='non_stock_service'||r.stockStrategy==='non_stock_service'?'non_stock_service':
+        explicitStrat?.strategy==='recipe_driven'||r.stockStrategy==='recipe_driven'||boundRecipeId||(recipeList.length>0&&Number(r.unitsPerItem)===1)?'recipe_driven':
+        'packaged_tracked';
+      const existingRecipeVersionId=boundRecipeId||(inferredStrategy==='recipe_driven'&&recipeList.length===1?str(recipeList[0].versionId):'');
+      setResumeDraft({
+        seq:Date.now(),
+        variantId,
+        revisionId:id(r.revisionId),
+        description:str(r.description),
+        unitCentavos:Number(r.unitCentavos),
+        locationId:id(r.locationId),
+        itemId:id(r.itemId),
+        unitsPerItem:Number(r.unitsPerItem)||1,
+        recipeVersionId:boundRecipeId,
+        strategy:inferredStrategy,
+        existingRecipeVersionId,
+        label,
+        policy:pol,
+        hasExplicitStrategy:!!explicitStrat,
+      });
+    }finally{
+      setResumeBusy(false);
+    }
+  }
 
   const enrichedCatalog:Row[]=(catalog.data??[]).map((r):Row=>{
     const pol=policyMap.get(str(r.variantId));
@@ -651,7 +768,7 @@ export function MenuWorkspace(c:Context){
       badge:catalog.data?.length,
       content:(
         <div className="thermal-stack">
-          <AddProductWizard c={c} stocks={stocks} recipes={recipes.data??[]} items={items.data??[]} locations={locations.data??[]}/>
+          <AddProductWizard c={c} stocks={stocks} recipes={recipes.data??[]} items={items.data??[]} locations={locations.data??[]} resumeTarget={resumeDraft} onClearResume={()=>setResumeDraft(null)}/>
           <Panel title="Sellable menu products & station routing">
             <Freshness q={catalog}/>
             <MoreRecords label="Menu variants" q={catalog} busy={c.busy}/>
@@ -681,6 +798,16 @@ export function MenuWorkspace(c:Context){
                   const pol=policyMap.get(str(r.variantId));
                   return (
                     <div className="action-row">
+                      {r.enabled!==true&&(
+                        <button
+                          type="button"
+                          className="primary compact-btn"
+                          disabled={c.busy||resumeBusy}
+                          onClick={()=>void startResumeDraft(r)}
+                        >
+                          Resume draft
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="secondary compact-btn"

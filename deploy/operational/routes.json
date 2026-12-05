@@ -795,7 +795,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/menu-label/{variantId:guid}",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "catalog_read",
+      "scope": "named"
     },
     {
       "method": "GET",
