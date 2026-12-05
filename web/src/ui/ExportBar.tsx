@@ -1,11 +1,10 @@
 import {businessPath} from '../qualification-api';
-import {operationalBuild} from '../qualification-mode';
 
 /**
  * Administrative digital report download bar:
  * Defaults to real PDF and Excel (.xlsx) exports (Printing & Digital Reports Amendment F/G3),
  * keeping CSV as an explicit secondary option alongside A4 print.
- * Only renders qualification export links in the qualification profile (never in operational staging).
+ * Uses the same authenticated, server-generated reports in the operational workspace.
  */
 export function ExportBar({
   branch,
@@ -27,7 +26,6 @@ export function ExportBar({
   hasCsv?: boolean;
   allowPrint?: boolean;
 }) {
-  if (operationalBuild) return null;
   const qs = query ? `?${query}` : '';
   const pdfHref = '/api/v1' + businessPath(branch, 'erp', `${reportBase}.pdf${qs}`);
   const xlsxHref = '/api/v1' + businessPath(branch, 'erp', `${reportBase}.xlsx${qs}`);
