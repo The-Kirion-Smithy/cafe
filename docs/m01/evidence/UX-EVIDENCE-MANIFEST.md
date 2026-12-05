@@ -12,6 +12,7 @@ All screenshots below are stored directly in `docs/m01/evidence/screenshots/` at
 |---|---|---|---|---:|---|
 | `r2-credit-policy-ar.png` | `#/owner` (Approvals queue — Credit policy + AR) | `m01owner` | `1440×900` | 361,038 | `6252612702cf09c67c248001a9ac0e7460c3045ac53d9ba56deedf22bb5be905` |
 | `r3-disbursement-date-guard.png` | `#/inventory` (Payables — Permitted-date guard) | `m01owner` | `1440×900` | 294,038 | `8f45d78d5247d3891f2afd7b64d586bae1833cf3b6b2b1de27f1cffd2d37aae7` |
+| `c1-closed-period-guard.png` | `#/inventory` (Payables — Closed period `2026-12` guard) | `m01owner` | `1440×900` | 325,954 | `00bb73d1946edf23d4e71814a78b2da6df32f16b9e60146a11f7683c254b0d3a` |
 | `r3-disbursement-recorded.png` | `#/inventory` (Payables — Recorded disbursement) | `m01owner` | `1440×900` | 252,498 | `c83841cc37a114a486678ed7ee7fb0c6caac0f4e293524b412cc5e088c949402` |
 | `owner-approvals-tablet.png` | `#/owner` (Approvals queue) | `m01owner` | `834×1194` | 336,633 | `a0aca390d34d75397b0bf4380b5a9a86f6b1c6d5e7aeca6b996a97f541552dc0` |
 | `owner-treasury-desktop.png` | `#/owner` (Treasury & refunds) | `m01owner` | `1440×900` | 111,909 | `56af8bdf4aa88584f93cf527be2443506cd8ff27729f0f28d115d8ebfb311358` |

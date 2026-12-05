@@ -53,3 +53,27 @@
 ## 3. Inherited Evidence (Unchanged Since `dfed7037`)
 - `Cafe.Sales.Tests` (`cafe-m01-regression-pg17`, Qualification flags): **84/84 PASS** (unchanged module)
 - Waves 1–4 connected workflows on `cafe_m01_verify` (`m01-verify-final-closure.dump`, `1,578,628` bytes, SHA-256 `834AC437AD623E7BE9DF2206E636146D217CD7B6E0EB6F9FF5B968671FB2595B`)
+
+---
+
+## 4. Two-Item Corrective Closure Evidence (Post-`b0f22501`, Authority `#7442157980`)
+
+### C1 — Closed-Period Frontend Projection (`M01-UX-02-R1`) — **VERIFIED**
+- **Fix:** Updated `web/src/features/inventory.tsx` (`SupplierDisbursements`) to read authoritative `startDate`, `endDate`, and `periodMonth` from `monthly-period-closes` (`owner.tsx` already used authoritative keys).
+- **Targeted build & tests:** `web` `npm run build:operational` PASS; `npm test` **18/18 PASS**.
+- **Live browser oracle (`https://localhost:5445/`, `cafe_m01_verify`, `2026-12` closed):**
+  - Displays `"Closed months: 2026-12."`
+  - `2026-12-05` -> `role="alert"` `"Accounting period 2026-12 is closed; select a date in an open period."`, `Record documented supplier payment` disabled (`disabledClosed: true`). Screenshot: `docs/m01/evidence/screenshots/c1-closed-period-guard.png` (`325,954` bytes, SHA-256 `00bb73d1946edf23d4e71814a78b2da6df32f16b9e60146a11f7683c254b0d3a`).
+  - `2026-11-30` -> closed-period alert cleared (`closedWarnCount: 0`), `Record documented supplier payment` enabled (`disabledOpen: false`).
+  - `2026-12-07` -> future-date alert visible, `Record documented supplier payment` disabled (`disabledFuture: true`).
+
+### C2 — Authorized Recovery Reactivation Lifecycle (`M01-NX-E02`) — **BLOCKED (No Existing Release/Reactivation Contract in Source)**
+- **Source-confirmed limitation:**
+  1. `deploy/database-recovery.sh` (lines 28–36): `restore` atomically inserts a singleton row into `platform_recovery_hold`, revokes all `sessions` (`"Revoked" = true`), revokes all `platform_device` rows (`revoked_at = now(), revoked_by = d.issued_by`), and prints `Isolated restore complete; recovery hold ACTIVE; no operational restart authorized`.
+  2. `src/Cafe.Api/Persistence/RecoveryFenceMigration.cs` (lines 9–14): `platform_recovery_hold` has `BEFORE UPDATE OR DELETE` and `BEFORE TRUNCATE` triggers invoking `prevent_audit_mutation()`, making the hold row permanently immutable once inserted.
+  3. `src/Cafe.Api/Platform/OperationalDatabase.cs` (line 27), `OperationalStage.cs` (line 48), and `ProductionDatabase.cs` (line 29) unconditionally require `NOT EXISTS (SELECT 1 FROM platform_recovery_hold)`.
+  4. No release/reactivation table, migration, CLI script, or startup verifier path exists anywhere in the repository. Per `#7442157980`, C2 is reported as **BLOCKED** rather than inventing an unauthorized release mechanism or substituting an unheld restore.
+- **Minimal safe proposed contract for TA disposition:**
+  - Add an append-only, immutable `platform_recovery_release` table (referencing `platform_recovery_hold(singleton, backup_sha256)`, with `released_at`, `released_by_actor`, `reconciliation_reference`, `reason`, and `BEFORE UPDATE OR DELETE OR TRUNCATE` `prevent_audit_mutation()` triggers).
+  - Add an explicit offline `deploy/database-recovery.sh release` subcommand (requiring `PGUSER=cafe_migrator`, explicit `CAFE_RELEASE_ACK`, matching `backup_sha256`, and verified zero active pre-restore `sessions`/`platform_device` rows) that appends one `platform_recovery_release` row without mutating or deleting `platform_recovery_hold`.
+  - Update `OperationalDatabase.VerifyAsync` to accept startup only when either `NOT EXISTS (SELECT 1 FROM platform_recovery_hold)` OR a matching `platform_recovery_release` row exists for the active `platform_recovery_hold.backup_sha256` with `released_at >= restored_at`.
