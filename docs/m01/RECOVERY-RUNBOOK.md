@@ -1,59 +1,63 @@
-# Café ERP — Operator Backup, Restoration & Authorized Reactivation Runbook
+# Café ERP — Authorized Database Recovery & Reactivation Runbook
 
-This runbook governs the online M01 backup → isolated restore → authenticated recovery approval → authorized reactivation → operational restart lifecycle using `deploy/database-recovery.sh`.
+## Security & Custody Principles
+- **Atomic, Fail-Closed Restore:** `deploy/database-recovery.sh restore` revokes `CONNECT` from `PUBLIC` and `cafe_operational_runtime` BEFORE importing any data, verifies zero other connections and an empty destination schema, and executes schema/data import, session revocation (`sessions`), device revocation (`platform_device`), canonical reconciliation digest computation, and `platform_recovery_event` insertion inside **one single PostgreSQL transaction** (`--single-transaction`). Any failure or interruption rolls back the entire restore, leaving the destination database empty.
+- **Asymmetric Separation of Authority (ECDSA P-256):**
+  - The independent Recovery Authority holds the **private signing key** (`CAFE_RECOVERY_AUTHORITY_PRIVATE_KEY_FILE`) strictly offline. Neither `cafe_operational_runtime` nor routine `cafe_migrator` `release` execution ever receives the private key.
+  - The operational host (`Cafe.Api`) and `database-recovery.sh release` are provisioned with the external **public verification key** (`CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE`, plus optional `CAFE_RECOVERY_AUTHORITY_IDENTITY`).
+  - `RecoveryApprovalVerifier.VerifyAsync` enforces cryptographic ECDSA P-256 signature verification at the authoritative startup boundary on every restored database. A direct `INSERT` into `platform_recovery_release` with syntactically valid but unsigned or forged data is refused at startup.
+- **Immutability & Replay Fences:** Both `platform_recovery_event` and `platform_recovery_release` are append-only (`prevent_audit_mutation()` blocks `UPDATE`, `DELETE`, `TRUNCATE`). Every subsequent restore creates a new `platform_recovery_event` row, preserves prior history, re-engages the startup hold, and requires a fresh `approval_reference` and fresh ECDSA signature. Legacy `platform_recovery_hold` remains an unconditional hard hold.
+- **Trust Boundary:** This design defends against unauthenticated releases, forged direct DB records, replayed/stale approvals, and unisolated/partial restores; it does not claim resistance against a fully compromised host OS or database superuser.
+- **Stage Profile Note:** The preexisting 25-migration `OperationalStaging` profile compatibility is tracked separately under Track Y and remains fail-closed.
 
-> **Authority & Security Guarantees**
-> - Ordinary runtime credentials (`cafe_operational_runtime`, `cafe_runtime`, `cafe_beta_stage_runtime`) have **read-only (`SELECT`)** access to `platform_recovery_event` and `platform_recovery_release` and **cannot** authorize or record a recovery release.
-> - Every restore creates a fresh, immutable `platform_recovery_event` row and atomically revokes all active `sessions` and `platform_device` credentials.
-> - `platform_recovery_event`, `platform_recovery_release`, and legacy `platform_recovery_hold` are permanently append-only/immutable (`prevent_audit_mutation()` triggers).
-> - All startup verifiers (`OperationalDatabase`, `OperationalStage`, `ProductionDatabase`) refuse startup if any `platform_recovery_event` lacks a matching valid `platform_recovery_release` (or if legacy `platform_recovery_hold` is populated).
+## Step-by-Step Procedure
 
----
-
-## 1. Populated Database Backup (`cafe_backup`)
+### 1. Provision Offline Recovery Authority Keypair (One-Time, Outside Repo & Runtime)
 ```bash
-PGUSER=cafe_backup PGDATABASE=<source_db> \
-  deploy/database-recovery.sh backup /secure/path/cafe-backup.dump
+openssl ecparam -name prime256v1 -genkey -noout -out /secure/offline/recovery-authority-private.pem
+chmod 600 /secure/offline/recovery-authority-private.pem
+openssl pkey -in /secure/offline/recovery-authority-private.pem -pubout -out /etc/cafe/recovery-authority-public.pem
+chmod 644 /etc/cafe/recovery-authority-public.pem
 ```
-Verifies archive readability (`pg_restore --list`) and writes `.sha256` and `.source` sidecar files.
 
-## 2. Isolated Restoration & Automatic Hold (`cafe_migrator`)
-Create a fresh empty target database owned by `cafe_migrator`, revoke `PUBLIC` database/schema privileges, and run:
+### 2. Take Verified Backup (`cafe_backup`)
 ```bash
-PGUSER=cafe_migrator PGDATABASE=<new_target_db> CAFE_RESTORE_ACK=isolated-new-database \
-  deploy/database-recovery.sh restore /secure/path/cafe-backup.dump
+PGUSER=cafe_backup PGDATABASE=<source_db> deploy/database-recovery.sh backup /secure/backups/<name>.dump
 ```
-This atomically:
-1. Restores the verified archive (refusing original database or digest mismatch).
-2. Revokes all active `sessions` and `platform_device` credentials.
-3. Computes the canonical reconciliation digest (`active_devices`, `active_sessions`, `journals`, `open_shifts`, `sales_orders`, `stock_value_centavos`, `unbalanced_journals`).
-4. Inserts a unique `platform_recovery_event` row (`RESTORE_ID`, `BACKUP_SHA256`, `RECONCILIATION_SHA256`).
-5. Leaves the database **held** — operational startup is refused until Step 4 completes.
 
-Apply least-privilege runtime grants (`deploy/operational/render-grants.py`) as `cafe_migrator`.
-
-## 3. Independent Authority Approval (Offline Key Independent of DB Credentials)
-After verifying `BACKUP_SHA256` and `RECONCILIATION` (`unbalanced_journals=0`, `active_sessions=0`, `active_devices=0`), the trusted independent recovery authority signs the exact restore instance using an external key file (`CAFE_RECOVERY_AUTHORITY_KEY_FILE`, ≥ 16 bytes, never stored in the database or git):
+### 3. Prepare Empty Isolated Target Database & Run Atomic Restore (`cafe_migrator`)
 ```bash
-CAFE_RECOVERY_AUTHORITY_KEY_FILE=/secure/recovery-authority.key \
+psql -U postgres -c "CREATE DATABASE <target_db> OWNER cafe_migrator;"
+psql -U postgres -d <target_db> -c "CREATE EXTENSION IF NOT EXISTS btree_gist; REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
+
+PGUSER=cafe_migrator PGDATABASE=<target_db> CAFE_RESTORE_ACK=isolated-new-database \
+  deploy/database-recovery.sh restore /secure/backups/<name>.dump
+```
+Record the printed `RESTORE_ID`, `SOURCE_DATABASE`, `TARGET_DATABASE`, `BACKUP_SHA256`, `RECONCILIATION`, and `RECONCILIATION_SHA256`.
+
+### 4. Independent Offline Authority Approval (Private Key Offline)
+```bash
+CAFE_RECOVERY_AUTHORITY_PRIVATE_KEY_FILE=/secure/offline/recovery-authority-private.pem \
   deploy/database-recovery.sh approve \
-    "$RESTORE_ID" "$BACKUP_SHA256" "$RECONCILIATION_SHA256" \
-    "$TARGET_DB" "$APPROVAL_AUTHORITY" "$APPROVAL_REFERENCE"
+    "<RESTORE_ID>" "<BACKUP_SHA256>" "<RECONCILIATION_SHA256>" \
+    "<SOURCE_DATABASE>" "<TARGET_DATABASE>" \
+    "<APPROVAL_AUTHORITY>" "<APPROVAL_REFERENCE>"
 ```
+This outputs `APPROVAL_SIGNATURE_B64` and `APPROVAL_KEY_SHA256`.
 
-## 4. Authorized Reactivation Release (`cafe_migrator`)
+### 5. Authorized Release & Least-Privilege Grants (`cafe_migrator`, Public Key Only)
 ```bash
-PGUSER=cafe_migrator PGDATABASE=<new_target_db> \
-CAFE_RELEASE_ACK=authorized-recovery-release \
-CAFE_RECOVERY_AUTHORITY_KEY_FILE=/secure/recovery-authority.key \
+PGUSER=cafe_migrator PGDATABASE=<target_db> \
+  CAFE_RELEASE_ACK=authorized-recovery-release \
+  CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE=/etc/cafe/recovery-authority-public.pem \
   deploy/database-recovery.sh release \
-    "$RESTORE_ID" "$APPROVAL_AUTHORITY" "$APPROVAL_REFERENCE" \
-    "$APPROVAL_HMAC_SHA256" "Verified backup, balances and credential revocation"
-```
-Fails closed on forged HMAC, reconciliation drift, mismatched digest, stale restore, duplicate/replayed `restore_id` or `approval_reference`, unbalanced journals, or unrevoked sessions/devices.
+    "<RESTORE_ID>" "<APPROVAL_AUTHORITY>" "<APPROVAL_REFERENCE>" \
+    "<APPROVAL_SIGNATURE_B64>" "<RELEASE_REASON>"
 
-## 5. Safe Operational Restart & Fresh Credential Enrollment
-1. Start `Cafe.Api` in `Operational` mode against `<new_target_db>` and verify `GET /health/ready` returns `200 {"status":"ready"}`.
-2. Confirm pre-restore session cookies return `401` and pre-restore paired devices return `403`.
-3. Sign in with fresh named credentials, issue a new one-time device pairing credential in `#/devices`, pair the terminal, and resume normal café operations.
-4. Any subsequent restore from a later backup inserts a new `platform_recovery_event` row (retaining all prior event/release history) and requires fresh independent approval before restart.
+python3 deploy/operational/render-grants.py | psql -U cafe_migrator -d <target_db> -v ON_ERROR_STOP=1
+psql -U cafe_migrator -d <target_db> -c "GRANT CONNECT ON DATABASE <target_db> TO cafe_operational_runtime;"
+```
+
+### 6. Safe Operational Restart & Re-Enrollment
+Start `Cafe.Api` with `CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE=/etc/cafe/recovery-authority-public.pem` (and optional `CAFE_RECOVERY_AUTHORITY_IDENTITY=<APPROVAL_AUTHORITY>`).
+Verify `GET /health/ready` returns `200 {"status":"ready"}`. All pre-restore sessions (`401`) and pre-restore devices (`403`) are rejected; operators must re-authenticate and re-enroll terminals via `#/devices`.

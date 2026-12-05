@@ -176,3 +176,85 @@ HISTORY_RETENTION: platform_recovery_event=2 | platform_recovery_release=1
 CYCLE2_HELD_EXIT=-532462766 (Operational database role, schema, or recovery hold refused startup.)
 CYCLE2_REPLAY_EXIT=3 (duplicate key value violates unique constraint "platform_recovery_release_approval_reference_key")
 ```
+
+
+---
+
+## M01 Recovery Final Corrections (`#7443233921` — Defects A, B & C Closed)
+
+### 1. Defect A — Atomic, Fail-Closed Restore & Enforced DB-Level Isolation
+- **Changes (`deploy/database-recovery.sh`, `docs/m01/RECOVERY-RUNBOOK.md`):**
+  - Before importing any data, `restore` executes `REVOKE ALL ON DATABASE <target> FROM PUBLIC`, revokes `CONNECT` from `cafe_operational_runtime` (and `cafe_runtime`), and enforces via PostgreSQL catalog checks that `PUBLIC` and runtime roles lack `CONNECT`, zero other sessions exist in `pg_stat_activity`, and `public` schema contains `0` objects.
+  - `pg_restore --no-owner --no-privileges --no-comments --file="$sql_tmp"` + `SET search_path TO public` + `UPDATE sessions SET "Revoked"=true` + `UPDATE platform_device SET revoked_at=clock_timestamp()` + canonical `reconciliation_sha256` calculation (`encode(sha256(convert_to(..., 'UTF8')), 'hex')`) + `INSERT INTO platform_recovery_event` execute inside **one single PostgreSQL transaction** (`psql -X --single-transaction -v ON_ERROR_STOP=1`).
+- **Interrupted/Failed Restore Rollback Proof:**
+  ```text
+  psql:/tmp/fail.sql:16711: ERROR:  division by zero
+  INTERRUPTED_PSQL_EXIT=3
+  TABLES_AFTER_SINGLE_TX_ROLLBACK=0
+  ```
+- **Enforced Runtime Isolation Proof (`cafe_m01_rec_dst` & Cycle 2 `cafe_m01_rec_dst2`):**
+  - `RUNTIME_CONNECT_AFTER_RESTORE=f` (even when destination initially had `GRANT CONNECT TO cafe_operational_runtime`).
+  - Cycle 2 restore of an archive containing prior released Cycle 1 history: `CYCLE2_EVENTS_RELEASES_RTCONNECT=2|1|false`.
+
+### 2. Defect B — Asymmetric ECDSA P-256 Approval Authentication at Authoritative Startup Boundary
+- **Forward-Compatible Migration #61 (`20261206000200_RecoveryApprovalAuthentication`):** `src/Cafe.Api/Persistence/RecoveryApprovalAuthenticationMigration.cs` adds `approval_key_sha256`, `approval_algorithm` (`CHECK(approval_algorithm = 'ECDSA-P256-SHA256')`), and `approval_signature_b64` to `platform_recovery_release` and updates `platform_recovery_release_check()` to bind `approval_hmac_sha256 = encode(sha256(decode(approval_signature_b64, 'base64')), 'hex')`. Migration #60 is untouched.
+- **Authoritative Startup Verifier (`src/Cafe.Api/Platform/RecoveryApprovalVerifier.cs`):** Wired into `OperationalDatabase.VerifyAsync` (61 migrations) and `ProductionDatabase.VerifyAsync` via `Program.cs`. On any restored database (`platform_recovery_event` non-empty), startup fails closed unless:
+  1. Legacy `platform_recovery_hold` is empty (hard hold preserved).
+  2. Every `platform_recovery_event` has a matching `platform_recovery_release` (`restore_id`, `backup_sha256`, `reconciliation_sha256`, `released_at >= restored_at`).
+  3. External `CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE` (ECDSA P-256 PEM public key; optional `CAFE_RECOVERY_AUTHORITY_IDENTITY`) is provisioned; `approval_key_sha256` matches the provisioned SPKI SHA-256 fingerprint; and `ECDsa.VerifyData(..., HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)` verifies the signature over the exact restore-instance-bound canonical payload `cafe-recovery-release-v1|{restore_id}|{backup_sha256}|{reconciliation_sha256}|{source_database}|{target_database}|{approval_authority}|{approval_reference}`.
+  4. `unbalanced_journals = 0`.
+- **Separation of Authority:** Offline `approve` uses `CAFE_RECOVERY_AUTHORITY_PRIVATE_KEY_FILE`; routine `release` (`cafe_migrator`) and runtime startup (`cafe_operational_runtime`) receive **only** `CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE`. Does not claim resistance to a fully compromised host OS or database superuser.
+- **Live Forged Direct-Record Startup Refusal (`cafe_m01_rec_forge`):**
+  ```text
+  # Direct DB INSERT into platform_recovery_release with syntactically valid base64,
+  # matching approval_hmac_sha256, and matching provisioned approval_key_sha256:
+  FORGED_DIRECT_RECORD_STARTUP_EXIT=-532462766
+  Unhandled exception. System.InvalidOperationException: Recovery release cryptographic signature verification failed.
+  ```
+
+### 3. Build, PG17 Tests & Candidate-Linked Raw Post-Recovery SQL Reconciliation (Defect C)
+- `dotnet build src/Cafe.Api/Cafe.Api.csproj -p:CafeOperational=true -c Release`: **Succeeded (0 Warning(s), 0 Error(s))**.
+- `dotnet test tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj` (PG17, Qualification flags): **7/7 PASS** (0 warnings, 0 errors):
+  - `Clean_and_baseline_upgrade_migration_registry` (61 migrations)
+  - `Recovery_reactivation_enforces_immutable_hold_ecdsa_authentication_and_replay_fences`
+  - `Forged_direct_release_record_and_untrusted_key_refused_at_startup_boundary`
+  - `Persisted_scope_rollback_and_outbox_sequence`
+  - `Procurement_schema_rejects_mismatched_approved_pr_and_receipt_totals`
+  - `Cursor_cannot_pass_uncommitted_branch_event`
+  - `Shared_schema_enforces_stock_journal_and_drawer_constraints`
+- `cafe_m01_verify` upgraded 60 → 61, grants re-applied, `GET https://localhost:5445/health/ready` → `200 {"status":"ready"}`.
+- **Stage Profile Compatibility Note:** Preexisting 25-migration `OperationalStaging` profile compatibility remains a separately tracked Track Y limitation (fail-closed, not claimed as stage-qualified).
+- **Live ECDSA-Authenticated Restored Host (`https://localhost:5447/`, `cafe_m01_rec_dst`) Transaction & Raw SQL Reconciliation:**
+  ```text
+  RESTORED_READY: 200 {"status":"ready"}
+  ISSUE_CRED: 200 | PAIR_STATUS: 204 | SHIFT_OPENED | ORDER_CONFIRMED | CASH_INTENT_RECORDED | CASH_RECEIVED_CONFIRMED
+  KITCHEN_KITCHEN-ACK: 200 (version 3) -> KITCHEN_PREPARE: 200 (version 4) -> KITCHEN_READY: 200 (version 5)
+  CASHIER_FULFILL: 200 {"result":{"saleId":"ed7bd248-3db2-43bb-b4fc-d56a4ed1bdd9","version":6,"state":"Fulfilled","totalCentavos":16500},"replayed":false}
+
+                restore_id              | source_database  | target_database  |       approval_authority       |   approval_reference   | approval_algorithm |                       approval_key_sha256
+  --------------------------------------+------------------+------------------+--------------------------------+------------------------+--------------------+------------------------------------------------------------------
+   ae771fae-0fbf-4be1-96eb-ef8c7dc3e485 | cafe_m01_rec_src | cafe_m01_rec_dst | TechnicalAuthority:Kirch-Nairu | M01-ECDSA-20261206-001 | ECDSA-P256-SHA256  | d5e4bf5bc7f82f42c031178d81710d41ccf85f11c9da6024796a363c530b9b6c
+  (1 row)
+
+          name         |   quantity   | value_centavos
+  ---------------------+--------------+----------------
+   M01 Arabica Beans   |   892.000000 |          84740
+   M01 Oat Milk 7A1018 | 12000.000000 |         120090
+  (2 rows)
+
+   total_orders | fulfilled_orders
+  --------------+------------------
+              5 |                5
+  (1 row)
+
+                journal_id              | posting_type  | business_date |              subject_id              | debit_centavos | credit_centavos
+  --------------------------------------+---------------+---------------+--------------------------------------+----------------+-----------------
+   93c4005b-c92e-4bb9-81d9-da8a65a0bba1 | tender_cash   | 2026-12-06    | ed7bd248-3db2-43bb-b4fc-d56a4ed1bdd9 |          16500 |           16500
+   7752927c-3aa4-4027-8efa-9f5a843ff661 | cost_of_goods | 2026-12-06    | ed7bd248-3db2-43bb-b4fc-d56a4ed1bdd9 |           1710 |            1710
+  (2 rows)
+
+   total_journals | unbalanced_journals
+  ----------------+---------------------
+               26 |                   0
+  (1 row)
+  ```

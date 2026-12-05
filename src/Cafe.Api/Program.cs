@@ -73,7 +73,7 @@ if (args.Contains("--migrate"))
 if (args.Contains("--verify-operational-db"))
 {
  await using var scope=app.Services.CreateAsyncScope();
- await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+ await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),app.Configuration,default);
  return;
 }
 #endif
@@ -81,14 +81,14 @@ if (args.Contains("--verify-operational-db"))
 if(builder.Configuration["CAFE_HOST_MODE"]=="production")
 {
  await using var scope=app.Services.CreateAsyncScope();
- await ProductionDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+ await ProductionDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),app.Configuration,default);
 }
 #endif
 #if CAFE_OPERATIONAL_BUSINESS
 if(!args.Contains("--inspect-contract"))
 {
  await using var scope=app.Services.CreateAsyncScope();
- await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+ await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),app.Configuration,default);
 }
 #endif
 app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));

@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Cafe.Api.Platform;
 public static class ProductionDatabase
 {
- public static async Task VerifyAsync(CafeDbContext db,CancellationToken ct)
+ public static async Task VerifyAsync(CafeDbContext db,IConfiguration cfg,CancellationToken ct)
  {
   var safe=await db.Database.SqlQuery<bool>($"""
    SELECT (
@@ -28,5 +28,6 @@ public static class ProductionDatabase
   if(!await SchemaReadiness.IsReadyAsync(db,ct))throw new InvalidOperationException("Production schema not ready; run authorized offline migration.");
   if(await db.Database.SqlQuery<bool>($"SELECT (EXISTS(SELECT 1 FROM platform_recovery_hold) OR EXISTS(SELECT 1 FROM platform_recovery_event e WHERE NOT EXISTS(SELECT 1 FROM platform_recovery_release r WHERE r.restore_id=e.restore_id AND r.backup_sha256=e.backup_sha256 AND r.reconciliation_sha256=e.reconciliation_sha256 AND r.released_at>=e.restored_at))) AS \"Value\"").SingleAsync(ct))
    throw new InvalidOperationException("Production database recovery hold refused startup after privilege and schema verification.");
+  await RecoveryApprovalVerifier.VerifyAsync(db,cfg,ct);
  }
 }
