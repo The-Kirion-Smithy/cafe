@@ -147,15 +147,27 @@ public sealed class CommitAndSchemaTests
   try
   {
    await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+   var allMigrations=db.Database.GetMigrations().ToList();
+   Assert.Equal(59,allMigrations.Count);
+   Assert.Equal("20261130000100_Platform",allMigrations[0]);
+   Assert.Equal("20261130002500_RecoveryCanonicalProof",allMigrations[24]);
+   Assert.Equal("20261204000100_PurchasingUnits",allMigrations[25]);
+   Assert.Equal("20261205000100_CanonicalVarianceReceipt",allMigrations[^2]);
+   Assert.Equal("20261205003300_ShiftObligationHandover",allMigrations[^1]);
+
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
+   await db.GetService<IMigrator>().MigrateAsync("20261130002500_RecoveryCanonicalProof");
+   Assert.Equal(allMigrations.Take(25),(await db.Database.GetAppliedMigrationsAsync()).ToList());
+
    await db.Database.MigrateAsync();
-   Assert.Equal(25,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(allMigrations,(await db.Database.GetAppliedMigrationsAsync()).ToList());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
    Assert.False(db.Database.HasPendingModelChanges());
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(25,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(allMigrations.Count,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.True(await db.Database.SqlQuery<bool>($"SELECT (to_regclass('erp_receiving_report') IS NOT NULL AND to_regclass('sales_shift_obligation_handover') IS NOT NULL AND to_regclass('erp_monthly_period_close') IS NOT NULL AND to_regprocedure('public.platform_effective_attendance_conflict(uuid,uuid,uuid,timestamptz,timestamptz)') IS NOT NULL) AS \"Value\"").SingleAsync());
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal DISABLE TRIGGER erp_full_reversal");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal ENABLE TRIGGER erp_full_reversal");
