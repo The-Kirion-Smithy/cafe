@@ -9,17 +9,17 @@ const PeopleWorkspace = (import.meta.env.MODE === 'operational' || import.meta.e
 type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'menu'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
 const routes:{id:Route;name:string;group:string}[]=[
   {id:'pos',name:'Point of sale',group:'Daily service'},
-  {id:'kitchen',name:'Kitchen display',group:'Daily service'},
+  {id:'kitchen',name:'Kitchen board',group:'Daily service'},
   {id:'fulfillment',name:'Delivery & bookings',group:'Daily service'},
-  {id:'owner',name:'Overview & approvals',group:'Operations'},
+  {id:'owner',name:'Dashboard & approvals',group:'Operations'},
   {id:'menu',name:'Menu & products',group:'Operations'},
-  {id:'erp',name:'Inventory & receiving',group:'Operations'},
+  {id:'erp',name:'Inventory & purchasing',group:'Operations'},
   {id:'reports',name:'Financial reports',group:'Operations'},
-  {id:'people',name:'People & attendance',group:'Administration'},
+  {id:'people',name:'Staff & attendance',group:'Administration'},
   {id:'documents',name:'Internal documents',group:'Administration'},
-  {id:'devices',name:'Terminal custody',group:'Administration'},
+  {id:'devices',name:'Terminals & pairing',group:'Administration'},
   {id:'admin',name:'Users & roles',group:'Administration'},
-  {id:'setup',name:'First-run setup',group:'Administration'},
+  {id:'setup',name:'Guided setup',group:'Administration'},
   {id:'status',name:'System status',group:'System'},
   {id:'login',name:'Sign in',group:'System'},
 ];

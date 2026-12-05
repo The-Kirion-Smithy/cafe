@@ -1,6 +1,6 @@
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import {reason} from '../iam';
+import {change,reason} from '../iam';
 import {sales,erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
@@ -672,14 +672,34 @@ export function Cashier(c:Context){
   ...(qualification?[{id:'printer',label:'Thermal Printer',keepMounted:true,content:<ShiftCloseThermalPanel branch={c.branch} effective={c.effective} terminalId={typeof s?.terminalId==='string'?s.terminalId:undefined} rev={c.rev} last={c.last} busy={c.busy} run={c.run} onError={c.onError} compact/>}]:[])
  ];
 
+ const [pairToken,setPairToken]=useState(''),[pairBusy,setPairBusy]=useState(false),[pairErr,setPairErr]=useState('');
+ async function pairInline(){
+  const raw=pairToken.trim();
+  const match=/^([a-f0-9-]{36})\.([a-f0-9]{64})$/i.exec(raw);
+  if(!match){setPairErr('Enter the complete one-time pairing code issued by your manager.');return;}
+  setPairBusy(true);setPairErr('');
+  try{
+   await change<void>(`/platform/branches/${encodeURIComponent(c.branch)}/devices/pair`,'POST',{deviceId:id(match[1]),code:match[2]});
+   setPairToken('');
+   c.refresh();
+  }catch(e){setPairErr(reason(e));}finally{setPairBusy(false);}
+ }
+
  return (
   <div className="thermal-stack">
    {shift.error&&c.grant('platform','device.pair')&&(
-    <div className="notice">
-     <strong>Drawer access unavailable</strong>
-     <span>Confirm your authorized browser device before attempting custody operations.</span>
-     <a href="#/devices">Open device custody</a>
-    </div>
+    <section className="setup-welcome-banner" role="region" aria-label="Contextual terminal pairing">
+     <div className="setup-welcome-copy">
+      <h2>Pair this counter terminal</h2>
+      <p>Paste the one-time pairing code issued by your manager to unlock shift custody and counter sales on this browser.</p>
+      {pairErr&&<p role="alert" className="field-error">{pairErr}</p>}
+     </div>
+     <div className="setup-welcome-actions">
+      <input aria-label="One-time pairing credential" type="password" autoComplete="off" placeholder="Paste pairing code…" value={pairToken} onChange={e=>setPairToken(e.target.value)} disabled={pairBusy}/>
+      <button type="button" className="primary compact-btn" disabled={pairBusy||!pairToken.trim()} onClick={()=>void pairInline()}>{pairBusy?'Pairing…':'Pair terminal'}</button>
+      <a href="#/devices" className="secondary-link-btn">Terminals &amp; pairing</a>
+     </div>
+    </section>
    )}
    <div className={'pos-shift-bar'+(!s?' closed':'')}>
     <div>
