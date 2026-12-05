@@ -117,5 +117,63 @@ public sealed partial class PostgresErpTests
         var recoveries = await f.Tx("erp", (w, t) => f.Service.ReturnRecoveriesAsync(w, saleId, 50, 0, t), "stock_read");
         Assert.Equal(3, recoveries.Count);
     }
+
+    [Fact]
+    public async Task HistoricalRefundCandidates_lists_refundable_sales_with_clearing_first_remaining_amounts()
+    {
+        await using var f = await Fixture.Create();
+        var clearing = Id(); var treasuryCash = Id();
+        await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'gcash-clr',true,'asset')", ("id", clearing));
+        await f.Run("INSERT INTO erp_account(branch_id,account_id,code,active,classification) VALUES(@b,@id,'treasury-cash',true,'asset')", ("id", treasuryCash));
+        await MapFinance(f, "tender_clearing", clearing, f.TenderControl);
+
+        var eligibleSale = Id(); var voidedSale = Id();
+        var tCash = Id(); var tGcash = Id(); var tVoidCash = Id();
+        await f.Run("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,bill_snapshot,version) VALUES(@b,@s,@sh,'Fulfilled','{\"total\":100000}'::jsonb,1)", ("s", eligibleSale), ("sh", f.Shift));
+        await f.Run("INSERT INTO sales_order(branch_id,sale_id,shift_id,state,bill_snapshot,version) VALUES(@b,@s,@sh,'Voided','{\"total\":25000}'::jsonb,1)", ("s", voidedSale), ("sh", f.Shift));
+        await f.Run("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos) VALUES(@b,@t,@s,'Cash','Confirmed',60000,60000)", ("t", tCash), ("s", eligibleSale));
+        await f.Run("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos,channel,evidence_reference,confirmer_id) VALUES(@b,@t,@s,'ManualClearing','Confirmed',40000,40000,'GCASH','GC-1',@mgr)", ("t", tGcash), ("s", eligibleSale), ("mgr", f.Manager));
+        await f.Run("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos) VALUES(@b,@t,@s,'Cash','Confirmed',25000,25000)", ("t", tVoidCash), ("s", voidedSale));
+        await f.Tx("sales", (w, t) => f.Service.PostAsync(w, new PostTender(tCash, eligibleSale, TenderPosting.Cash, 60000, Day), t), "execute");
+        await f.Tx("sales", (w, t) => f.Service.PostAsync(w, new PostTender(tGcash, eligibleSale, TenderPosting.ManualClearing, 40000, Day), t), "execute");
+        await f.Run("UPDATE sales_shift SET state='Closed',version=5 WHERE branch_id=@b AND shift_id=@sh", ("sh", f.Shift));
+
+        // 1) Initial candidates include only the Fulfilled sale, with clearing tender first
+        var initial = await f.Tx("erp", (w, t) => f.Service.HistoricalRefundCandidatesAsync(w, 50, 0, t), "finance_read");
+        var row1 = Assert.Single(initial);
+        Assert.Equal(eligibleSale, row1.SaleId);
+        Assert.Equal(100000L, row1.TotalCentavos);
+        Assert.Equal(100000L, row1.RefundableCentavos);
+        Assert.Equal(2, row1.Tenders.Count);
+        Assert.Equal(tGcash, row1.Tenders[0].TenderId);
+        Assert.Equal("GCASH", row1.Tenders[0].Channel);
+        Assert.Equal(40000L, row1.Tenders[0].RemainingCentavos);
+        Assert.Equal(tCash, row1.Tenders[1].TenderId);
+        Assert.Equal("CASH", row1.Tenders[1].Channel);
+        Assert.Equal(60000L, row1.Tenders[1].RemainingCentavos);
+
+        // 2) After a 50000 historical refund (40000 GCash exhausted + 10000 Cash), only Cash remains with 50000
+        var ref1 = Id();
+        await f.Tx("erp", (w, t) => f.Service.RequestHistoricalRefundAsync(w, new(ref1, ref1, eligibleSale, Day, 50000, "TreasuryCash", treasuryCash, null,
+            new[] { new RefundChannelEvidence(tGcash, "GCASH", "GC-REV-1"), new RefundChannelEvidence(tCash, "CASH", null) }, "Partial"), t), "settle_document");
+        await f.Tx("erp", (w, t) => f.Service.DecideHistoricalRefundAsync(w, new(Id(), ref1, true, "Approve"), t), "approve_finance", f.ManagerSession);
+
+        var afterPartial = await f.Tx("erp", (w, t) => f.Service.HistoricalRefundCandidatesAsync(w, 50, 0, t), "finance_read");
+        var row2 = Assert.Single(afterPartial);
+        Assert.Equal(100000L, row2.TotalCentavos);
+        Assert.Equal(50000L, row2.RefundableCentavos);
+        var remTender = Assert.Single(row2.Tenders);
+        Assert.Equal(tCash, remTender.TenderId);
+        Assert.Equal(50000L, remTender.RemainingCentavos);
+
+        // 3) After exhausting remaining 50000, the sale drops out of refundable candidates
+        var ref2 = Id();
+        await f.Tx("erp", (w, t) => f.Service.RequestHistoricalRefundAsync(w, new(ref2, ref2, eligibleSale, Day, 50000, "TreasuryCash", treasuryCash, null,
+            new[] { new RefundChannelEvidence(tCash, "CASH", null) }, "Full remaining"), t), "settle_document");
+        await f.Tx("erp", (w, t) => f.Service.DecideHistoricalRefundAsync(w, new(Id(), ref2, true, "Approve"), t), "approve_finance", f.ManagerSession);
+
+        var afterFull = await f.Tx("erp", (w, t) => f.Service.HistoricalRefundCandidatesAsync(w, 50, 0, t), "finance_read");
+        Assert.Empty(afterFull);
+    }
 }
 #endif
