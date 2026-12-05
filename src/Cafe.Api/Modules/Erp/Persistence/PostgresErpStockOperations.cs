@@ -36,6 +36,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task<StockPlan> PlanStock(Sql s,StockOperation c)
     {
         await ActiveKey(s,c.Key);
+        await EnsureNotFrozenByCycleCount(s,c.Key,c.Kind);
         var b=await Load(s,c.Key);Expect(b,c.ExpectedVersion);
         var inv=await Mapped(s,"inventory_receipt");
         var qty=c.Kind=="count"?b.Stock.OnHand-c.Quantity:c.Quantity;
@@ -47,11 +48,14 @@ public sealed partial class PostgresErpTransactions
                 FROM erp_receiving_report rr JOIN erp_stock_movement m ON m.branch_id=rr.branch_id AND m.movement_id=rr.movement_id
                 WHERE rr.branch_id=@branch AND rr.receipt_id=@receipt AND m.location_id=@location AND m.item_id=@item
                   AND m.effect_kind='receive' AND m.subject_id=rr.receipt_id AND m.event_source=rr.source_id
-                  AND m.quantity_delta=rr.quantity AND m.value_delta_centavos=rr.cost_centavos FOR UPDATE OF rr
+                  AND m.quantity_delta=rr.quantity AND m.value_delta_centavos=rr.cost_centavos
                 """,r=>(Qty:r.GetDecimal(0),Cost:r.GetInt64(1),Movement:r.GetGuid(2),Source:r.GetGuid(3),Journal:NullableGuid(r,4)),("receipt",c.ReceiptId),("location",c.Key.LocationId),("item",c.Key.ItemId));
             if(qty!=rr.Qty)throw new InvalidOperationException("Only full original receiving report return enabled");
             if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt) OR EXISTS(SELECT 1 FROM erp_supplier_invoice WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))
                 throw new InvalidOperationException("Receipt already returned or invoiced; AP credit-note policy required");
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_three_way_match WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Receipt already matched; AP credit-note policy required");
+#endif
             if(qty>b.Stock.OnHand-b.Stock.Reserved-b.Allocated||rr.Cost>b.Stock.ValueCentavos)throw new InvalidOperationException("Historical return exceeds available stock or value");
             var next=b.Stock with{OnHand=b.Stock.OnHand-qty,ValueCentavos=checked(b.Stock.ValueCentavos-rr.Cost)};
             if(next.OnHand==0&&next.ValueCentavos!=0)throw new InvalidOperationException("Historical return leaves unmatched residual value");
@@ -80,7 +84,7 @@ public sealed partial class PostgresErpTransactions
     {
         await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",r=>r.GetGuid(0),("day",c.BusinessDate));
         foreach(var account in new[]{map.Debit,map.Credit}.Distinct().OrderBy(x=>x))
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
     }
 
     public Task<ErpResult> RequestStockOperationAsync(PlatformWork w,RequestStockOperation c,CancellationToken ct)
@@ -99,7 +103,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task RequireStockRequest(Sql s,Guid requester,StockOperation c)
     {
         var digest=ApprovalDigest(s.Branch,requester,"stock_request",c);
-        var rows=await s.Read("SELECT request_id FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id AND approval_id=@approval AND requester_id=@requester AND digest=@digest FOR UPDATE",
+        var rows=await s.Read("SELECT request_id FROM erp_stock_command WHERE branch_id=@branch AND request_id=@id AND approval_id=@approval AND requester_id=@requester AND digest=@digest",
             r=>r.GetGuid(0),("id",c.RequestId),("approval",c.ApprovalId),("requester",requester),("digest",digest));
         if(rows.Count!=1)throw new UnauthorizedAccessException("Exact stock request required");
     }
@@ -110,6 +114,7 @@ public sealed partial class PostgresErpTransactions
         return Execute(w,"proc_stock_approve",c.SourceId,c,async s=>{
             await RequireStockRequest(s,c.RequesterId,c.Command);
             var p=await PlanStock(s,c.Command);await CheckStockPosting(s,c.Command,p.Map);
+            await RequireStockDiscrepancyInvestigationIfSignificant(s,c.Command.RequestId,c.Command.Kind,Math.Abs(p.Old.Stock.OnHand-p.Next.OnHand),p.Cost,c.RequesterId);
             await IssueFinanceApproval(s,w,c.Command.ApprovalId,c.RequesterId,StockApprovalAction(c.Command),new{Command=c.Command,p.Cost,p.Map});
             return Document();
         },ct);

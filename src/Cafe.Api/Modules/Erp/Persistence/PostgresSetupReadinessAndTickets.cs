@@ -22,7 +22,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void SetupAndTicketsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Setup drafts, readiness and order tickets require development/qualification profile");
 #endif
     }

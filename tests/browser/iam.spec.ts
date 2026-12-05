@@ -11,10 +11,10 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  await page.getByLabel('Username',{exact:true}).fill(owner);await page.getByLabel('Password',{exact:true}).fill(password);
  await page.getByRole('button',{name:'Sign in',exact:true}).click();
  await expect(page.getByRole('button',{name:'Sign out'})).toBeVisible();
- await expect(page.getByRole('link',{name:'Administration'})).toBeVisible();
+ await expect(page.getByRole('link',{name:/Users & roles/})).toBeVisible();
  for(const width of [320,768,1440]){
   await page.setViewportSize({width,height:900});await page.goto('/#/owner');
-  await expect(page.getByText('Branch capabilities')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Overview & approvals',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.screenshot({path:info.outputPath('owner-'+width+'.png'),fullPage:true});
  }
@@ -25,7 +25,8 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Display name').fill('QA cashier '+suffix);
  await page.getByLabel('Initial password').fill(secret);const roleSelect=page.getByRole('combobox',{name:'Role',exact:true});await expect(roleSelect.getByRole('option',{name,exact:true})).toHaveCount(1);await roleSelect.selectOption({label:name});
  await page.getByRole('button',{name:'Create user'}).click();await expect(page.getByText('QA cashier '+suffix,{exact:true})).toBeVisible();
- const branch=await page.getByLabel('Authorized branch').inputValue();
+ const branches=await (await page.request.get('/api/v1/platform/branches')).json();
+ const branch=branches[0].branchId;
  expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/platform',{data:{enabled:false}})).status()).toBe(400);
  const csrf=await (await page.request.get('/api/v1/auth/csrf')).json();
  const forbidden=await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/sales',{headers:{'X-CSRF-TOKEN':csrf.token},data:{enabled:true}});expect(forbidden.status()).toBe(409);

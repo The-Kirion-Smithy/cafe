@@ -14,7 +14,7 @@ namespace Cafe.Api.Modules.Sales;
 // Server-only commands. A future route must derive terminal identity from a qualified device binding.
 // No public routes are registered by this checkpoint.
 public sealed record SalesRequest(Guid SourceId,string Key);
-public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos);
+public sealed record OpenDrawer(Guid ShiftId,Guid DrawerId,Guid TerminalId,long OpeningCentavos,OpeningFunding? Funding=null);
 public sealed record Custody(Guid ShiftId,Guid TerminalId,long Epoch,long Version);
 public sealed record ConfirmOrder(Custody Custody,Guid SaleId,Guid VariantId,Guid Revision,int Quantity);
 public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity)
@@ -45,7 +45,7 @@ public sealed record KitchenView(Guid SaleId,long Version,string State);
 public sealed record CountReviewView(Guid ShiftId,long CountVersion,long ExpectedCentavos,long ActualCentavos,long VarianceCentavos);
 public sealed record BlindCount(Custody Custody,long ActualCentavos);
 public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId,string Reason);
-public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason);
+public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason,IReadOnlyList<Guid>? DailyExpenseHandovers=null);
 public sealed record ApproveVoid(Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record UnpaidVoid(Custody Custody,Guid SaleId,long SaleVersion,Guid ApprovalId,string Reason);
 public sealed record ApproveExchangeCancel(Guid ShiftId,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
@@ -158,14 +158,19 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         // Offline and imports must remain disabled globally until W04 proves reconciliation fencing.
     }
     private static Task<long> PaidAmount(Sql s,Guid sale)=>s.One("SELECT COALESCE(sum(applied_centavos),0)::bigint FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Confirmed'",x=>x.GetInt64(0),("id",sale));
-    private static async Task Paid(Sql s,Order o)=>Must(await PaidAmount(s,o.Id)==o.Bill.Total,"Full confirmed payment required");
+    private static async Task Paid(Sql s,Order o)
+    {
+        var paid=await PaidAmount(s,o.Id);
+        if(paid==o.Bill.Total)return;
+        Must(await HasCreditPrepEntitlement(s,o,paid),"Full confirmed payment required");
+    }
     // Advisory preflight, not a guarantee that posting will remain available.
     // ERP still validates mapping/accounts/period in the completion transaction.
     private static async Task OpenPostingPeriod(Sql s,DateOnly day)
     {
         await s.One("SELECT period_id FROM erp_period WHERE branch_id=@b AND @day BETWEEN start_date AND end_date AND NOT locked FOR SHARE",x=>x.GetGuid(0),("day",day));
     }
-    private static Task<(Guid Debit,Guid Credit)> PostingAccounts(Sql s,string kind)=>s.One("SELECT p.debit_account_id,p.credit_account_id FROM erp_posting_map p JOIN erp_account d ON d.branch_id=p.branch_id AND d.account_id=p.debit_account_id JOIN erp_account c ON c.branch_id=p.branch_id AND c.account_id=p.credit_account_id WHERE p.branch_id=@b AND p.posting_type=@kind AND p.policy_approved AND d.active AND c.active AND p.debit_account_id<>p.credit_account_id FOR SHARE OF p,d,c",x=>(x.GetGuid(0),x.GetGuid(1)),("kind",kind));
+    private static Task<(Guid Debit,Guid Credit)> PostingAccounts(Sql s,string kind)=>s.One("SELECT p.debit_account_id,p.credit_account_id FROM erp_posting_map p JOIN erp_account d ON d.branch_id=p.branch_id AND d.account_id=p.debit_account_id JOIN erp_account c ON c.branch_id=p.branch_id AND c.account_id=p.credit_account_id WHERE p.branch_id=@b AND p.posting_type=@kind AND p.policy_approved AND d.active AND c.active AND p.debit_account_id<>p.credit_account_id",x=>(x.GetGuid(0),x.GetGuid(1)),("kind",kind));
     private static async Task PreflightDrawer(Sql s,Shift sh,string kind)
     {
         await OpenPostingPeriod(s,sh.Day);
@@ -188,9 +193,12 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     public Task<MutationOutcome> OpenAsync(BranchScope scope,SalesRequest r,OpenDrawer c,CancellationToken ct=default)=>Run(scope,r,"open",c.ShiftId,c,async(w,s,t)=>{
         Id(c.DrawerId);Id(c.TerminalId);Must(c.OpeningCentavos>=0,"Invalid float");
         await s.One("SELECT drawer_id FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetGuid(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
+        var funding=await RequireOpeningFunding(s,c);
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id=@b AND (drawer_id=@drawer OR terminal_id=@terminal OR cashier_id=@actor) AND state<>'Closed')",x=>x.GetBoolean(0),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor)),"Active custody exists");
         var epoch=await s.One("SELECT COALESCE(max(custody_epoch),0)+1 FROM sales_shift WHERE branch_id=@b AND drawer_id=@drawer",x=>x.GetInt64(0),("drawer",c.DrawerId));
         await s.Change("INSERT INTO sales_shift(branch_id,shift_id,drawer_id,terminal_id,cashier_id,business_date,opened_at,version,custody_epoch,state,opening_centavos) VALUES(@b,@id,@drawer,@terminal,@actor,(now() AT TIME ZONE 'Asia/Manila')::date,now(),1,@epoch,'Open',@opening)",("id",c.ShiftId),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor),("epoch",epoch),("opening",c.OpeningCentavos));
+        await RecordOpeningFunding(s,c,funding);
+        await RecordShiftAttendanceLink(s,c.ShiftId);
         return new ShiftView(c.ShiftId,epoch,1,"Open");
     },ct);
 
@@ -205,7 +213,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     private static async Task<bool> IsNonStockService(Sql s,Guid variant)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var rows=await s.Read("SELECT strategy FROM sales_variant_stock_strategy p WHERE p.branch_id=@b AND p.variant_id=@id AND NOT EXISTS(SELECT 1 FROM sales_variant_stock_strategy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetString(0),("id",variant));
         return rows.Count==1&&rows[0]=="non_stock_service";
 #else
@@ -214,7 +222,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     private static async Task<bool> HasStockReservation(Sql s,Guid sale)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         return await s.One("SELECT EXISTS(SELECT 1 FROM erp_reservation_order WHERE branch_id=@b AND order_id=@id)",r=>r.GetBoolean(0),("id",sale));
 #else
         await Task.CompletedTask;return true;
@@ -398,19 +406,27 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     public Task<MutationOutcome> ApproveCloseAsync(BranchScope scope,SalesRequest r,ApproveClose c,CancellationToken ct=default)=>Run(scope,r,"approve-close",c.ShiftId,c,async(w,s,t)=>{
         var sh=await ShiftBy(s,c.ShiftId);Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current count required");var count=await CountBy(s,sh);
-        Must(count.Expected!=count.Actual,"No variance approval required");await Approve(s,sh,null,c.ApprovalId,"close",CloseDigest(sh,count,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"close");
+        Must(count.Expected!=count.Actual,"No variance approval required");
+        await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);
+        await Approve(s,sh,null,c.ApprovalId,"close",CloseDigest(sh,count,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"close");
     },ct);
     public Task<MutationOutcome> CloseAsync(BranchScope scope,SalesRequest r,CloseDrawer c,CancellationToken ct=default)=>Run(scope,r,"close",c.Custody.ShiftId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody,"Counted");await Clear(s,sh.Id);var count=await CountBy(s,sh);Must(count.Expected==await Expected(s,sh),"Count snapshot changed");Guid? manager=null;
-        if(count.Expected!=count.Actual){Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
+        if(count.Expected!=count.Actual){await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
+        await RecordDailyExpenseHandovers(s,sh,count,c.DailyExpenseHandovers,r.SourceId);
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
+        var disposition=await RequireClosingDisposition(s,sh,count);
+        await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by,disposition_policy_revision_id) VALUES(@b,@id,@v,now(),@manager,@disposition)",("id",sh.Id),("v",count.Version),("manager",manager),("disposition",disposition));
+#else
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by) VALUES(@b,@id,@v,now(),@manager)",("id",sh.Id),("v",count.Version),("manager",manager));
+#endif
         await Bump(s,sh,"Closed");
         await CreateShiftCloseSummaryAndPrintJobAsync(w,s,sh,count,manager,r.SourceId,string.IsNullOrWhiteSpace(c.Reason)?"Balanced shift close":Reason(c.Reason),t);
         return View(sh,"Closed");
     },ct);
 
-    private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t,j",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
+    private static Task<Tender> SingleCash(Sql s,Order o)=>s.One("SELECT t.tender_id,t.applied_centavos,j.journal_id FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id AND j.posting_type='tender_cash' WHERE t.branch_id=@b AND t.sale_id=@id AND t.kind='Cash' AND t.state='Confirmed' FOR UPDATE OF t",x=>new Tender(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2)),("id",o.Id));
     public Task<MutationOutcome> ApproveVoidAsync(BranchScope scope,SalesRequest r,ApproveVoid c,CancellationToken ct=default)=>Run(scope,r,"approve_void",c.SaleId,c,async(w,s,t)=>{
         var o=await OrderBy(s,c.SaleId);var sh=await ShiftBy(s,o.Shift);Must(o.Version==c.SaleVersion&&o.State=="Confirmed"&&sh.State=="Open"&&sh.Cashier!=s.Actor,"Independent pre-prep approval required");
         await NoPending(s,sh.Id);await NoEvidencePending(s,o.Id);

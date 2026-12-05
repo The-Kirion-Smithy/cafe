@@ -15,7 +15,7 @@ public sealed partial class SalesTransactions
 {
     private static void ChannelsAndDraftsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Channel policies, order drafts and station routing require development/qualification profile");
 #endif
     }
@@ -34,7 +34,7 @@ public sealed partial class SalesTransactions
 
     private static async Task<string?> FreezeKitchenStation(Sql s,Guid variant)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         return (await CurrentPolicy(s,variant))?.KitchenStation;
 #else
         await Task.CompletedTask;return null;
@@ -42,7 +42,7 @@ public sealed partial class SalesTransactions
     }
     private static async Task RequireDeliveryChannelEnabled(Sql s,Guid variant)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var policy=await CurrentPolicy(s,variant);
         Must(policy is null||policy.DeliveryEnabled,"Menu variant is disabled for delivery channel");
 #else

@@ -9,7 +9,7 @@ public sealed partial class SalesTransactions
 {
     private static void MenuLabelsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Menu labels require development/qualification profile");
 #endif
     }
@@ -53,7 +53,7 @@ public sealed partial class SalesTransactions
     }
     private static async Task<MenuLabel?> FreezeMenuLabel(Sql s,Guid variant)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         return await CurrentLabel(s,variant);
 #else
         await Task.CompletedTask;return null;

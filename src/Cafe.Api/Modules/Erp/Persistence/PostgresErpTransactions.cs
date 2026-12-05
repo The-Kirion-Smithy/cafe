@@ -92,9 +92,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         Required(source); Required(work.Scope.SessionId);
         if (work.Scope.Feature != ((operation is "receive" or "return") || operation.StartsWith("proc_",StringComparison.Ordinal) ? "erp" : "sales")) throw new UnauthorizedAccessException();
         var sql = new Sql(work,ct);
-        // W04 dispatch 03 locks the authoritative branch row before business work.
-        // Reuse that row lock, not a competing advisory lock. Retry serializable conflicts outside.
-        await sql.One("SELECT \"Id\" FROM branches WHERE \"Id\"=@branch FOR UPDATE",r=>r.GetGuid(0));
+        // PlatformTransactions holds the branch advisory transaction lock and rechecks authority.
         var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { actor = sql.Actor, branch = sql.Branch, feature = work.Scope.Feature, action = work.Scope.Action, operation, command }, Json)));
         var prior = await sql.Read("SELECT operation,digest,result FROM erp_operation_receipt WHERE branch_id=@branch AND source_event_id=@source",
@@ -181,7 +179,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
     }
 
     private static Task<Mapping> Mapped(Sql s,string kind) => s.One(
-        "SELECT debit_account_id,credit_account_id FROM erp_posting_map WHERE branch_id=@branch AND posting_type=@kind AND policy_approved FOR SHARE",
+        "SELECT debit_account_id,credit_account_id FROM erp_posting_map WHERE branch_id=@branch AND posting_type=@kind AND policy_approved",
         r=>new Mapping(r.GetGuid(0),r.GetGuid(1)),("kind",kind));
     private static async Task<Guid> Journal(Sql s, Guid source, Guid subject, string kind, DateOnly date,
         IReadOnlyList<JournalLine> lines, Guid? original=null, Guid? approval=null, Guid? approver=null, string reason="")
@@ -190,7 +188,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
             r=>r.GetGuid(0),("day",date));
         var frozen = JournalRules.Validate(lines,true);
         foreach (var account in frozen.Select(x=>x.AccountId).Distinct().OrderBy(x=>x))
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
         var id=Guid.NewGuid();
         await s.Changed("INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at,reversal_of,approval_id,approved_by,reason) VALUES(@branch,@id,@period,@source,@subject,@kind,@day,@actor,now(),@original,@approval,@approver,@reason)",
             ("id",id),("period",period),("source",source),("subject",subject),("kind",kind),("day",date),("actor",s.Actor),("original",original),("approval",approval),("approver",approver),("reason",reason));
@@ -212,7 +210,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         {
             await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",r=>r.GetGuid(0),("day",day));
             foreach(var account in new[]{map.Debit,map.Credit}.OrderBy(x=>x))
-                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
             return null;
         }
         return await Journal(s,source,subject,kind,day,Pair(map,amount));
@@ -313,7 +311,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         c=c with {ApprovedQuantity=Quantity(c.ApprovedQuantity),Reason=c.Reason.Trim()};
         return Execute(w,"return",c.SourceId,c,async s=>{
             await RequireReturnApprover(s,c.ApproverId,c.ApprovalId);
-            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume' FOR UPDATE",
+            var original=await s.One("SELECT location_id,item_id,-quantity_delta,-value_delta_centavos,journal_id,subject_id,event_source FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@id AND effect_kind='consume'",
                 r=>new Original(new(r.GetGuid(0),r.GetGuid(1)),r.GetDecimal(2),r.GetInt64(3),r.IsDBNull(4)?null:r.GetGuid(4),r.GetGuid(5),r.GetGuid(6)),("id",c.OriginalMovementId));
             if(c.ApprovedQuantity!=original.Quantity) throw new InvalidOperationException("Only full original movement return enabled");
             if((await s.Read("SELECT movement_id FROM erp_stock_movement WHERE branch_id=@branch AND (original_movement_id=@id OR approval_id=@approval) AND effect_kind='return'",r=>r.GetGuid(0),("id",c.OriginalMovementId),("approval",c.ApprovalId))).Count!=0)
@@ -326,7 +324,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
             if(original.Cost>0)
             {
                 if(original.Journal is not Guid old) throw new InvalidOperationException("Missing original cost journal");
-                var h=await s.One("SELECT posting_type,subject_id,source_event_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",r=>(Kind:r.GetString(0),Subject:r.GetGuid(1),Source:r.GetGuid(2)),("id",old));
+                var h=await s.One("SELECT posting_type,subject_id,source_event_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id",r=>(Kind:r.GetString(0),Subject:r.GetGuid(1),Source:r.GetGuid(2)),("id",old));
                 if(h.Kind!="cost_of_goods" || h.Subject!=original.Subject || h.Source!=original.Source) throw new InvalidOperationException("Original cost journal lineage mismatch");
                 var lines=await Lines(s,old);
                 JournalRules.Validate(lines,true);
@@ -358,7 +356,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         c=c with {Reason=c.Reason.Trim()};
         return Execute(w,"reverse_tender",c.SourceId,c,async s=>{
             await RequireCashApproval(s,c);
-            var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id FOR UPDATE",
+            var h=await s.One("SELECT posting_type,subject_id,reversal_of FROM erp_journal WHERE branch_id=@branch AND journal_id=@id",
                 r=>new Header(r.GetString(0),r.GetGuid(1),r.IsDBNull(2)?null:r.GetGuid(2)),("id",c.OriginalJournalId));
             if(h.Kind!="tender_cash" || h.Reversal is not null || h.Subject!=c.SaleId) throw new InvalidOperationException("Only original cash tender full reversal enabled");
             if((await s.Read("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND (reversal_of=@id OR approval_id=@approval)",r=>r.GetGuid(0),("id",c.OriginalJournalId),("approval",c.ApprovalId))).Count!=0)

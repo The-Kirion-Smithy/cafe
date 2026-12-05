@@ -23,6 +23,8 @@ public sealed partial class PostgresSalesTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string root,name,cs;
+        public string ConnectionString=>cs;
+        public Guid ManagerSessionId=>ManagerSession;
         public Guid Branch{get;}=Id();
         public Guid Cashier{get;}=Id();
         public Guid Manager{get;}=Id();

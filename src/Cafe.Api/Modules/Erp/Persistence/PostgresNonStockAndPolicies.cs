@@ -5,14 +5,15 @@ namespace Cafe.Api.Modules.Erp;
 public sealed record PublishVariantStrategy(Guid SourceId,Guid RevisionId,Guid VariantId,Guid? ExpectedRevisionId,string Strategy,string Reason);
 public sealed record VariantStrategyRow(Guid VariantId,Guid RevisionId,string Strategy,string Reason,Guid ActorId,DateTimeOffset CreatedAt);
 public sealed record SaveBranchPolicy(Guid SourceId,Guid RevisionId,string PolicyKey,Guid? ExpectedRevisionId,string ValueJson,string Reason);
-public sealed record BranchPolicyEffectiveRow(string PolicyKey,string Label,string EffectiveValueJson,string DefaultValueJson,bool Inherited,Guid? RevisionId,string? Reason,DateTimeOffset? UpdatedAt);
+public sealed record SaveCompanyPolicyDefault(Guid SourceId,Guid RevisionId,string PolicyKey,Guid? ExpectedRevisionId,string ValueJson,bool Locked,string Reason);
+public sealed record BranchPolicyEffectiveRow(string PolicyKey,string Label,string EffectiveValueJson,string DefaultValueJson,bool Inherited,Guid? RevisionId,string? Reason,DateTimeOffset? UpdatedAt,bool CentrallyLocked=false,Guid? CompanyRevisionId=null);
 public sealed record BranchPolicyHistoryRow(Guid RevisionId,string PolicyKey,Guid? PriorRevisionId,string ValueJson,string Reason,Guid ActorId,DateTimeOffset CreatedAt);
 
 public sealed partial class PostgresErpTransactions
 {
     private static void NonStockAndPoliciesEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Non-stock strategy and branch policy configuration require development/qualification profile");
 #endif
     }
@@ -72,6 +73,24 @@ public sealed partial class PostgresErpTransactions
             """,r=>new VariantStrategyRow(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetString(3),r.GetGuid(4),new DateTimeOffset(r.GetDateTime(5),TimeSpan.Zero)),Page(limit,offset));
     }
 
+    public Task<ErpResult> SaveCompanyPolicyDefaultAsync(PlatformWork w,SaveCompanyPolicyDefault c,CancellationToken ct)
+    {
+        NonStockAndPoliciesEnabled();Scope(w,"approve_finance");Required(c.RevisionId);
+        if(c.SourceId!=c.RevisionId)throw new ArgumentException("Source-bound company policy default required");
+        var spec=AllowedPolicies.FirstOrDefault(x=>x.Key==c.PolicyKey?.Trim())??throw new ArgumentException("Unsupported policy key");
+        string normalized;
+        try{using var doc=JsonDocument.Parse(c.ValueJson);normalized=spec.Validate(doc.RootElement);}
+        catch(JsonException){throw new ArgumentException("Valid JSON value required");}
+        c=c with{PolicyKey=spec.Key,ValueJson=normalized,Reason=Label(c.Reason)};
+        return Execute(w,"proc_company_policy_default",c.SourceId,c,async s=>{
+            var prior=await s.Read("SELECT revision_id FROM erp_company_policy_default p WHERE p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_company_policy_default n WHERE n.policy_key=p.policy_key AND n.prior_revision_id=p.revision_id)",r=>r.GetGuid(0),("key",c.PolicyKey));
+            if(prior.Count>1||(prior.Count==0?null:(Guid?)prior[0])!=c.ExpectedRevisionId)throw new InvalidOperationException("Company policy default revision changed");
+            await s.Changed("INSERT INTO erp_company_policy_default(revision_id,policy_key,prior_revision_id,value_json,locked,reason,source_id,actor) VALUES(@rev,@key,@prior,CAST(@val AS jsonb),@locked,@reason,@source,@actor)",
+                ("rev",c.RevisionId),("key",c.PolicyKey),("prior",c.ExpectedRevisionId),("val",c.ValueJson),("locked",c.Locked),("reason",c.Reason),("source",c.SourceId),("actor",s.Actor));
+            return Document();
+        },ct);
+    }
+
     public Task<ErpResult> SaveBranchPolicyAsync(PlatformWork w,SaveBranchPolicy c,CancellationToken ct)
     {
         NonStockAndPoliciesEnabled();Scope(w,"stock_setup");Required(c.RevisionId);
@@ -82,6 +101,8 @@ public sealed partial class PostgresErpTransactions
         catch(JsonException){throw new ArgumentException("Valid JSON value required");}
         c=c with{PolicyKey=spec.Key,ValueJson=normalized,Reason=Label(c.Reason)};
         return Execute(w,"proc_branch_policy",c.SourceId,c,async s=>{
+            var companyLock=await s.Read("SELECT locked FROM erp_company_policy_default p WHERE p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_company_policy_default n WHERE n.policy_key=p.policy_key AND n.prior_revision_id=p.revision_id)",r=>r.GetBoolean(0),("key",c.PolicyKey));
+            if(companyLock.Count==1&&companyLock[0])throw new InvalidOperationException("Policy is centrally locked by company governance");
             var prior=await s.Read("SELECT revision_id FROM erp_branch_policy p WHERE p.branch_id=@branch AND p.policy_key=@key AND NOT EXISTS(SELECT 1 FROM erp_branch_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetGuid(0),("key",c.PolicyKey));
             if(prior.Count>1||(prior.Count==0?null:(Guid?)prior[0])!=c.ExpectedRevisionId)throw new InvalidOperationException("Branch policy revision changed");
             await s.Changed("INSERT INTO erp_branch_policy(branch_id,revision_id,policy_key,prior_revision_id,value_json,reason,source_id,actor) VALUES(@branch,@rev,@key,@prior,CAST(@val AS jsonb),@reason,@source,@actor)",
@@ -93,15 +114,28 @@ public sealed partial class PostgresErpTransactions
     public async Task<List<BranchPolicyEffectiveRow>> BranchPoliciesAsync(PlatformWork w,CancellationToken ct)
     {
         NonStockAndPoliciesEnabled();Scope(w,"stock_read");
-        var current=await new Sql(w,ct).Read("""
+        var s=new Sql(w,ct);
+        var current=await s.Read("""
             SELECT p.policy_key,p.revision_id,p.value_json::text,p.reason,p.created_at
             FROM erp_branch_policy p
             WHERE p.branch_id=@branch AND NOT EXISTS(SELECT 1 FROM erp_branch_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
             """,r=>(Key:r.GetString(0),Rev:r.GetGuid(1),Val:r.GetString(2),Reason:r.GetString(3),At:new DateTimeOffset(r.GetDateTime(4),TimeSpan.Zero)));
+        var company=await s.Read("""
+            SELECT p.policy_key,p.revision_id,p.value_json::text,p.locked,p.reason,p.created_at
+            FROM erp_company_policy_default p
+            WHERE NOT EXISTS(SELECT 1 FROM erp_company_policy_default n WHERE n.policy_key=p.policy_key AND n.prior_revision_id=p.revision_id)
+            """,r=>(Key:r.GetString(0),Rev:r.GetGuid(1),Val:r.GetString(2),Locked:r.GetBoolean(3),Reason:r.GetString(4),At:new DateTimeOffset(r.GetDateTime(5),TimeSpan.Zero)));
         var byKey=current.ToDictionary(x=>x.Key);
-        return AllowedPolicies.Select(spec=>byKey.TryGetValue(spec.Key,out var row)
-            ?new BranchPolicyEffectiveRow(spec.Key,spec.Label,row.Val,spec.DefaultJson,false,row.Rev,row.Reason,row.At)
-            :new BranchPolicyEffectiveRow(spec.Key,spec.Label,spec.DefaultJson,spec.DefaultJson,true,null,null,null)).ToList();
+        var byCompany=company.ToDictionary(x=>x.Key);
+        return AllowedPolicies.Select(spec=>{
+            var hasComp=byCompany.TryGetValue(spec.Key,out var comp);
+            var defaultJson=hasComp?comp.Val:spec.DefaultJson;
+            if(hasComp&&comp.Locked)
+                return new BranchPolicyEffectiveRow(spec.Key,spec.Label,comp.Val,defaultJson,true,null,comp.Reason,comp.At,true,comp.Rev);
+            if(byKey.TryGetValue(spec.Key,out var row))
+                return new BranchPolicyEffectiveRow(spec.Key,spec.Label,row.Val,defaultJson,false,row.Rev,row.Reason,row.At,false,hasComp?comp.Rev:null);
+            return new BranchPolicyEffectiveRow(spec.Key,spec.Label,defaultJson,defaultJson,true,null,hasComp?comp.Reason:null,hasComp?comp.At:null,false,hasComp?comp.Rev:null);
+        }).ToList();
     }
 
     public Task<List<BranchPolicyHistoryRow>> BranchPolicyHistoryAsync(PlatformWork w,string? policyKey,int limit,int offset,CancellationToken ct)

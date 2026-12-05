@@ -1,7 +1,7 @@
 name: W03 client-only build
 on:
   push:
-    branches: ['forge/cafe-r1-w03-experience']
+    branches: ['forge/cafe-r1-w03-experience', 'forge/cafe-r1-cx06-w02-native']
 permissions:
   contents: read
 jobs:
@@ -73,7 +73,9 @@ jobs:
           dotnet workload install ${{ matrix.workload }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./Assert-NativeToolchain.ps1 -Workload '${{ matrix.workload }}' | Tee-Object -FilePath (Join-Path $evidence 'toolchain.txt')
-          dotnet build Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:TargetFrameworks=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          dotnet test ../../tests/Cafe.Printing.Tests/Cafe.Printing.Tests.csproj -c Release --logger "trx;LogFileName=Cafe.Printing.Tests.trx" --results-directory $evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:CafeNativeTargetFramework=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows portable staging package (not installer or release)
         if: matrix.workload == 'maui-windows'
@@ -84,6 +86,15 @@ jobs:
           git worktree add --detach $checkout $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $checkout 'clients/Cafe.Native/Package-Staging.ps1') -Platform Windows -Version '0.1.0' -BuildNumber 1 -ExpectedHead $env:GITHUB_SHA -OutputDirectory (Join-Path $env:RUNNER_TEMP 'w03-package')
+      - name: Android non-release or staging package (not release)
+        if: matrix.workload == 'maui-android'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkout = Join-Path $env:RUNNER_TEMP 'w03-package-checkout'
+          git worktree add --detach $checkout $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $checkout 'clients/Cafe.Native/Package-Staging.ps1') -Platform Android -Version '0.1.0' -BuildNumber 1 -ExpectedHead $env:GITHUB_SHA -OutputDirectory (Join-Path $env:RUNNER_TEMP 'w03-package') -AllowUnsignedNonRelease
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -92,4 +103,5 @@ jobs:
             ${{ runner.temp }}/w03-native-evidence/
             ${{ runner.temp }}/w03-package/package-evidence.json
             ${{ runner.temp }}/w03-package/*.zip
+            ${{ runner.temp }}/w03-package/*.apk
           if-no-files-found: error

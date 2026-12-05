@@ -6,7 +6,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void DigitalExportsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("PDF and Excel report exports require development/qualification profile");
 #endif
     }

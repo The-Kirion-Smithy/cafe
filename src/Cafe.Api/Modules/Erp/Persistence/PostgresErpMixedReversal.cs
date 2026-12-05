@@ -49,7 +49,7 @@ public sealed partial class PostgresErpTransactions
             FROM sales_tender t JOIN erp_journal j ON j.branch_id=t.branch_id AND j.source_event_id=t.tender_id AND j.subject_id=t.sale_id
               AND j.posting_type=CASE t.kind WHEN 'Cash' THEN 'tender_cash' WHEN 'ManualClearing' THEN 'tender_clearing' END
             WHERE t.branch_id=@branch AND t.sale_id=@sale AND t.state='Confirmed'
-            ORDER BY t.tender_id FOR UPDATE OF t,j
+            ORDER BY t.tender_id FOR UPDATE OF t
             """,r=>new MixedTender(r.GetGuid(0),r.GetGuid(1),r.GetString(2),r.GetInt64(3),NullableGuid(r,4)),("sale",c.SaleId));
         var count=await s.One("SELECT count(*) FROM sales_tender WHERE branch_id=@branch AND sale_id=@sale AND state='Confirmed'",r=>r.GetInt64(0),("sale",c.SaleId));
         var paid=tenders.Sum(x=>x.Amount);
@@ -117,7 +117,7 @@ public sealed partial class PostgresErpTransactions
                       AND tender_id=@tender AND original_journal_id=@journal AND kind=@kind AND amount_centavos=@amount
                       AND cash_exchange_id IS NOT DISTINCT FROM @exchange
                       AND coalesce(external_reference,'')=@reference AND actor_id=@actor AND xmin=pg_current_xact_id()::xid
-                    FOR UPDATE
+
                     """,r=>r.GetGuid(0),("id",line.EvidenceId),("approval",c.ApprovalId),("sale",c.SaleId),
                     ("tender",line.TenderId),("journal",line.OriginalJournalId),("kind",tender.Kind),("amount",line.AmountCentavos),
                     ("exchange",line.CashExchangeId),("reference",line.ExternalReference??""),("actor",s.Actor));

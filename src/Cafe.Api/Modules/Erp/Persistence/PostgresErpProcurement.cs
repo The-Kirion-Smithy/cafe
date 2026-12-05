@@ -23,7 +23,7 @@ public sealed partial class PostgresErpTransactions
 
     private static async Task<Mapping> OriginalPair(Sql s,Guid id,Guid source,Guid subject,string kind,long amount)
     {
-        await s.One("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id AND source_event_id=@source AND subject_id=@subject AND posting_type=@kind AND reversal_of IS NULL FOR UPDATE",
+        await s.One("SELECT journal_id FROM erp_journal WHERE branch_id=@branch AND journal_id=@id AND source_event_id=@source AND subject_id=@subject AND posting_type=@kind AND reversal_of IS NULL",
             r=>r.GetGuid(0),("id",id),("source",source),("subject",subject),("kind",kind));
         var lines=JournalRules.Validate(await Lines(s,id),true);
         if(lines.Count!=2 || lines.Sum(x=>x.DebitCentavos)!=amount) throw new InvalidOperationException("Original document journal mismatch");
@@ -76,7 +76,7 @@ public sealed partial class PostgresErpTransactions
             await s.Changed("INSERT INTO erp_purchase_order(branch_id,order_id,request_id,supplier_id,location_id,item_id,ordered_qty,total_centavos,received_qty,received_centavos,version,source_id,actor,created_at) VALUES(@branch,@id,@pr,@supplier,@location,@item,@q,@cost,0,0,0,@source,@actor,now())",
                 ("id",c.OrderId),("pr",c.RequestId),("supplier",pr.Supplier),("location",pr.Key.LocationId),("item",pr.Key.ItemId),("q",pr.Quantity),("cost",c.AgreedTotalCentavos),("source",c.SourceId),("actor",s.Actor));
             await s.Changed("UPDATE erp_purchase_request SET state='ordered',version=version+1 WHERE branch_id=@branch AND request_id=@id AND version=@version",("id",c.RequestId),("version",c.ExpectedRequestVersion));
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             await s.Run("INSERT INTO erp_purchasing_unit_use(branch_id,source_id,document_id,kind,item_id,revision_id,entered_quantity,base_quantity) SELECT branch_id,@source,@order,'order',item_id,revision_id,entered_quantity,base_quantity FROM erp_purchasing_unit_use WHERE branch_id=@branch AND document_id=@request AND kind='request'",("source",c.SourceId),("order",c.OrderId),("request",c.RequestId));
 #endif
             return Document();
@@ -98,7 +98,8 @@ public sealed partial class PostgresErpTransactions
             var cumulative=po.Quantity-remaining;
             // Cumulative exact rounding against original PO value; final RR takes residual.
             var cumulativeCost=StockRules.ConsumeReserved(new(po.Quantity,cumulative,po.Total),cumulative).CostCentavos;
-            var cost=checked(cumulativeCost-po.ReceivedCost);
+            var priorNominalCost=po.Received==0m?0L:StockRules.CurrentCost(new(po.Quantity,0m,po.Total),po.Received);
+            var cost=checked(cumulativeCost-priorNominalCost);
             if(cost<0) throw new InvalidOperationException("Receipt cost budget conflict");
             var b=await Load(s,po.Key);Expect(b,c.ExpectedStockVersion);
             var next=StockRules.Receive(b.Stock,quantity,cost);
@@ -107,7 +108,7 @@ public sealed partial class PostgresErpTransactions
             await s.Changed("INSERT INTO erp_receiving_report(branch_id,receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date,created_at) VALUES(@branch,@id,@po,@supplier,@q,@cost,@movement,@source,@actor,@day,now())",
                 ("id",c.ReceiptId),("po",c.OrderId),("supplier",po.Supplier),("q",quantity),("cost",cost),("movement",effect.MovementId),("source",c.SourceId),("actor",s.Actor),("day",c.BusinessDate));
             await s.Changed("UPDATE erp_purchase_order SET received_qty=@qty,received_centavos=@cost,version=version+1 WHERE branch_id=@branch AND order_id=@id AND version=@version",
-                ("qty",cumulative),("cost",cumulativeCost),("id",c.OrderId),("version",c.ExpectedOrderVersion));
+                ("qty",cumulative),("cost",checked(po.ReceivedCost+cost)),("id",c.OrderId),("version",c.ExpectedOrderVersion));
             return new(new[]{effect},j,cost);
         },ct);
     }
@@ -120,9 +121,12 @@ public sealed partial class PostgresErpTransactions
         if(reference.Length is 0 or >128 || c.AmountCentavos<=0) throw new ArgumentException("Positive invoice and normalized reference required");
         c=c with {SupplierReference=reference};
         return Execute(w,"proc_invoice",c.SourceId,c,async s=>{
-            var rr=await s.One("SELECT supplier_id,cost_centavos,movement_id,source_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@id FOR UPDATE",
+            var rr=await s.One("SELECT supplier_id,cost_centavos,movement_id,source_id FROM erp_receiving_report WHERE branch_id=@branch AND receipt_id=@id",
                 r=>new Rr(r.GetGuid(0),r.GetInt64(1),r.GetGuid(2),r.GetGuid(3)),("id",c.ReceiptId));
-            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Returned receipt cannot be invoiced");
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_supplier_return WHERE branch_id=@branch AND receipt_id=@receipt) OR EXISTS(SELECT 1 FROM erp_supplier_invoice WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Receipt already invoiced or returned");
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS
+            if(await s.One("SELECT EXISTS(SELECT 1 FROM erp_three_way_match WHERE branch_id=@branch AND receipt_id=@receipt)",r=>r.GetBoolean(0),("receipt",c.ReceiptId)))throw new InvalidOperationException("Receipt already matched");
+#endif
             if(rr.Supplier!=c.SupplierId || rr.Cost!=c.AmountCentavos) throw new InvalidOperationException("Invoice must exactly match accepted receipt");
             // Receipt already posted inventory. Invoice reclassifies receipt accrual to AP only.
             var receiptJournal=await s.One("SELECT journal_id FROM erp_stock_movement WHERE branch_id=@branch AND movement_id=@movement AND subject_id=@receipt AND event_source=@source AND effect_kind='receive' AND value_delta_centavos=@amount AND journal_id IS NOT NULL",

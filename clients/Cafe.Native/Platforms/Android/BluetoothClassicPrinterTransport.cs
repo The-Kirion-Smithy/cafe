@@ -3,6 +3,7 @@ using Android.Bluetooth;
 using Android.Content;
 using Cafe.Printing;
 using Java.Util;
+using Microsoft.Maui.ApplicationModel;
 
 namespace Cafe.Native;
 
@@ -22,41 +23,74 @@ public sealed class BluetoothClassicPrinterTransport : IThermalPrinterTransport
     public BluetoothClassicPrinterTransport(Context context) =>
         _context = context ?? throw new ArgumentNullException(nameof(context));
 
+    private sealed class BluetoothConnectRuntimePermission : Permissions.BasePlatformPermission
+    {
+        public override (string androidPermission, bool isRuntime)[] RequiredPermissions =>
+            OperatingSystem.IsAndroidVersionAtLeast(31)
+                ? [(Android.Manifest.Permission.BluetoothConnect, true)]
+                : Array.Empty<(string, bool)>();
+    }
+
+    private async Task<bool> EnsureBluetoothConnectPermissionAsync()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(31) ||
+            Android.OS.Build.VERSION.SdkInt < Android.OS.BuildVersionCodes.S)
+            return true;
+
+        if (AndroidX.Core.Content.ContextCompat.CheckSelfPermission(
+                _context, Android.Manifest.Permission.BluetoothConnect) == Android.Content.PM.Permission.Granted)
+            return true;
+
+        try
+        {
+            var status = await MainThread.InvokeOnMainThreadAsync(
+                () => Permissions.RequestAsync<BluetoothConnectRuntimePermission>());
+            return status == PermissionStatus.Granted;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private BluetoothAdapter? ResolveAdapter()
     {
         var mgr = _context.GetSystemService(Context.BluetoothService) as BluetoothManager;
         return mgr?.Adapter;
     }
 
-    public Task<IReadOnlyList<ThermalPrinterDevice>> DiscoverPairedAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<ThermalPrinterDevice>> DiscoverPairedAsync(CancellationToken ct = default)
     {
+        if (!await EnsureBluetoothConnectPermissionAsync())
+            throw new ThermalPermissionDeniedException("Bluetooth connect permission is required to discover paired printers.");
+
         var adapter = ResolveAdapter();
         if (adapter is null || !adapter.IsEnabled)
-            return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
+            return Array.Empty<ThermalPrinterDevice>();
 
-        ICollection<BluetoothDevice>? bonded;
         try
         {
-            bonded = adapter.BondedDevices;
+            var bonded = adapter.BondedDevices;
+            if (bonded is null || bonded.Count == 0)
+                return Array.Empty<ThermalPrinterDevice>();
+
+            return bonded
+                .Where(d => !string.IsNullOrWhiteSpace(d.Address))
+                .Select(d => new ThermalPrinterDevice(d.Address!.Trim().ToUpperInvariant(), d.Name ?? "Paired Bluetooth Printer", TransportKind, true))
+                .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
         catch (Java.Lang.SecurityException)
         {
-            return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
+            throw new ThermalPermissionDeniedException("Bluetooth connect permission is required to discover paired printers.");
         }
-
-        if (bonded is null || bonded.Count == 0)
-            return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(Array.Empty<ThermalPrinterDevice>());
-
-        var list = bonded
-            .Where(d => !string.IsNullOrWhiteSpace(d.Address))
-            .Select(d => new ThermalPrinterDevice(d.Address!.Trim().ToUpperInvariant(), d.Name ?? "Paired Bluetooth Printer", TransportKind, true))
-            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        return Task.FromResult<IReadOnlyList<ThermalPrinterDevice>>(list);
     }
 
     public async Task<ThermalPrintResult> SendEscPosAsync(ThermalPrinterTarget target, byte[] payload, TimeSpan timeout, CancellationToken ct = default)
     {
+        if (!await EnsureBluetoothConnectPermissionAsync())
+            return new(ThermalPrintOutcomeStatus.Failed, "PERMISSION_DENIED", "Bluetooth connect permission is required to print.", 1, DateTimeOffset.UtcNow);
+
         var adapter = ResolveAdapter();
         if (adapter is null || !adapter.IsEnabled)
             return new(ThermalPrintOutcomeStatus.Failed, "CONNECT_FAILED", "Bluetooth adapter is disabled or unavailable.", 1, DateTimeOffset.UtcNow);
