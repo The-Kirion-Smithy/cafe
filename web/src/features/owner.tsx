@@ -1,4 +1,4 @@
-import {operational,qualification} from '../qualification-mode';
+import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useOperationalRecovery} from '../operational-recovery';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from '../iam';
@@ -111,7 +111,7 @@ function MerchantSettlementAndGovernancePanel(c:Context){
    <h3>Customer & supplier advances / unapplied balances</h3><Freshness q={advances}/>{advances.data?<Table rows={advances.data} cols={[['kind','Kind'],['partyName','Party'],['reference','Ref'],['originalCentavos','Original',true],['remainingCentavos','Remaining',true],['businessDate','Date']]}/>:<Loading q={advances}/>}
    {c.grant('erp','journal_read')&&<><h3>Monthly accounting period closures</h3><Freshness q={monthCloses}/>{monthCloses.data?<Table rows={monthCloses.data} cols={[['periodMonth','Month'],['startDate','Start'],['endDate','End'],['journalCount','Journals'],['totalDebitCentavos','Debits',true],['openShiftCountAtClose','Open shifts'],['reason','Close reason']]}/>:<Loading q={monthCloses}/>}</>}
    <h3>External payroll working-hour export (no internal payroll calculation)</h3>
-   <div className="action-row"><Input label="From (YYYY-MM-DD)" value={payFrom} set={setPayFrom}/><Input label="Through (YYYY-MM-DD)" value={payThrough} set={setPayThrough}/><a className="secondary" href={`/qualification/branches/${encodeURIComponent(c.branch)}/erp/payroll-working-hours.csv?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download CSV</a><a className="secondary" href={`/qualification/branches/${encodeURIComponent(c.branch)}/erp/payroll-working-hours.xlsx?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download XLSX</a></div>
+   <div className="action-row"><Input label="From (YYYY-MM-DD)" value={payFrom} set={setPayFrom}/><Input label="Through (YYYY-MM-DD)" value={payThrough} set={setPayThrough}/><a className="secondary" href={`${businessPath(c.branch,'erp','payroll-working-hours.csv')}?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download CSV</a><a className="secondary" href={`${businessPath(c.branch,'erp','payroll-working-hours.xlsx')}?from=${encodeURIComponent(payFrom)}&through=${encodeURIComponent(payThrough)}`} target="_blank" rel="noreferrer">Download XLSX</a></div>
   </Panel>}
   {(c.grant('sales','menu.read')||c.grant('sales','booking.read'))&&<Panel title="Cafe table workspace & reservations">
    <div className="action-row">

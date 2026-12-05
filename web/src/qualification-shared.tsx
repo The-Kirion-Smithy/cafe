@@ -1,4 +1,4 @@
-import {operational,qualification} from './qualification-mode';
+import {operational,businessEnabled as qualification} from './qualification-mode';
 import {useOperationalRecovery} from './operational-recovery';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from './iam';

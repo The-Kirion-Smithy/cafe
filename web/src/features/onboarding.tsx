@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useState,type ChangeEvent} from 'react';
-import {qualification} from '../qualification-mode';
+import {businessEnabled as qualification} from '../qualification-mode';
 import {execute,erp,register,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Btn,Freshness,Input,Loading,Panel,Pick,Table,useRead,useErpPages,rowId,str,baseUnit,stockAmount,businessDate,registerName} from '../qualification-shared';
 import type {Context} from '../qualification-shared';

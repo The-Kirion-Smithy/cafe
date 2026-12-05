@@ -1,4 +1,4 @@
-import {qualification} from '../qualification-mode';
+import {businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useState} from 'react';
 import {sales,id,version,type Row} from '../qualification-api';
 import {useRead,Panel,Freshness,str,Btn,Loading} from '../qualification-shared';

@@ -92,9 +92,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         Required(source); Required(work.Scope.SessionId);
         if (work.Scope.Feature != ((operation is "receive" or "return") || operation.StartsWith("proc_",StringComparison.Ordinal) ? "erp" : "sales")) throw new UnauthorizedAccessException();
         var sql = new Sql(work,ct);
-        // W04 dispatch 03 locks the authoritative branch row before business work.
-        // Reuse that row lock, not a competing advisory lock. Retry serializable conflicts outside.
-        await sql.One("SELECT \"Id\" FROM branches WHERE \"Id\"=@branch FOR UPDATE",r=>r.GetGuid(0));
+        // PlatformTransactions holds the branch advisory transaction lock and rechecks authority.
         var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { actor = sql.Actor, branch = sql.Branch, feature = work.Scope.Feature, action = work.Scope.Action, operation, command }, Json)));
         var prior = await sql.Read("SELECT operation,digest,result FROM erp_operation_receipt WHERE branch_id=@branch AND source_event_id=@source",

@@ -4,12 +4,6 @@ using Cafe.Api.Platform;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate" && a != "--bootstrap-owner").ToArray());
-#if CAFE_OPERATIONAL_BUSINESS
-// The schema is compiled separately from qualification, but the operational
-// host must not accept traffic until its route and privilege contracts exist.
-if (!args.Contains("--migrate") && !args.Contains("--bootstrap-owner") && !args.Contains("--inspect-contract"))
- throw new InvalidOperationException("Operational business host is not yet admitted: route and database privilege contracts are required.");
-#endif
 var connection = builder.Configuration.GetConnectionString("Cafe") ?? throw new InvalidOperationException("ConnectionStrings:Cafe required");
 QualificationHost.Configure(builder,connection);
 OperationalStage.Configure(builder,connection,args);
@@ -43,10 +37,12 @@ builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules
 var app = builder.Build();
 app.UseExceptionHandler();
 ProductionHost.Use(app);
-OperationalHost.Use(app);
+OperationalHost.Use(app,args);
 OperationalStage.Use(app);
 QualificationHost.StaticWeb(app);
+app.UseRouting();
 app.UseAuthentication();
+OperationalRoutes.Use(app);
 app.UseAuthorization();
 app.UseRateLimiter();
 app.Use(async (context,next)=>{
@@ -73,11 +69,26 @@ if (args.Contains("--migrate"))
  await db.Database.MigrateAsync();
  return;
 }
+#if CAFE_OPERATIONAL_BUSINESS
+if (args.Contains("--verify-operational-db"))
+{
+ await using var scope=app.Services.CreateAsyncScope();
+ await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+ return;
+}
+#endif
 #if !CAFE_QUALIFICATION_HOST
 if(builder.Configuration["CAFE_HOST_MODE"]=="production")
 {
  await using var scope=app.Services.CreateAsyncScope();
  await ProductionDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
+}
+#endif
+#if CAFE_OPERATIONAL_BUSINESS
+if(!args.Contains("--inspect-contract"))
+{
+ await using var scope=app.Services.CreateAsyncScope();
+ await OperationalDatabase.VerifyAsync(scope.ServiceProvider.GetRequiredService<CafeDbContext>(),default);
 }
 #endif
 app.MapGet("/health/live",()=>Results.Ok(new {status="live"}));
@@ -116,6 +127,7 @@ QualificationRoutes.Map(api);
 #endif
 #if CAFE_OPERATIONAL_BUSINESS
 QualificationRoutes.MapBusiness(api.MapGroup("/business/branches/{branchId:guid}").RequireAuthorization());
+OperationalRoutes.Verify(app);
 if (args.Contains("--inspect-contract"))
 {
  var routes = ((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources

@@ -1,4 +1,4 @@
-import {qualification} from '../qualification-mode';
+import {businessEnabled as qualification} from '../qualification-mode';
 import {useMemo,useState} from 'react';
 import {reason} from '../iam';
 import {execute,erp,uid,id,cents,quantity,money,type Row} from '../qualification-api';

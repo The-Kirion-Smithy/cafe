@@ -86,9 +86,9 @@ public sealed class PlatformTransactions(CafeDbContext db, IBranchAccess access,
   {
    var historicalSchema=await HistoricalAuthorityFence.AcquireAsync(db,ct);
    if(HistoricalAuthorityFence.Dedicated(scope)&&!historicalSchema)throw new UnauthorizedAccessException("Historical accounting schema unavailable");
-   // Row lock is held through commit. A concurrent serializable snapshot may abort; retry only with fresh context and same identity.
-   var locked = await db.Database.SqlQuery<Guid>($"SELECT \"Id\" AS \"Value\" FROM branches WHERE \"Id\" = {scope.BranchId} FOR UPDATE").ToListAsync(ct);
-   if (locked.Count != 1) throw new UnauthorizedAccessException();
+   // Serialize branch work without giving the runtime role UPDATE on the branch authority table.
+   await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(730403, hashtext({scope.BranchId.ToString()}))",ct);
+   if (!await db.Branches.AnyAsync(b=>b.Id==scope.BranchId,ct)) throw new UnauthorizedAccessException();
    var actual = await access.RequireAsync(scope.SessionId,scope.BranchId,scope.Feature,scope.Action,ct);
    if (actual != scope) throw new UnauthorizedAccessException();
    if(HistoricalAuthorityFence.Dedicated(scope)){await HistoricalAuthorityFence.RequireNamedAsync(db,scope,ct);await DeviceFence.RequireHistoricalAsync(device,db,scope,null,ct);}

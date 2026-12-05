@@ -11,7 +11,7 @@ public static class OperationalHost
  public static void Configure(WebApplicationBuilder builder,string[] args)
  {
 #if CAFE_OPERATIONAL_BUSINESS
-  if(args.Contains("--migrate")||args.Contains("--bootstrap-owner")||args.Contains("--inspect-contract"))return;
+  if(args.Contains("--migrate")||args.Contains("--bootstrap-owner")||args.Contains("--inspect-contract")||args.Contains("--verify-operational-db"))return;
   if(!builder.Environment.IsEnvironment("Operational")||builder.Configuration["CAFE_HOST_MODE"]!="operational"||
      builder.Configuration["CAFE_QUALIFICATION_ACK"] is not null||builder.Configuration["CAFE_OPERATIONAL_STAGING_ACK"] is not null||
      builder.Configuration["CAFE_QUALIFICATION_TERMINAL"] is not null)
@@ -30,9 +30,10 @@ public static class OperationalHost
 #endif
  }
 
- public static void Use(WebApplication app)
+ public static void Use(WebApplication app,string[] args)
  {
 #if CAFE_OPERATIONAL_BUSINESS
+  if(args.Contains("--migrate")||args.Contains("--bootstrap-owner")||args.Contains("--inspect-contract")||args.Contains("--verify-operational-db"))return;
   if(app.Configuration["CAFE_HOST_MODE"]!="operational")return;
   var origin=Origin(app.Configuration);
   app.Use(async(context,next)=>{
