@@ -5,6 +5,26 @@ namespace Cafe.Erp.Tests;
 public sealed partial class PostgresErpTests
 {
     [Fact]
+    public async Task Replenishment_lead_time_uses_persisted_consumption_without_creating_commitments()
+    {
+        await using var f=await Fixture.Create();await NamedStock(f,true);
+        await f.Receive(new(Id(),f.Key,10,1000,0,Day));
+        var demand=f.Demand(9,1);await f.Reserve(demand);await f.Consume(new(Id(),demand.OrderId,Day));
+        var rev=Id();var policy=new SaveReplenishment(rev,rev,f.Key,null,2,4,true,9,3);
+        await f.Tx("erp",(w,t)=>f.Service.SaveReplenishmentAsync(w,policy,t),"stock_setup");
+        await f.Tx("erp",(w,t)=>f.Service.SaveReplenishmentAsync(w,policy,t),"stock_setup");
+        var row=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.ReplenishmentAsync(w,50,0,t),"stock_read"));
+        Assert.Equal(9m,row.ConsumedQuantity);Assert.Equal(27m,row.LeadTimeDemand);
+        Assert.Equal(1m,row.Available);Assert.Equal(26m,row.SuggestedPurchaseQuantity);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM erp_purchase_request WHERE branch_id=@b"));
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM erp_replenishment_policy WHERE branch_id=@b"));
+        await Assert.ThrowsAsync<ArgumentException>(()=>f.Tx("erp",(w,t)=>f.Service.SaveReplenishmentAsync(w,policy with {ConsumptionWindowDays=null},t),"stock_setup"));
+        await Assert.ThrowsAsync<ArgumentException>(()=>f.Tx("erp",(w,t)=>f.Service.SaveReplenishmentAsync(w,policy with {ConsumptionWindowDays=0},t),"stock_setup"));
+        var next=Id();await f.Tx("erp",(w,t)=>f.Service.SaveReplenishmentAsync(w,policy with{SourceId=next,RevisionId=next,ExpectedRevisionId=rev,SupplierLeadTimeDays=null,ConsumptionWindowDays=null},t),"stock_setup");
+        row=Assert.Single(await f.Tx("erp",(w,t)=>f.Service.ReplenishmentAsync(w,50,0,t),"stock_read"));
+        Assert.Null(row.LeadTimeDemand);Assert.Null(row.ConsumedQuantity);Assert.Equal(3m,row.SuggestedPurchaseQuantity);
+    }
+    [Fact]
     public async Task Replenishment_uses_available_and_unreceived_orders_with_immutable_policy_revision()
     {
         await using var f=await Fixture.Create();await NamedStock(f,true);await f.SeedParties();

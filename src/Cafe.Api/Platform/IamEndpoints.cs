@@ -81,8 +81,8 @@ public static class IamEndpoints
   if(!await Owner(db,c,branch,ct)) return Results.Forbid();
   await using var tx=await db.Database.BeginTransactionAsync(ct);
   await HistoricalAuthorityFence.AcquireAsync(db,ct);
-  var locked=await db.Database.SqlQuery<Guid>($"SELECT \"Id\" AS \"Value\" FROM branches WHERE \"Id\"={branch} FOR UPDATE").ToListAsync(ct);
-  if(locked.Count!=1||!await Owner(db,c,branch,ct)) return Results.Forbid();
+  await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(730402, hashtext({branch.ToString()}))",ct);
+  if(!await db.Branches.AnyAsync(b=>b.Id==branch,ct)||!await Owner(db,c,branch,ct)) return Results.Forbid();
   var error=await change();if(error is not null)return error;
   db.Audits.Add(new(Guid.NewGuid(),Actor(c),branch,"iam",action,"iam",resource,"Owner administration",c.TraceIdentifier,DateTimeOffset.UtcNow));
   await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);return Results.NoContent();

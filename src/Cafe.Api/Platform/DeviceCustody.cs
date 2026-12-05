@@ -117,7 +117,8 @@ public static class DeviceCustody
   g.MapGet("/current",(Guid branchId,HttpContext h,IBranchAccess a,CafeDbContext db,IConfiguration cfg,CancellationToken ct)=>Safe(async()=>{
    var scope=await Scope(h,a,branchId,"platform","device.pair",ct);if(scope is null)return Results.Forbid();
    var terminal=await ResolveAsync(h,db,cfg,scope,ct);
-   return terminal is Guid value?Results.Ok(new{terminalId=value}):Results.Forbid();
+   var deviceId=h.RequestServices.GetRequiredService<DeviceFence>().DeviceId;
+   return terminal is Guid value?Results.Ok(new{terminalId=value,deviceId}):Results.Forbid();
   }));
  }
 }

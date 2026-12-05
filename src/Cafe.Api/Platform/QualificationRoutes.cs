@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -16,13 +16,23 @@ public static class QualificationRoutes
  private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
  private static Task<BranchScope?> Scope(HttpContext c,IBranchAccess access,Guid branch,string feature,string action,CancellationToken ct)
   =>Guid.TryParse(c.User.FindFirst("session_id")?.Value,out var session)?access.RequireAsync(session,branch,feature,action,ct):Task.FromResult<BranchScope?>(null);
+ private static string? SafeDetail(string? message)
+ {
+  if(string.IsNullOrWhiteSpace(message))return null;
+  var clean=string.Join(' ',message.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries)).Trim();
+  if(clean.Length==0||clean.Length>180)return null;
+  if(clean.Contains("SQLSTATE",StringComparison.OrdinalIgnoreCase)||clean.Contains("SELECT ",StringComparison.OrdinalIgnoreCase)||
+     clean.Contains("INSERT ",StringComparison.OrdinalIgnoreCase)||clean.Contains("UPDATE ",StringComparison.OrdinalIgnoreCase)||
+     clean.Contains("DELETE ",StringComparison.OrdinalIgnoreCase)||clean.Contains("Npgsql",StringComparison.OrdinalIgnoreCase))return null;
+  return clean;
+ }
  private static async Task<IResult> Safe(Func<Task<IResult>> f)
  {
   try{return await f();}
   catch(UnauthorizedAccessException){return Results.Forbid();}
-  catch(ArgumentException){return Results.BadRequest(new{code="invalid_command"});}
+  catch(ArgumentException ex){return Results.BadRequest(new{code="invalid_command",detail=SafeDetail(ex.Message)});}
   catch(MutationConflictException){return Results.Conflict(new{code="mutation_conflict"});}
-  catch(InvalidOperationException){return Results.Conflict(new{code="state_conflict"});}
+  catch(InvalidOperationException ex){return Results.Conflict(new{code="state_conflict",detail=SafeDetail(ex.Message)});}
   catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "23P01" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
  }
  private static IResult Outcome(MutationOutcome m)=>Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(m.Json),m.Replayed});
@@ -100,7 +110,7 @@ public static class QualificationRoutes
    return result;
   },ct)));
 #endif
-#if CAFE_ERP_WORKSPACE && CAFE_OPERATIONAL_STAGING
+#if CAFE_ERP_WORKSPACE && (CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS)
   ErpWorkspace.MapOperational(e);
 #elif CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
   ErpWorkspace.MapQualification(e);

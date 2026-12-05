@@ -20,7 +20,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void AgingAndTreasuryEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Aging due dates and treasury methods require development/qualification profile");
 #endif
     }
@@ -100,7 +100,7 @@ public sealed partial class PostgresErpTransactions
         if(name.Length>120)throw new ArgumentException("Method name too long");
         c=c with{Code=code,Name=name};
         return Execute(w,"proc_treasury_method",c.SourceId,c,async s=>{
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active FOR SHARE",r=>r.GetGuid(0),("acc",c.FundingAccountId));
+            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@acc AND active",r=>r.GetGuid(0),("acc",c.FundingAccountId));
             var prior=await s.Read("SELECT revision_id FROM erp_treasury_method p WHERE p.branch_id=@branch AND p.method_id=@id AND NOT EXISTS(SELECT 1 FROM erp_treasury_method n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetGuid(0),("id",c.MethodId));
             if(prior.Count>1||(prior.Count==0?null:(Guid?)prior[0])!=c.ExpectedRevisionId)throw new InvalidOperationException("Treasury method revision changed");
             if(c.Enabled&&await s.One("SELECT EXISTS(SELECT 1 FROM erp_treasury_method p WHERE p.branch_id=@branch AND p.method_id<>@id AND p.enabled AND p.code=@code AND NOT EXISTS(SELECT 1 FROM erp_treasury_method n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",r=>r.GetBoolean(0),("id",c.MethodId),("code",c.Code)))

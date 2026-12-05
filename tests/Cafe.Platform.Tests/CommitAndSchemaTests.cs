@@ -1,8 +1,11 @@
+using System.Security.Cryptography;
+using System.Text;
 using Cafe.Api.Persistence;
 using Cafe.Api.Platform;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
 namespace Cafe.Platform.Tests;
@@ -147,15 +150,27 @@ public sealed class CommitAndSchemaTests
   try
   {
    await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+   var allMigrations=db.Database.GetMigrations().ToList();
+   Assert.Equal(61,allMigrations.Count);
+   Assert.Equal("20261130000100_Platform",allMigrations[0]);
+   Assert.Equal("20261130002500_RecoveryCanonicalProof",allMigrations[24]);
+   Assert.Equal("20261204000100_PurchasingUnits",allMigrations[25]);
+   Assert.Equal("20261206000100_RecoveryReactivation",allMigrations[^2]);
+   Assert.Equal("20261206000200_RecoveryApprovalAuthentication",allMigrations[^1]);
+
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
+   await db.GetService<IMigrator>().MigrateAsync("20261130002500_RecoveryCanonicalProof");
+   Assert.Equal(allMigrations.Take(25),(await db.Database.GetAppliedMigrationsAsync()).ToList());
+
    await db.Database.MigrateAsync();
-   Assert.Equal(25,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(allMigrations,(await db.Database.GetAppliedMigrationsAsync()).ToList());
    Assert.Empty(await db.Database.GetPendingMigrationsAsync());
    Assert.False(db.Database.HasPendingModelChanges());
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
-   Assert.Equal(25,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.Equal(allMigrations.Count,(await db.Database.GetAppliedMigrationsAsync()).Count());
+   Assert.True(await db.Database.SqlQuery<bool>($"SELECT (to_regclass('erp_receiving_report') IS NOT NULL AND to_regclass('sales_shift_obligation_handover') IS NOT NULL AND to_regclass('erp_monthly_period_close') IS NOT NULL AND to_regclass('platform_recovery_event') IS NOT NULL AND to_regclass('platform_recovery_release') IS NOT NULL AND to_regprocedure('public.platform_effective_attendance_conflict(uuid,uuid,uuid,timestamptz,timestamptz)') IS NOT NULL) AS \"Value\"").SingleAsync());
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal DISABLE TRIGGER erp_full_reversal");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal ENABLE TRIGGER erp_full_reversal");
@@ -171,5 +186,170 @@ public sealed class CommitAndSchemaTests
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
   }
   finally {await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();}
+ }
+
+ [Fact]
+ public async Task Recovery_reactivation_enforces_immutable_hold_ecdsa_authentication_and_replay_fences()
+ {
+  var name="cafe_recovery_"+Guid.NewGuid().ToString("N");
+  var pubKeyFile=Path.Combine(Path.GetTempPath(),$"cafe-rec-pub-{Guid.NewGuid():N}.pem");
+  await using var admin=new NpgsqlConnection(Connection); await admin.OpenAsync();
+  await using(var create=new NpgsqlCommand("CREATE DATABASE "+name,admin)) await create.ExecuteNonQueryAsync();
+  var cs=new NpgsqlConnectionStringBuilder(Connection){Database=name,Pooling=false}.ConnectionString;
+  using var authorityKey=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+  await File.WriteAllTextAsync(pubKeyFile,authorityKey.ExportSubjectPublicKeyInfoPem());
+  var keySha=RecoveryApprovalVerifier.ComputePublicKeySha256(authorityKey);
+  var cfg=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+  {
+   ["CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE"]=pubKeyFile,
+   ["CAFE_RECOVERY_AUTHORITY_IDENTITY"]="TechnicalAuthority:Kirch-Nairu"
+  }).Build();
+  (string sigB64,string sigSha) Sign(Guid restoreId,string backupSha,string reconSha,string srcDb,string dstDb,string authority,string approvalRef)
+  {
+   var payload=RecoveryApprovalVerifier.CanonicalPayload(restoreId,backupSha,reconSha,srcDb,dstDb,authority,approvalRef);
+   var sig=authorityKey.SignData(Encoding.UTF8.GetBytes(payload),HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence);
+   return (Convert.ToBase64String(sig),Convert.ToHexStringLower(SHA256.HashData(sig)));
+  }
+  try
+  {
+   await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+   await db.Database.MigrateAsync();
+   var scope=await Seed(db);
+   var ev1=Guid.NewGuid();
+   var sha1=new string('a',64);
+   var recon1=new string('b',64);
+
+   // 1) Insert restore event while active session still exists -> startup verifier & release trigger refuse
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev1},{sha1},'src_db',{name},clock_timestamp(),{recon1},'Cycle 1 restore')");
+   await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,cfg,default));
+
+   var (sigActive,sigActiveSha)=Sign(ev1,sha1,recon1,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-ACTIVE");
+   var activeSess=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TechnicalAuthority:Kirch-Nairu','REF-ACTIVE',{sigActiveSha},{keySha},'ECDSA-P256-SHA256',{sigActive},clock_timestamp(),'Attempt with active session')"));
+   Assert.Contains("Active pre-restore sessions refuse recovery release",activeSess.MessageText);
+
+   // Revoke sessions cleanly
+   await db.Database.ExecuteSqlRawAsync("UPDATE sessions SET \"Revoked\"=true WHERE NOT \"Revoked\"");
+
+   // 2) Mismatched backup_sha256 / reconciliation_sha256 refused
+   var badDigest=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{new string('f',64)},{recon1},'TechnicalAuthority:Kirch-Nairu','REF-BAD-DIGEST',{sigActiveSha},{keySha},'ECDSA-P256-SHA256',{sigActive},clock_timestamp(),'Mismatch')"));
+   Assert.Contains("Recovery release digest mismatch",badDigest.MessageText);
+
+   // 3) Genuinely ECDSA-P256 signed release passes authoritative startup verification
+   var (sig1,sig1Sha)=Sign(ev1,sha1,recon1,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-CYCLE-1");
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TechnicalAuthority:Kirch-Nairu','REF-CYCLE-1',{sig1Sha},{keySha},'ECDSA-P256-SHA256',{sig1},clock_timestamp(),'Verified cycle 1')");
+   await RecoveryApprovalVerifier.VerifyAsync(db,cfg,default);
+
+   // Missing provisioned public key fails closed on restored DB
+   var emptyCfg=new ConfigurationBuilder().Build();
+   await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,emptyCfg,default));
+
+   // Wrong provisioned authority identity fails closed
+   var wrongIdCfg=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+   {
+    ["CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE"]=pubKeyFile,
+    ["CAFE_RECOVERY_AUTHORITY_IDENTITY"]="OtherAuthority"
+   }).Build();
+   await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,wrongIdCfg,default));
+
+   // 4) Duplicate release for same restore_id refused
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TechnicalAuthority:Kirch-Nairu','REF-DUP',{sig1Sha},{keySha},'ECDSA-P256-SHA256',{sig1},clock_timestamp(),'Duplicate')"));
+
+   // 5) Immutability triggers block UPDATE/DELETE/TRUNCATE on both tables
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlRawAsync("DELETE FROM platform_recovery_event"));
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlRawAsync("DELETE FROM platform_recovery_release"));
+
+   // 6) Subsequent restore cycle retains history, re-engages hold, rejects replayed approval_reference, and requires fresh signature
+   var ev2=Guid.NewGuid();
+   var sha2=new string('d',64);
+   var recon2=new string('e',64);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev2},{sha2},'src_db',{name},clock_timestamp(),{recon2},'Cycle 2 restore')");
+   await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,cfg,default));
+
+   var (sig2Replay,sig2ReplaySha)=Sign(ev2,sha2,recon2,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-CYCLE-1");
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev2},{sha2},{recon2},'TechnicalAuthority:Kirch-Nairu','REF-CYCLE-1',{sig2ReplaySha},{keySha},'ECDSA-P256-SHA256',{sig2Replay},clock_timestamp(),'Replayed approval reference')"));
+
+   var (sig2,sig2Sha)=Sign(ev2,sha2,recon2,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-CYCLE-2");
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev2},{sha2},{recon2},'TechnicalAuthority:Kirch-Nairu','REF-CYCLE-2',{sig2Sha},{keySha},'ECDSA-P256-SHA256',{sig2},clock_timestamp(),'Verified cycle 2')");
+   await RecoveryApprovalVerifier.VerifyAsync(db,cfg,default);
+   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM platform_recovery_event").SingleAsync());
+   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM platform_recovery_release").SingleAsync());
+  }
+  finally
+  {
+   if(File.Exists(pubKeyFile))File.Delete(pubKeyFile);
+   await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();
+  }
+ }
+
+ [Fact]
+ public async Task Forged_direct_release_record_and_untrusted_key_refused_at_startup_boundary()
+ {
+  var name="cafe_rec_forged_"+Guid.NewGuid().ToString("N");
+  var pubKeyFile=Path.Combine(Path.GetTempPath(),$"cafe-rec-trusted-{Guid.NewGuid():N}.pem");
+  await using var admin=new NpgsqlConnection(Connection); await admin.OpenAsync();
+  await using(var create=new NpgsqlCommand("CREATE DATABASE "+name,admin)) await create.ExecuteNonQueryAsync();
+  var cs=new NpgsqlConnectionStringBuilder(Connection){Database=name,Pooling=false}.ConnectionString;
+  using var trustedKey=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+  using var rogueKey=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+  await File.WriteAllTextAsync(pubKeyFile,trustedKey.ExportSubjectPublicKeyInfoPem());
+  var trustedKeySha=RecoveryApprovalVerifier.ComputePublicKeySha256(trustedKey);
+  var cfg=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+  {
+   ["CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE"]=pubKeyFile,
+   ["CAFE_RECOVERY_AUTHORITY_IDENTITY"]="TechnicalAuthority:Kirch-Nairu"
+  }).Build();
+  try
+  {
+   await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+   await db.Database.MigrateAsync();
+   var ev1=Guid.NewGuid();
+   var sha1=new string('1',64);
+   var recon1=new string('2',64);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev1},{sha1},'src_db',{name},clock_timestamp(),{recon1},'Direct forge test')");
+
+   // Direct DB insert of syntactically valid but forged signature bytes (even matching trustedKeySha & approval_hmac_sha256)
+   var forgedBytes=new byte[70];
+   RandomNumberGenerator.Fill(forgedBytes);
+   var forgedB64=Convert.ToBase64String(forgedBytes);
+   var forgedSha=Convert.ToHexStringLower(SHA256.HashData(forgedBytes));
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TechnicalAuthority:Kirch-Nairu','REF-FORGED-DIRECT',{forgedSha},{trustedKeySha},'ECDSA-P256-SHA256',{forgedB64},clock_timestamp(),'Forged direct DB insert')");
+
+   var exForged=await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,cfg,default));
+   Assert.Contains("cryptographic signature verification failed",exForged.Message);
+
+   // Cycle 2 signed by a rogue (unprovisioned) ECDSA key -> refused at startup boundary
+   var ev2=Guid.NewGuid();
+   var sha2=new string('3',64);
+   var recon2=new string('4',64);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev2},{sha2},'src_db',{name},clock_timestamp(),{recon2},'Rogue key test')");
+   var payload2=RecoveryApprovalVerifier.CanonicalPayload(ev2,sha2,recon2,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-ROGUE-KEY");
+   var rogueSig=rogueKey.SignData(Encoding.UTF8.GetBytes(payload2),HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence);
+   var rogueB64=Convert.ToBase64String(rogueSig);
+   var rogueSigSha=Convert.ToHexStringLower(SHA256.HashData(rogueSig));
+   var rogueKeySha=RecoveryApprovalVerifier.ComputePublicKeySha256(rogueKey);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev2},{sha2},{recon2},'TechnicalAuthority:Kirch-Nairu','REF-ROGUE-KEY',{rogueSigSha},{rogueKeySha},'ECDSA-P256-SHA256',{rogueB64},clock_timestamp(),'Signed by rogue key')");
+
+   var exRogue=await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,cfg,default));
+   Assert.Contains("key fingerprint does not match provisioned authority trust",exRogue.Message);
+
+   // Legacy platform_recovery_hold remains an unconditional hard hold even after valid signed release
+   var ev3=Guid.NewGuid();
+   var sha3=new string('5',64);
+   var recon3=new string('6',64);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev3},{sha3},'src_db',{name},clock_timestamp(),{recon3},'Hard hold test')");
+   var payload3=RecoveryApprovalVerifier.CanonicalPayload(ev3,sha3,recon3,"src_db",name,"TechnicalAuthority:Kirch-Nairu","REF-VALID-BEFORE-HARD-HOLD");
+   var validSig3=trustedKey.SignData(Encoding.UTF8.GetBytes(payload3),HashAlgorithmName.SHA256,DSASignatureFormat.Rfc3279DerSequence);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,approval_key_sha256,approval_algorithm,approval_signature_b64,released_at,reason) VALUES ({Guid.NewGuid()},{ev3},{sha3},{recon3},'TechnicalAuthority:Kirch-Nairu','REF-VALID-BEFORE-HARD-HOLD',{Convert.ToHexStringLower(SHA256.HashData(validSig3))},{trustedKeySha},'ECDSA-P256-SHA256',{Convert.ToBase64String(validSig3)},clock_timestamp(),'Valid release')");
+   await RecoveryApprovalVerifier.VerifyAsync(db,cfg,default);
+
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_hold(backup_sha256,restored_at,reason) VALUES ({sha3},clock_timestamp(),'Legacy hard hold')");
+   var exHard=await Assert.ThrowsAsync<InvalidOperationException>(()=>RecoveryApprovalVerifier.VerifyAsync(db,cfg,default));
+   Assert.Contains("hard hold",exHard.Message);
+  }
+  finally
+  {
+   if(File.Exists(pubKeyFile))File.Delete(pubKeyFile);
+   await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();
+  }
  }
 }

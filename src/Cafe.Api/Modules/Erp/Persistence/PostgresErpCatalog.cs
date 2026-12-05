@@ -65,7 +65,7 @@ public sealed partial class PostgresErpTransactions
         for(var i=0;i<variants.Count;i++)
         {
             var v=variants[i];
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             var ov=await s.Read("SELECT strategy FROM sales_variant_stock_strategy p WHERE p.branch_id=@branch AND p.variant_id=@id AND NOT EXISTS(SELECT 1 FROM sales_variant_stock_strategy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetString(0),("id",v.VariantId));
             if(ov.Count==1)v=v with{StrategyOverride=ov[0]};
 #endif

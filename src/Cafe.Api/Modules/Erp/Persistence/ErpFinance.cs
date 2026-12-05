@@ -16,6 +16,7 @@ public sealed record OriginateReceivable(Guid SourceId,Guid DocumentId,Guid Cust
 public sealed record RequestReceivable(Guid SourceId,OriginateReceivable Command);
 public sealed record CreditRequestRow(Guid RequestedBy,OriginateReceivable Command,string State,DateTimeOffset CreatedAt,DateTimeOffset? ExpiresAt);
 public sealed record CreditPolicyRow(bool Enabled,long MaxCustomerOutstandingCentavos,long Version,string PolicyReference);
+public sealed record PublishCreditPolicy(Guid SourceId,long? ExpectedVersion,bool Enabled,long MaxCustomerOutstandingCentavos,string PolicyReference);
 public sealed record CreditInvoiceRow(Guid DocumentId,Guid CustomerId,string Reference,long PrincipalCentavos,long OutstandingCentavos,Guid JournalId,long PolicyVersion,DateOnly BusinessDate);
 public sealed record ApproveReceivable(Guid SourceId,Guid RequesterId,OriginateReceivable Command);
 

@@ -14,7 +14,7 @@ public sealed partial class SalesTransactions
 {
     private static void ModifiersEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Modifiers require development/qualification profile");
 #endif
     }
@@ -82,7 +82,7 @@ public sealed partial class SalesTransactions
     private static string SelectionKey(CartLine c)=>Digest(new{c.ModifierRevisionId,c.Modifiers});
     private static async Task<FrozenModifiers> FreezeModifiers(Sql s,CartLine line,int sold)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var menu=await ModifierConfiguration(s,line.VariantId);
         Must(menu.RevisionId==line.ModifierRevisionId,"Modifier revision changed; refresh choices");
         var selections=line.Modifiers??Array.Empty<ModifierSelection>();

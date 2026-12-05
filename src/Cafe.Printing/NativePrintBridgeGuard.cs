@@ -11,7 +11,11 @@ public sealed record NativePrintBridgeRequest(
     string? PrinterName = null,
     int PaperWidthMm = 80,
     string? EscPosBase64 = null,
-    bool RequestCashDrawerKick = false);
+    bool RequestCashDrawerKick = false,
+    string? RequestId = null,
+    string? ApiProfile = null,
+    bool IsReprint = false,
+    int CopyNumber = 0);
 
 public sealed record NativePrintBridgeDecision(bool Allowed, string Code, string Message, byte[]? DecodedPayload = null);
 
@@ -49,7 +53,8 @@ public static class NativePrintBridgeGuard
         NativePrintBridgeRequest? request,
         Guid boundBranchId,
         string boundTerminalId,
-        bool cashDrawerKickEnabled = false)
+        bool cashDrawerKickEnabled = false,
+        bool authoritativePayloadRequired = false)
     {
         if (!IsApprovedOrigin(approvedOrigin, callerOriginUrl))
             return new(false, "ORIGIN_DENIED", "Native print bridge only accepts calls from the approved HTTPS origin.");
@@ -78,6 +83,9 @@ public static class NativePrintBridgeGuard
         {
             if (request.JobId is null || request.JobId == Guid.Empty)
                 return new(false, "JOB_ID_REQUIRED", "Durable print job ID is required for print-job action.");
+            // Native hosts fetch and render the authenticated server job; never accept UI bytes there.
+            if (authoritativePayloadRequired && string.IsNullOrWhiteSpace(request.EscPosBase64))
+                return new(true, "OK", "Server payload verification required before dispatch.");
             if (string.IsNullOrWhiteSpace(request.EscPosBase64))
                 return new(false, "PAYLOAD_REQUIRED", "ESC/POS payload is required for print-job action.");
             byte[] decoded;
