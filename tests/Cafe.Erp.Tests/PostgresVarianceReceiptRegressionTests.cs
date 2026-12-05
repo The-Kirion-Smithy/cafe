@@ -69,6 +69,9 @@ public sealed partial class PostgresErpTests
             "SELECT received_centavos FROM erp_purchase_order WHERE branch_id=@b AND order_id=@po", ("po",po)));
         Assert.Equal(1L, await f.Scalar<long>(
             "SELECT count(*) FROM erp_receiving_report WHERE branch_id=@b AND receipt_id=@rr AND quantity=12000 AND cost_centavos=120000", ("rr",rr)));
+        var replenishment = await f.Tx("erp", (w,t) =>
+            f.Service.ReplenishmentAsync(w,50,0,t), "stock_read");
+        Assert.Equal(0m, Assert.Single(replenishment, r => r.ItemId==f.Key.ItemId && r.LocationId==f.Key.LocationId).OutstandingOrderQuantity);
         await Assert.ThrowsAsync<PostgresException>(() => f.Run("""
             INSERT INTO erp_receiving_report(branch_id,receipt_id,order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date)
             SELECT branch_id,gen_random_uuid(),order_id,supplier_id,quantity,cost_centavos,movement_id,source_id,actor,business_date

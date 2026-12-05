@@ -48,7 +48,7 @@ public sealed partial class PostgresErpTransactions
             FROM erp_stock_balance b LEFT JOIN erp_item i USING(branch_id,item_id) LEFT JOIN erp_location l USING(branch_id,location_id)
             LEFT JOIN erp_replenishment_policy p ON p.branch_id=b.branch_id AND p.location_id=b.location_id AND p.item_id=b.item_id
               AND NOT EXISTS(SELECT 1 FROM erp_replenishment_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
-            LEFT JOIN LATERAL(SELECT sum(ordered_qty-received_qty) quantity FROM erp_purchase_order o WHERE o.branch_id=b.branch_id AND o.location_id=b.location_id AND o.item_id=b.item_id) o ON true
+            LEFT JOIN LATERAL(SELECT sum(greatest(0,ordered_qty-received_qty)) quantity FROM erp_purchase_order o WHERE o.branch_id=b.branch_id AND o.location_id=b.location_id AND o.item_id=b.item_id) o ON true
             LEFT JOIN LATERAL(SELECT sum(quantity) quantity FROM erp_purchase_request q WHERE q.branch_id=b.branch_id AND q.location_id=b.location_id AND q.item_id=b.item_id AND q.state IN ('requested','approved')) q ON true
             LEFT JOIN LATERAL(SELECT COALESCE(sum(-m.quantity_delta),0) quantity FROM erp_stock_movement m
               WHERE m.branch_id=b.branch_id AND m.location_id=b.location_id AND m.item_id=b.item_id AND m.effect_kind='consume'
