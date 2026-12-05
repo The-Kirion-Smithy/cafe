@@ -55,7 +55,7 @@ public sealed partial class PostgresErpTransactions
 
     private static void MerchantSettlementEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Merchant settlement requires development/qualification profile");
 #endif
     }

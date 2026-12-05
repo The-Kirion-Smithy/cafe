@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
 using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
@@ -35,13 +35,13 @@ public static class ErpWorkspace
     #if CAFE_QUALIFICATION_BUSINESS
     public static void MapQualification(RouteGroupBuilder e) => MapWorkspace(e);
     #endif
-    #if CAFE_OPERATIONAL_STAGING
+    #if CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS
     public static void MapOperational(RouteGroupBuilder e) => MapWorkspace(e);
     #endif
     private static void MapWorkspace(RouteGroupBuilder e)
     {
         e.RequireAuthorization();
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         MapExpenseRequests(e);
         e.MapGet("/financial-position",(Guid branchId,DateOnly asOf,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"journal_read",ct);
@@ -477,7 +477,7 @@ public static class ErpWorkspace
     }
     private static void MapExpenseRequests(RouteGroupBuilder e)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         e.MapGet("/expense-categories",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ExpenseCategoriesAsync(w,limit??50,offset??0,t),ct));
@@ -705,7 +705,7 @@ public static class ErpWorkspace
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         e.MapPost("/"+path,(Guid branchId,Envelope<T> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,ApprovalContext approval,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,permission,ct,"sales");
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();

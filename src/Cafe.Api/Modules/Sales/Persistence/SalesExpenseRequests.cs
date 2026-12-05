@@ -20,7 +20,7 @@ public sealed partial class SalesTransactions
 {
     private static void ExpenseRequestsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Expense requests require the development/qualification profile");
 #endif
     }
@@ -231,7 +231,7 @@ public sealed partial class SalesTransactions
         },ct);
     private static async Task RequireExpenseRequestApproval(Sql s,Shift sh,Guid operation,Guid approval,string kind,long amount,string reason)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         if(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_request WHERE branch_id=@b AND request_id=@id)",x=>x.GetBoolean(0),("id",operation)))return;
         var request=await ExpenseBy(s,operation);
         Must(kind=="Expense"&&request.Shift==sh.Id&&request.Epoch==sh.Epoch&&request.Terminal==sh.Terminal&&request.Requester==s.Actor&&request.Amount==amount&&request.Reason==reason,"Exact original expense request required");

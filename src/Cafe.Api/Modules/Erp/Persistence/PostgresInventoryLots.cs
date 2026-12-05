@@ -12,7 +12,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void InventoryLotsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Inventory lot/expiry tracking requires development/qualification profile");
 #endif
     }

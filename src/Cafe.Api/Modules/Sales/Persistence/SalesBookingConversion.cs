@@ -8,7 +8,7 @@ public sealed partial class SalesTransactions
     private sealed record BookingPromise(CartLine? CartLine,Guid VariantId,Guid RevisionId,int Quantity,long QuotedTotalCentavos);
     private static async Task RequireBookingNotConverted(Sql s,Guid booking)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_booking_conversion WHERE branch_id=@b AND booking_id=@id)",r=>r.GetBoolean(0),("id",Id(booking))),"Booking already converted; manage the linked sale through original sale authorities");
 #else
         await Task.CompletedTask;

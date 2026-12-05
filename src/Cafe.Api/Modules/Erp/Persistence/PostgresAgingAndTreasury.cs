@@ -20,7 +20,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void AgingAndTreasuryEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Aging due dates and treasury methods require development/qualification profile");
 #endif
     }

@@ -14,7 +14,7 @@ public sealed partial class SalesTransactions
 {
     private static void BookingDepositsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Booking deposits require development/qualification profile");
 #endif
     }

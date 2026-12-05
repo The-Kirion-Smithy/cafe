@@ -48,7 +48,7 @@ public sealed partial class SalesTransactions
 {
     private static void ShiftClosePrintingEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Shift-close thermal summaries and printing require development/qualification profile");
 #endif
     }
@@ -67,7 +67,7 @@ public sealed partial class SalesTransactions
 
     private static async Task CreateShiftCloseSummaryAndPrintJobAsync(PlatformWork w,Sql s,Shift sh,Count count,Guid? manager,Guid closeSourceId,string closeReason,CancellationToken t)
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         await Task.CompletedTask;
 #else
         var meta=await s.One("""

@@ -193,7 +193,7 @@ public sealed partial class PostgresErpTransactions
                 ("id",c.DocumentId),("customer",c.CustomerId),("amount",c.AmountCentavos),("source",c.SourceId),("journal",journal),("day",c.BusinessDate));
             await s.Changed("INSERT INTO erp_credit_invoice(branch_id,document_id,customer_id,normalized_reference,approval_id,policy_version,reason) VALUES(@branch,@id,@customer,@reference,@approval,@version,@reason)",
                 ("id",c.DocumentId),("customer",c.CustomerId),("reference",c.Reference),("approval",c.ApprovalId),("version",c.ExpectedPolicyVersion),("reason",c.Reason));
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             if(usedException is Guid exId)
                 await s.Changed("INSERT INTO erp_overdue_exception_use(branch_id,exception_id,document_id,actor) VALUES(@branch,@ex,@doc,@actor)",
                     ("ex",exId),("doc",c.DocumentId),("actor",s.Actor));

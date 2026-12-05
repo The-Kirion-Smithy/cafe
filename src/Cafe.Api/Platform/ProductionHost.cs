@@ -5,7 +5,7 @@ public static class ProductionHost
 {
  public static void Configure(WebApplicationBuilder builder)
  {
-#if !CAFE_QUALIFICATION_HOST
+#if !CAFE_QUALIFICATION_HOST && !CAFE_OPERATIONAL_BUSINESS
   if(builder.Configuration["CAFE_HOST_MODE"]!="production")return;
   var origin=builder.Configuration["CAFE_PUBLIC_ORIGIN"];
   if(!Uri.TryCreate(origin,UriKind.Absolute,out var u)||u.Scheme!="https"||u.AbsolutePath!="/"||u.Query!=""||u.Fragment!=""||u.UserInfo!="")throw new InvalidOperationException("Explicit HTTPS origin required");
@@ -17,7 +17,7 @@ public static class ProductionHost
  }
  public static void Use(WebApplication app)
  {
-#if !CAFE_QUALIFICATION_HOST
+#if !CAFE_QUALIFICATION_HOST && !CAFE_OPERATIONAL_BUSINESS
   var production=app.Configuration["CAFE_HOST_MODE"]=="production";
   var origin=production?new Uri(app.Configuration["CAFE_PUBLIC_ORIGIN"]!):null;
   app.Use(async(context,next)=>{

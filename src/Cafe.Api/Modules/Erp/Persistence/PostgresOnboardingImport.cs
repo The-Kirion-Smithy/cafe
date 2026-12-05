@@ -25,7 +25,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void OnboardingImportEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Onboarding CSV import requires development/qualification profile");
 #endif
     }

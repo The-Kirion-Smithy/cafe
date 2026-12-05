@@ -63,7 +63,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void ArApGovernanceEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Assisted AP/AR allocation, party credit terms and balance adjustments require development/qualification profile");
 #endif
     }
@@ -457,7 +457,7 @@ public sealed partial class PostgresErpTransactions
     private static async Task<Guid?> CheckCustomerTermsAndOverdue(
         Sql s, Guid customerId, Guid documentId, Guid requesterId, long amountCentavos, DateOnly businessDate)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var terms = await s.Read("""
             SELECT credit_limit_centavos, payment_terms_days, grace_period_days, block_on_overdue
             FROM erp_party_credit_terms t

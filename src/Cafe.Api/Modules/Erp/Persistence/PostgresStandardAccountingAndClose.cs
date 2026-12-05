@@ -83,7 +83,7 @@ public sealed partial class PostgresErpTransactions
 
     private static void StandardAccountingEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Standard cafe accounting and monthly period close require development/qualification profile");
 #endif
     }

@@ -100,7 +100,7 @@ public sealed partial class SalesTransactions
 
     private static async Task<long> ResolveScheduledUnitPrice(Sql s, Guid variantId, string channel, DateOnly day, long catalogDefault)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var rows = await s.Read("""
             SELECT unit_centavos FROM sales_price_schedule
             WHERE branch_id=@b AND variant_id=@var AND enabled
@@ -412,7 +412,7 @@ public sealed partial class SalesTransactions
                 x => x.GetDecimal(0), ("cust", c.CustomerId));
             Must(outstanding + remaining <= erpPol.Limit, "Approved customer credit limit exceeded");
 
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             Guid? usedOverdueEx = null;
             var custTerms = await s.Read("""
                 SELECT credit_limit_centavos, payment_terms_days, grace_period_days, block_on_overdue
@@ -466,7 +466,7 @@ public sealed partial class SalesTransactions
                 ("doc", c.ArDocumentId), ("cust", c.CustomerId), ("amt", remaining), ("source", c.SourceId), ("j", journalId), ("day", sh.Day));
             await s.Change("INSERT INTO sales_credit_prep_entitlement(branch_id,entitlement_id,sale_id,customer_id,policy_revision_id,ar_document_id,ar_journal_id,authorized_amount_centavos,requested_by,approved_by,reason,source_id) VALUES(@b,@id,@sale,@cust,@pol,@doc,@j,@amt,@req,@actor,@reason,@source)",
                 ("id", c.EntitlementId), ("sale", o.Id), ("cust", c.CustomerId), ("pol", pol.Rev), ("doc", c.ArDocumentId), ("j", journalId), ("amt", remaining), ("req", sh.Cashier), ("actor", s.Actor), ("reason", reason), ("source", c.SourceId));
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             if (usedOverdueEx is Guid exId)
                 await s.Change("INSERT INTO erp_overdue_exception_use(branch_id,exception_id,document_id,actor) VALUES(@b,@ex,@doc,@actor)",
                     ("ex", exId), ("doc", c.ArDocumentId), ("actor", s.Actor));
@@ -490,7 +490,7 @@ public sealed partial class SalesTransactions
 
     private static async Task<bool> HasCreditPrepEntitlement(Sql s, Order o, long paid)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         long remaining = checked(o.Bill.Total - paid);
         if (remaining <= 0) return false;
         return await s.One("""

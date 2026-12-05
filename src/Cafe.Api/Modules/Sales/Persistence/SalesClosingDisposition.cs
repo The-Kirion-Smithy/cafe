@@ -143,7 +143,7 @@ public sealed partial class SalesTransactions
 
     private static async Task RequireDiscrepancyInvestigationIfSignificant(Sql s,Shift sh,Count count)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         long absVariance=Math.Abs(checked(count.Actual-count.Expected));
         if(absVariance==0)return;
         var policies=await s.Read("SELECT p.investigation_threshold_centavos,p.enabled FROM sales_discrepancy_policy p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_discrepancy_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
@@ -161,7 +161,7 @@ public sealed partial class SalesTransactions
 
     private static async Task<Guid?> RequireClosingDisposition(Sql s,Shift sh,Count count)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var policies=await s.Read("SELECT p.revision_id,p.enabled,p.mode,p.retained_float_centavos FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
             x=>(Revision:x.GetGuid(0),Enabled:x.GetBoolean(1),Mode:x.GetString(2),Retained:x.GetInt64(3)),("drawer",sh.Drawer));
         Must(policies.Count<=1,"Ambiguous closing disposition policy");

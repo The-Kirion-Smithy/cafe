@@ -25,7 +25,7 @@ public sealed partial class SalesTransactions
     }
     private static void BookingStockEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Booking stock is development/qualification only");
 #endif
     }
@@ -70,7 +70,7 @@ public sealed partial class SalesTransactions
     private static async Task RequireBookingStockReleased(Sql s,Guid booking)
     {
         await RequireBookingNotConverted(s,booking);
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_booking_stock c LEFT JOIN sales_booking_stock_release r USING(branch_id,commitment_id) WHERE c.branch_id=@b AND c.booking_id=@id AND r.commitment_id IS NULL)",x=>x.GetBoolean(0),("id",booking)),"Release existing booking stock before changing its promise");
 #else
         await Task.CompletedTask;
@@ -78,7 +78,7 @@ public sealed partial class SalesTransactions
     }
     private async Task ReleaseBookingStockCore(PlatformWork w,Sql s,Guid booking,Guid source,string reason,CancellationToken ct)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var active=await s.Read("SELECT c.commitment_id FROM sales_booking_stock c LEFT JOIN sales_booking_stock_release r USING(branch_id,commitment_id) WHERE c.branch_id=@b AND c.booking_id=@id AND r.commitment_id IS NULL ORDER BY c.commitment_id",x=>x.GetGuid(0),("id",booking));
         Must(active.Count<=1,"Ambiguous booking commitment");
         foreach(var id in active)

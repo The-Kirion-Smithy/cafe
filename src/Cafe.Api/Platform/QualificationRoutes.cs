@@ -1,4 +1,4 @@
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -100,7 +100,7 @@ public static class QualificationRoutes
    return result;
   },ct)));
 #endif
-#if CAFE_ERP_WORKSPACE && CAFE_OPERATIONAL_STAGING
+#if CAFE_ERP_WORKSPACE && (CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS)
   ErpWorkspace.MapOperational(e);
 #elif CAFE_ERP_WORKSPACE && CAFE_QUALIFICATION_BUSINESS
   ErpWorkspace.MapQualification(e);

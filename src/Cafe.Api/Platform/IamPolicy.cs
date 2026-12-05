@@ -10,7 +10,7 @@ public static class IamPolicy
  new("platform","outbox.read"),
 #endif
  new("platform","device.pair"),new("iam","admin"),
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  new("people","employee.read"),new("people","employee.manage"),new("people","attendance.self"),new("people","attendance.manage"),new("people","attendance.approve"),new("people","incident.read"),new("people","incident.write"),
  new("documents","read"),new("documents","issue"),new("documents","void"),new("documents","reprint"),
 #endif
@@ -27,13 +27,13 @@ public static class IamPolicy
  new("sales","delivery-rates.read"),new("sales","delivery-rate-publish"),new("sales","delivery-rate-disable"),new("sales","confirm-delivery"),new("sales","delivery-assign"),new("sales","delivery-dispatch"),new("sales","delivery-deliver"),new("sales","delivery-fail"),new("sales","delivery.read"),
  new("sales","booking-resources.read"),new("sales","booking.read"),new("sales","booking-resource-save"),new("sales","booking-reserve"),new("sales","booking-revise"),new("sales","booking-cancel"),
 #endif
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE && CAFE_SALES_CART
+#if ((CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE && CAFE_SALES_CART
  new("sales","confirm-cart"),new("sales","evidence-submit"),new("sales","evidence-resolve"),new("sales","approve-cash-operation"),new("sales","drawer-operation-intent"),new("sales","drawer-operation-complete"),new("sales","drawer-operation-cancel"),
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  new("sales","recipe.manage"),
 #endif
 #endif
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE
+#if ((CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE
  new("sales","menu.read"),new("sales","shift.read"),new("sales","orders.read"),new("sales","kitchen.read"),new("sales","report.read"),new("sales","register.manage"),new("sales","open"),new("sales","confirm"),new("sales","cash-intent"),new("sales","cash-complete"),
  new("sales","kitchen-ack"),new("sales","prepare"),new("sales","ready"),new("sales","fulfill"),
  new("sales","blind-view"),new("sales","count"),new("sales","close-review"),new("sales","approve-close"),new("sales","close"),
@@ -42,14 +42,14 @@ public static class IamPolicy
 #endif
 #if CAFE_ERP_FINANCE
  new("erp","approve_finance"),
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  new("erp","ar_originate"),
 #endif
 #endif
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_WORKSPACE
+#if ((CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_WORKSPACE
  new("sales","menu_read"),new("erp","stock_read"),new("erp","stock_manage"),new("erp","stock_setup"),new("erp","catalog_read"),new("erp","catalog_write"),new("erp","party_read"),new("erp","party_write"),new("erp","procurement_read"),new("erp","finance_read"),new("erp","journal_read"),
 #endif
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
+#if ((CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
  new("erp","execute"),
 new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_order"),new("erp","purchase_receive"),new("erp","ap_invoice"),new("erp","settle_document"),
 #endif
@@ -66,7 +66,7 @@ new("erp","approve_purchase"),new("erp","purchase_request"),new("erp","purchase_
    return await (from a in db.RoleAssignments from p in db.RolePermissions
     where a.ActorId==actor && a.BranchId==branch && p.BranchId==branch && p.RoleId==a.RoleId && p.Feature==feature && p.Action==action select p).AnyAsync(ct);
   }
-#if CAFE_OPERATIONAL_STAGING
+#if CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS
   if(user is null)return false;
 #else
   if(user is null) return await db.Grants.AnyAsync(g=>g.ActorId==actor && g.BranchId==branch && g.Feature==feature && g.Action==action,ct);

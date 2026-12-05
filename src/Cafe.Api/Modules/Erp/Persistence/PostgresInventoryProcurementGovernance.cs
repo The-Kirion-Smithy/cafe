@@ -60,7 +60,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void GovernanceEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Inventory and procurement governance requires development/qualification profile");
 #endif
     }
@@ -122,7 +122,7 @@ public sealed partial class PostgresErpTransactions
 
     private static async Task RequireStockDiscrepancyInvestigationIfSignificant(Sql s, Guid requestId, string kind, decimal qtyDelta, long costCentavos, Guid requester)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         if (kind is not ("count" or "waste")) return;
         var pol = await s.Read("""
             SELECT p.investigation_qty,p.investigation_centavos,p.enabled
@@ -142,7 +142,7 @@ public sealed partial class PostgresErpTransactions
 
     private static async Task EnsureNotFrozenByCycleCount(Sql s, StockKey key, string kind)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         if (kind == "count") return;
         if (await s.One("""
             SELECT EXISTS(

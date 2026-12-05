@@ -1,4 +1,4 @@
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_SALES_MODULE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS) && CAFE_SALES_MODULE
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -86,7 +86,7 @@ public static class OperatorProjections
     """,t),ct));
 
  }
-#if CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  public static void Map(RouteGroupBuilder s)
  {
   MapFirstSlice(s);
@@ -106,7 +106,7 @@ public static class OperatorProjections
   s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
    var scope=await a.RequireAsync(session,branchId,"sales","register.manage",ct);if(scope is null)return Results.Forbid();
-#if CAFE_OPERATIONAL_STAGING
+#if CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS
    var terminal=command.TerminalId;
    if(drawerId==Guid.Empty||terminal==Guid.Empty)return Results.BadRequest();
 #else

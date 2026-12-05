@@ -81,7 +81,7 @@ public sealed partial class SalesTransactions
 
     private static async Task<OpeningPolicy?> RequireOpeningFunding(Sql s,OpenDrawer c)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var policies=await s.Read("SELECT p.revision_id,p.amount_centavos,p.enabled,p.funding_mode,p.allow_additional_funding FROM sales_opening_float_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND NOT EXISTS(SELECT 1 FROM sales_opening_float_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id) FOR SHARE OF p",
             x=>new OpeningPolicy(x.GetGuid(0),x.GetInt64(1),x.GetBoolean(2),x.GetString(3),x.GetBoolean(4)),("drawer",c.DrawerId));
         Must(policies.Count<=1,"Ambiguous opening float policy");
@@ -138,7 +138,7 @@ public sealed partial class SalesTransactions
 
     private static async Task RecordOpeningFunding(Sql s,OpenDrawer c,OpeningPolicy? policy)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         if(policy is not null)
         {
             await s.Change("INSERT INTO sales_opening_funding(branch_id,shift_id,policy_revision_id,drawer_id,counted_centavos,evidence_reference,actor,transfer_id,additional_funding_id) VALUES(@b,@shift,@policy,@drawer,@count,@evidence,@actor,@transfer,@add)",

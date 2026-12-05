@@ -10,7 +10,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void PurchasingUnitsEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Purchasing units require separately qualified development profile");
 #endif
     }

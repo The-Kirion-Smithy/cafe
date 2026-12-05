@@ -213,7 +213,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     private static async Task<bool> IsNonStockService(Sql s,Guid variant)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var rows=await s.Read("SELECT strategy FROM sales_variant_stock_strategy p WHERE p.branch_id=@b AND p.variant_id=@id AND NOT EXISTS(SELECT 1 FROM sales_variant_stock_strategy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",r=>r.GetString(0),("id",variant));
         return rows.Count==1&&rows[0]=="non_stock_service";
 #else
@@ -222,7 +222,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     }
     private static async Task<bool> HasStockReservation(Sql s,Guid sale)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         return await s.One("SELECT EXISTS(SELECT 1 FROM erp_reservation_order WHERE branch_id=@b AND order_id=@id)",r=>r.GetBoolean(0),("id",sale));
 #else
         await Task.CompletedTask;return true;
@@ -415,7 +415,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         if(count.Expected!=count.Actual){await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
         else Must(c.ApprovalId is null,"Unexpected approval");
         await RecordDailyExpenseHandovers(s,sh,count,c.DailyExpenseHandovers,r.SourceId);
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var disposition=await RequireClosingDisposition(s,sh,count);
         await s.Change("INSERT INTO sales_close(branch_id,shift_id,count_version,closed_at,approved_by,disposition_policy_revision_id) VALUES(@b,@id,@v,now(),@manager,@disposition)",("id",sh.Id),("v",count.Version),("manager",manager),("disposition",disposition));
 #else

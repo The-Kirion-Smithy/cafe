@@ -13,7 +13,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void NonStockAndPoliciesEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Non-stock strategy and branch policy configuration require development/qualification profile");
 #endif
     }

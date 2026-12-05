@@ -76,7 +76,7 @@ public sealed partial class PostgresErpTransactions
             await s.Changed("INSERT INTO erp_purchase_order(branch_id,order_id,request_id,supplier_id,location_id,item_id,ordered_qty,total_centavos,received_qty,received_centavos,version,source_id,actor,created_at) VALUES(@branch,@id,@pr,@supplier,@location,@item,@q,@cost,0,0,0,@source,@actor,now())",
                 ("id",c.OrderId),("pr",c.RequestId),("supplier",pr.Supplier),("location",pr.Key.LocationId),("item",pr.Key.ItemId),("q",pr.Quantity),("cost",c.AgreedTotalCentavos),("source",c.SourceId),("actor",s.Actor));
             await s.Changed("UPDATE erp_purchase_request SET state='ordered',version=version+1 WHERE branch_id=@branch AND request_id=@id AND version=@version",("id",c.RequestId),("version",c.ExpectedRequestVersion));
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             await s.Run("INSERT INTO erp_purchasing_unit_use(branch_id,source_id,document_id,kind,item_id,revision_id,entered_quantity,base_quantity) SELECT branch_id,@source,@order,'order',item_id,revision_id,entered_quantity,base_quantity FROM erp_purchasing_unit_use WHERE branch_id=@branch AND document_id=@request AND kind='request'",("source",c.SourceId),("order",c.OrderId),("request",c.RequestId));
 #endif
             return Document();

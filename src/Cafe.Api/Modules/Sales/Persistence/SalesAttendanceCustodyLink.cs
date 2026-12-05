@@ -15,7 +15,7 @@ public sealed partial class SalesTransactions
 {
     private static async Task RecordShiftAttendanceLink(Sql s, Guid shiftId)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var emp = await s.Read("""
             SELECT e.employee_id,
               (SELECT a.attendance_id FROM platform_attendance a

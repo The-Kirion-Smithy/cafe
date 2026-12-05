@@ -6,7 +6,7 @@ public sealed partial class PostgresErpTransactions
     public async Task<Guid> PostBookingDepositJournalAsync(PlatformWork w,Guid sourceId,Guid subjectId,string postingType,
         long amountCentavos,DateOnly businessDate,Guid? approverId,string reason,CancellationToken ct)
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Booking deposit posting requires development/qualification profile");
 #else
         if(postingType is not ("booking_deposit_receive" or "booking_deposit_apply" or "booking_deposit_refund"))

@@ -4,10 +4,17 @@ using Cafe.Api.Platform;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate" && a != "--bootstrap-owner").ToArray());
+#if CAFE_OPERATIONAL_BUSINESS
+// The schema is compiled separately from qualification, but the operational
+// host must not accept traffic until its route and privilege contracts exist.
+if (!args.Contains("--migrate") && !args.Contains("--bootstrap-owner") && !args.Contains("--inspect-contract"))
+ throw new InvalidOperationException("Operational business host is not yet admitted: route and database privilege contracts are required.");
+#endif
 var connection = builder.Configuration.GetConnectionString("Cafe") ?? throw new InvalidOperationException("ConnectionStrings:Cafe required");
 QualificationHost.Configure(builder,connection);
 OperationalStage.Configure(builder,connection,args);
 ProductionHost.Configure(builder);
+OperationalHost.Configure(builder,args);
 builder.Services.AddDbContext<CafeDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddScoped<IBranchAccess,BranchAccess>();
 builder.Services.AddScoped<IPlatformTransactions,PlatformTransactions>();
@@ -30,12 +37,13 @@ modules.Add(new Cafe.Api.Modules.Sales.SalesModule());
 #endif
 // Only internal service registration. Business routes remain disabled until explicit qualification.
 foreach(var module in modules) module.Register(builder.Services);
-#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING) && CAFE_ERP_MODULE
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS) && CAFE_ERP_MODULE
 builder.Services.AddScoped<Cafe.Api.Modules.Erp.IErpProcurement,Cafe.Api.Modules.Erp.PostgresErpTransactions>();
 #endif
 var app = builder.Build();
 app.UseExceptionHandler();
 ProductionHost.Use(app);
+OperationalHost.Use(app);
 OperationalStage.Use(app);
 QualificationHost.StaticWeb(app);
 app.UseAuthentication();
@@ -105,6 +113,18 @@ OperationalStage.VerifyRoutes(app);
 // Ordinary binary has no operational endpoints, even when modules are present.
 #if CAFE_QUALIFICATION_BUSINESS
 QualificationRoutes.Map(api);
+#endif
+#if CAFE_OPERATIONAL_BUSINESS
+QualificationRoutes.MapBusiness(api.MapGroup("/business/branches/{branchId:guid}").RequireAuthorization());
+if (args.Contains("--inspect-contract"))
+{
+ var routes = ((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)app).DataSources
+  .SelectMany(source => source.Endpoints).OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+  .SelectMany(endpoint => (endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods ?? [])
+   .Select(method => new { method, path = endpoint.RoutePattern.RawText }));
+ Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(routes.OrderBy(route => route.path).ThenBy(route => route.method)));
+ return;
+}
 #endif
 // Do not call module.Map until each authorized route and feature has passed integrated qualification.
 app.Run();

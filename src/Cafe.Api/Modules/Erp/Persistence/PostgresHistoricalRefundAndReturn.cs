@@ -41,7 +41,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void HistoricalRefundEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Historical refunds and return recovery require development/qualification profile");
 #endif
     }

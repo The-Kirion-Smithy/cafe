@@ -10,7 +10,7 @@ public sealed partial class PostgresErpTransactions
 {
     private static void ReplenishmentEnabled()
     {
-#if !CAFE_QUALIFICATION_BUSINESS
+#if !(CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         throw new InvalidOperationException("Replenishment policy requires development/qualification profile");
 #endif
     }

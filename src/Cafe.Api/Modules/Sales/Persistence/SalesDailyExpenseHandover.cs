@@ -40,7 +40,7 @@ public sealed partial class SalesTransactions
 
     private static async Task RecordDailyExpenseHandovers(Sql s,Shift sh,Count count,IReadOnlyList<Guid>? listed,Guid closeSource)
     {
-#if CAFE_QUALIFICATION_BUSINESS
+#if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var obligations=await s.Read("""
             SELECT r.request_id FROM sales_expense_request r
             WHERE r.branch_id=@b AND r.shift_id=@shift AND r.schedule_revision_id IS NOT NULL
