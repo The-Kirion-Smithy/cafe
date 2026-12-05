@@ -26,6 +26,10 @@ public sealed record HistoricalRefundRow(
 
 public sealed record TenderCapacity(Guid TenderId, Guid OriginalJournalId, string Kind, string Channel, long RemainingCentavos);
 public sealed record PlannedRefundAllocation(Guid TenderId, Guid OriginalJournalId, string Kind, string Channel, long AllocatedCentavos);
+public sealed record HistoricalRefundCandidateTender(Guid TenderId, string Kind, string Channel, long RemainingCentavos);
+public sealed record HistoricalRefundCandidateRow(
+    Guid SaleId, Guid ShiftId, DateOnly BusinessDate, string State, long TotalCentavos,
+    long RefundableCentavos, IReadOnlyList<HistoricalRefundCandidateTender> Tenders);
 
 public sealed record RecordReturnRecovery(
     Guid SourceId, Guid RecoveryId, Guid ApprovalId, Guid SaleId, Guid OriginalMovementId, long ExpectedStockVersion,
@@ -424,6 +428,45 @@ public sealed partial class PostgresErpTransactions
 
             return new ErpResult(effects, journalId, restoredCost);
         }, ct);
+    }
+
+    public async Task<List<HistoricalRefundCandidateRow>> HistoricalRefundCandidatesAsync(PlatformWork w, int limit, int offset, CancellationToken ct)
+    {
+        HistoricalRefundEnabled(); Scope(w, "finance_read");
+        var s = new Sql(w, ct);
+        var orders = await s.Read("""
+            SELECT o.sale_id, o.shift_id, sh.business_date, o.state,
+              COALESCE((SELECT sum(t.applied_centavos) FROM sales_tender t
+                        WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed' AND t.kind IN ('Cash','ManualClearing')), 0)
+            FROM sales_order o
+            JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+            WHERE o.branch_id=@branch AND o.state IN ('Fulfilled','Ready','Preparing','Confirmed')
+              AND EXISTS (
+                SELECT 1 FROM sales_tender t
+                WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed' AND t.kind IN ('Cash','ManualClearing')
+              )
+            ORDER BY sh.business_date DESC, o.sale_id DESC LIMIT @limit OFFSET @offset
+            """, r => (SaleId: r.GetGuid(0), ShiftId: r.GetGuid(1), Day: Day(r, 2), State: r.GetString(3), Total: r.GetInt64(4)),
+            ("limit", Math.Clamp(limit, 1, 200)), ("offset", Math.Max(0, offset)));
+        var result = new List<HistoricalRefundCandidateRow>(orders.Count);
+        foreach (var o in orders)
+        {
+            var tenders = await s.Read("""
+                SELECT t.tender_id, t.kind, CASE WHEN t.kind='Cash' THEN 'CASH' ELSE upper(coalesce(t.channel,'')) END,
+                  t.applied_centavos
+                    - COALESCE((SELECT sum(sr.amount_centavos) FROM sales_reversal sr WHERE sr.branch_id=t.branch_id AND sr.original_tender_id=t.tender_id),0)
+                    - COALESCE((SELECT sum(a.allocated_centavos) FROM erp_historical_refund_allocation a
+                                JOIN erp_historical_refund hr ON hr.branch_id=a.branch_id AND hr.refund_id=a.refund_id
+                                WHERE a.branch_id=t.branch_id AND a.tender_id=t.tender_id AND hr.state<>'Rejected'),0)
+                FROM sales_tender t
+                WHERE t.branch_id=@branch AND t.sale_id=@sale AND t.state='Confirmed' AND t.kind IN ('Cash','ManualClearing')
+                ORDER BY CASE WHEN t.kind='ManualClearing' THEN 0 ELSE 1 END, t.tender_id
+                """, r => new HistoricalRefundCandidateTender(r.GetGuid(0), r.GetString(1), r.GetString(2), Math.Max(0, r.GetInt64(3))), ("sale", o.SaleId));
+            long refundable = tenders.Sum(x => x.RemainingCentavos);
+            if (refundable > 0)
+                result.Add(new HistoricalRefundCandidateRow(o.SaleId, o.ShiftId, o.Day, o.State, o.Total, refundable, tenders.Where(x => x.RemainingCentavos > 0).ToArray()));
+        }
+        return result;
     }
 
     public Task<List<ReturnRecoveryRow>> ReturnRecoveriesAsync(PlatformWork w, Guid? saleId, int limit, int offset, CancellationToken ct)

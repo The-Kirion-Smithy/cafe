@@ -9,13 +9,23 @@ export type Role={roleId:string;name:string;permissions:Permission[]};
 export type Member={actorId:string;username:string;displayName:string;roleId:string|null;isOwner:boolean};
 export type Admin={roles:Role[];members:Member[];features:Feature[];permissionCatalog?:Permission[]};
 export class ApiError extends Error {
- constructor(public status:number){super(({0:'Connection lost or response uncertain. Recheck server state before retrying.',400:'Invalid request. Review the entered values.',401:'Session expired or credentials invalid.',403:'Access denied. Permissions may have changed.',409:'Conflict. Refresh server state before retrying.',429:'Too many attempts. Try again later.'} as Record<number,string>)[status]??'Service unavailable or unexpected response.');}
+ constructor(public status:number,detail?:string){
+  const fallback=({0:'Connection lost or response uncertain. Recheck server state before retrying.',400:'Invalid request. Review the entered values.',401:'Session expired or credentials invalid.',403:'Access denied. Permissions may have changed.',409:'Conflict. Refresh server state before retrying.',429:'Too many attempts. Try again later.'} as Record<number,string>)[status]??'Service unavailable or unexpected response.';
+  const safe=typeof detail==='string'&&detail.trim().length>0&&detail.trim().length<=180?detail.trim():'';
+  super(safe&&(status===400||status===409)?safe:fallback);
+ }
 }
 const root='/api/v1';
 export async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,signal?:AbortSignal):Promise<T>{
  try{
   const response=await fetch(root+path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{}),...(csrf?{'X-CSRF-TOKEN':csrf}:{})},body:body===undefined?undefined:JSON.stringify(body)});
-  if(!response.ok)throw new ApiError(response.status);
+  if(!response.ok){
+   let detail:string|undefined;
+   if(response.headers.get('content-type')?.includes('application/json')){
+    try{const j=await response.json() as {detail?:unknown};if(typeof j?.detail==='string')detail=j.detail;}catch{}
+   }
+   throw new ApiError(response.status,detail);
+  }
   if(response.status===204)return undefined as T;
   if(!response.headers.get('content-type')?.includes('application/json'))throw new ApiError(502);
   return await response.json() as T;

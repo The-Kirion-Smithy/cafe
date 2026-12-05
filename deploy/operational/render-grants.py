@@ -28,6 +28,7 @@ print("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, cafe_operationa
 print("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, cafe_operational_runtime, cafe_backup;")
 print("ALTER FUNCTION public.erp_guard_line() SECURITY DEFINER;")
 print("ALTER FUNCTION public.erp_guard_line() SET search_path TO pg_catalog, public;")
+print("GRANT EXECUTE ON FUNCTION public.platform_effective_attendance_conflict(uuid,uuid,uuid,timestamptz,timestamptz) TO cafe_operational_runtime;")
 print("GRANT USAGE ON SCHEMA public TO cafe_operational_runtime, cafe_backup;")
 print("GRANT SELECT ON ALL TABLES IN SCHEMA public TO cafe_backup;")
 for table in unique(policy["select"]):

@@ -977,7 +977,7 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "paired-terminal",
+      "scope": "named",
       "alsoAllow": [
         {
           "feature": "sales",
@@ -1327,6 +1327,14 @@
       "admitted": true,
       "feature": "erp",
       "action": "settle_document",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-candidates",
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
       "scope": "named"
     },
     {

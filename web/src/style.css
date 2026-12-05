@@ -1064,3 +1064,24 @@ button:active:not(:disabled) { transform: scale(0.98); }
   gap: 8px;
   font-size: 13px;
 }
+
+/* M01 Commercial Frontend Refinement: prevent clipped card tables, align checkboxes, keep header buttons crisp */
+.panel, .operational-grid > *, .thermal-stack > * { min-width: 0; }
+.table-scroll { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+label:has(> input[type="checkbox"]) {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  font-weight: 500;
+  cursor: pointer;
+}
+label:has(> input[type="checkbox"]) > input[type="checkbox"] {
+  width: auto;
+  min-width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+header button, header a { white-space: nowrap; }

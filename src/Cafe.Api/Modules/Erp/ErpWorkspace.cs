@@ -23,13 +23,28 @@ public static class ErpWorkspace
     private static Task<BranchScope?> Access(HttpContext http,IBranchAccess access,Guid branch,string action,CancellationToken ct,string feature="erp")=>
         Guid.TryParse(http.User.FindFirst("session_id")?.Value,out var session)
             ?access.RequireAsync(session,branch,feature,action,ct):Task.FromResult<BranchScope?>(null);
+    private static string? SafeDetail(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return null;
+        var clean = string.Join(' ', message.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+        if (clean.Length == 0 || clean.Length > 180) return null;
+        if (clean.Contains("SQLSTATE", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("SELECT ", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("INSERT ", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("UPDATE ", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("DELETE ", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
+            return null;
+        return clean;
+    }
+
     private static async Task<IResult> Safe(Func<Task<IResult>> action)
     {
         try{return await action();}
         catch(UnauthorizedAccessException){return Results.Forbid();}
-        catch(ArgumentException){return Results.BadRequest(new{code="invalid_command"});}
+        catch(ArgumentException ex){return Results.BadRequest(new{code="invalid_command",detail=SafeDetail(ex.Message)});}
         catch(MutationConflictException){return Results.Conflict(new{code="mutation_conflict"});}
-        catch(InvalidOperationException){return Results.Conflict(new{code="state_conflict"});}
+        catch(InvalidOperationException ex){return Results.Conflict(new{code="state_conflict",detail=SafeDetail(ex.Message)});}
         catch(PostgresException e) when(e.SqlState is "40001" or "40P01" or "23505" or "23503" or "23514" or "P0001"){return Results.Conflict(new{code="transaction_conflict"});}
     }
     #if CAFE_QUALIFICATION_BUSINESS
@@ -290,6 +305,10 @@ public static class ErpWorkspace
         }));
         Write<PrepareMerchantSettlement>(e,"merchant-settlement-prepare","settle_document",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.PrepareMerchantSettlementAsync(w,c,t));
         Write<DecideMerchantSettlement>(e,"merchant-settlement-decide","approve_finance",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.DecideMerchantSettlementAsync(w,c,t));
+        e.MapGet("/historical-refund-candidates",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"finance_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalRefundCandidatesAsync(w,limit??50,offset??0,t),ct));
+        }));
         e.MapGet("/historical-refunds",(Guid branchId,Guid? saleId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"finance_read",ct);
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.HistoricalRefundsAsync(w,saleId,limit??50,offset??0,t),ct));

@@ -65,7 +65,7 @@ export function ShiftCloseThermalPanel({
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
     setSummaries([]);setJobs([]);setConfigs([]);
-    if (operationalBuild || !canReadJobs) return;
+    if (!canReadJobs) return;
     setLoading(true);
     setLoadError('');
     try {
@@ -111,7 +111,7 @@ export function ShiftCloseThermalPanel({
     }
   }, [jobs, configs, loading, busy, nativeBusy, nativeAvailable, terminalId, canWritePrint, branch]);
 
-  if (operationalBuild) return null;
+  // Software print queue renders in operational mode; native hardware auto-dispatch remains disabled.
 
   function submitPrint(path: string, buildCommand: () => Row) {
     setLoadError('');
@@ -243,7 +243,12 @@ export function ShiftCloseThermalPanel({
       <section className="panel" aria-labelledby="thermal-queue-heading">
         <div className="panel-head">
           <div>
-            <h2 id="thermal-queue-heading">Thermal Print Queue & Recovery</h2>
+            <h2 id="thermal-queue-heading">Software Print Queue & Recovery</h2>
+            {operationalBuild && (
+              <p className="notice" role="status">
+                <strong>Software print queue only:</strong> Physical thermal printer hardware is unqualified and disabled. Use browser receipt preview / PDF for paper output; queued jobs are never marked physically printed automatically.
+              </p>
+            )}
             <p className="muted">
               Original shift-close receipts enqueue automatically on close. Failed jobs can be retried safely; Uncertain jobs require physical paper verification first.
             </p>

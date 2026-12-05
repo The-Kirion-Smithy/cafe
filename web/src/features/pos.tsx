@@ -110,6 +110,9 @@ export function Cashier(c:Context){
  },[orders.data,saleId]);
 
  const s=shift.data;
+ const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','menu.read',false,'sales');
+ const [selectedDiscount,setSelectedDiscount]=useState('');
+ const activeDiscounts=(discountRules.data??[]).filter(r=>r.enabled===true&&r.requiresApproval!==true);
  const reg=registers.data?.find(r=>r.drawerId===drawer);
  const openingPolicy=openingPolicies.data?.find(r=>r.drawerId===drawer);
  const closingPolicy=closingPolicies.data?.find(r=>r.drawerId===s?.drawerId);
@@ -441,20 +444,43 @@ export function Cashier(c:Context){
       <strong>{money(estimate)}</strong>
      </div>
 
+     {activeDiscounts.length>0&&canCart&&(
+      <label>Discount (optional)
+       <select aria-label="Apply discount rule" value={selectedDiscount} onChange={e=>setSelectedDiscount(e.target.value)}>
+        <option value="">No discount</option>
+        {activeDiscounts.map(d=><option key={str(d.ruleId)} value={str(d.ruleId)}>{str(d.code)} · {str(d.name)} ({typeof d.percentageBps==='number'&&d.percentageBps>0?`${(d.percentageBps/100).toFixed(0)}% off`:money(d.fixedCentavos)+' off'})</option>)}
+       </select>
+      </label>
+     )}
      <Btn
       className="primary pos-full-btn"
       disabled={c.busy||!cart.length||s?.state!=='Open'||!canCart}
-      onClick={()=>command('confirm-cart',()=>{
-       for(const line of cart){
-        const current=menu.data?.find(r=>r.variantId===line.variantId);
-        if(!current||current.revisionId!==line.revision||typeof current.availableQuantity!=='number'||line.quantity>current.availableQuantity)throw Error('Refresh menu and revise stale or unavailable lines.');
+      onClick={()=>{
+       const buildLines=()=>{
+        for(const line of cart){
+         const current=menu.data?.find(r=>r.variantId===line.variantId);
+         if(!current||current.revisionId!==line.revision||typeof current.availableQuantity!=='number'||line.quantity>current.availableQuantity)throw Error('Refresh menu and revise stale or unavailable lines.');
+        }
+        return cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}));
+       };
+       if(selectedDiscount){
+        c.run(()=>{
+         const nextSaleId=uid();
+         submittedCart.current=nextSaleId;
+         store(c.scope+'/cart-sale',nextSaleId);
+         return erp('confirm-priced-cart',{custody:custody(),saleId:nextSaleId,lines:buildLines(),channel:'Counter',customerId:null,discountRuleIds:[id(selectedDiscount)],discountApprovalId:null,pricingBusinessDate:null});
+        });
+        setSelectedDiscount('');
+       }else{
+        command('confirm-cart',()=>{
+         const nextSaleId=uid();
+         const body={custody:custody(),saleId:nextSaleId,lines:buildLines()};
+         submittedCart.current=nextSaleId;
+         store(c.scope+'/cart-sale',nextSaleId);
+         return body;
+        });
        }
-       const nextSaleId=uid();
-       const body={custody:custody(),saleId:nextSaleId,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))};
-       submittedCart.current=nextSaleId;
-       store(c.scope+'/cart-sale',nextSaleId);
-       return body;
-      })}
+      }}
      >
       Confirm order{estimate?` · ${money(estimate)}`:''}
      </Btn>
@@ -570,10 +596,13 @@ export function Cashier(c:Context){
             </div>
            )}
            <Input label="Cash received (PHP)" value={received} set={setReceived} inputMode="decimal" placeholder="0.00"/>
+           {receivedCents!==null&&remaining!==null&&remaining>0&&receivedCents<remaining&&(
+            <p className="muted" role="status" style={{margin:0}}>Cash must cover the full remaining balance ({money(remaining)}). For mixed payments, submit GCash / Maya / Bank clearing first.</p>
+           )}
            {changePreview!==null&&<p style={{margin:0}}>Change due preview: <strong>{money(changePreview)}</strong></p>}
            <Btn
             className="primary pos-full-btn"
-            disabled={c.busy||pendingMixed||evidencePending||(canCart&&!tenders.data)||s?.state!=='Open'||!c.grant('sales','cash-intent')||receivedCents===null}
+            disabled={c.busy||pendingMixed||evidencePending||(canCart&&!tenders.data)||s?.state!=='Open'||!c.grant('sales','cash-intent')||receivedCents===null||(remaining!==null&&receivedCents<remaining)}
             onClick={()=>command('cash-intent',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),exchangeId:uid(),receivedCentavos:cents(received)}))}
            >
             Record cash payment{remaining?` (${money(remaining)} due)`:''}
@@ -671,7 +700,7 @@ function ShiftObligationHandoverPanel({c,shift}:{c:Context;shift:Row|null|undefi
  const [kind,setKind]=useState<'ParkedDraft'|'TableOccupancy'>('ParkedDraft'),[refId,setRefId]=useState(''),[notes,setNotes]=useState('');
  if(!qualification||!c.grant('sales','shift.read'))return null;
  const choices=kind==='ParkedDraft'?(drafts.data??[]).map(d=>({id:id(d.draftId),label:`${str(d.channel)} · ${str(d.tableLabel||'No table')} · ${str(d.notes||'Parked draft')}`})):(tables.data??[]).filter(t=>t.status==='Occupied').map(t=>({id:id(t.tableId),label:`${str(t.label)} (${str(t.seats)} seats · Occupied)`}));
- return <Panel title="Non-expense shift obligation handover (R04-D06 / R04-D10)"><p className="muted">Hand over active parked drafts or occupied tables cleanly to a successor shift with immutable cashier lineage and duplicate fencing.</p><Freshness q={handovers}/>{shift&&(shift.state==='Open'||shift.state==='Counted')&&c.grant('sales','close')&&<div className="form-stack"><div className="action-row"><label>Obligation kind<select value={kind} onChange={e=>{setKind(e.target.value as 'ParkedDraft'|'TableOccupancy');setRefId('');}}><option value="ParkedDraft">Active parked draft</option><option value="TableOccupancy">Occupied cafe table</option></select></label><label>Select active obligation<select value={refId} onChange={e=>setRefId(e.target.value)}><option value="">Choose obligation…</option>{choices.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label></div><Input label="Handover notes" value={notes} set={setNotes}/><Btn disabled={c.busy||!refId||!notes.trim()} onClick={()=>c.run(()=>erp('shift-obligation-handover',{handoverId:uid(),originShiftId:id(shift.shiftId),obligationKind:kind,obligationRefId:id(refId),notes:notes.trim()}))}>Record shift obligation handover</Btn></div>}{handovers.data?<Table rows={handovers.data} cols={[['obligationKind','Kind'],['originBusinessDate','Origin date'],['state','State'],['notes','Notes']]} action={shift&&shift.state==='Open'&&c.grant('sales','confirm-cart')?r=>r.state==='PendingAssumption'&&r.originShiftId!==shift.shiftId?<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('shift-obligation-assume',{handoverId:id(r.handoverId),successorShiftId:id(shift.shiftId),notes:'Assumed by active successor shift'}))}>Assume obligation</Btn>:null:undefined}/>:<Loading q={handovers}/>}</Panel>;
+ return <Panel title="Shift obligation handover"><p className="muted">Hand over active parked drafts or occupied tables cleanly to a successor shift with immutable cashier lineage and duplicate fencing.</p><Freshness q={handovers}/>{shift&&(shift.state==='Open'||shift.state==='Counted')&&c.grant('sales','close')&&<div className="form-stack"><div className="action-row"><label>Obligation kind<select value={kind} onChange={e=>{setKind(e.target.value as 'ParkedDraft'|'TableOccupancy');setRefId('');}}><option value="ParkedDraft">Active parked draft</option><option value="TableOccupancy">Occupied cafe table</option></select></label><label>Select active obligation<select value={refId} onChange={e=>setRefId(e.target.value)}><option value="">Choose obligation…</option>{choices.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label></div><Input label="Handover notes" value={notes} set={setNotes}/><Btn disabled={c.busy||!refId||!notes.trim()} onClick={()=>c.run(()=>erp('shift-obligation-handover',{handoverId:uid(),originShiftId:id(shift.shiftId),obligationKind:kind,obligationRefId:id(refId),notes:notes.trim()}))}>Record shift obligation handover</Btn></div>}{handovers.data?<Table rows={handovers.data} cols={[['obligationKind','Kind'],['originBusinessDate','Origin date'],['state','State'],['notes','Notes']]} action={shift&&shift.state==='Open'&&c.grant('sales','confirm-cart')?r=>r.state==='PendingAssumption'&&r.originShiftId!==shift.shiftId?<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('shift-obligation-assume',{handoverId:id(r.handoverId),successorShiftId:id(shift.shiftId),notes:'Assumed by active successor shift'}))}>Assume obligation</Btn>:null:undefined}/>:<Loading q={handovers}/>}</Panel>;
 }
 
 function OrderPrintControls({c,order}:{c:Context;order:Row}){
