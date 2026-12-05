@@ -1,5 +1,7 @@
 # Café ERP R1 candidate — Kurt handoff
 
+**Local staging update (2026-12-06):** See [STAGING-RECEIPT.md](STAGING-RECEIPT.md) for the running `verio.local:8443` deployment, the corrected immutable OCI successor digests, initial owner procedure, and field gates. The original OCI archives below are retained for provenance but failed a cold Docker load because their gzip layers were mislabeled. Use the successor archives and digests in the staging receipt for any new installation.
+
 **State:** Release preparation only. BETA and production HOLD. This package uses accepted application source `f2dc29bdaab4d33537ed19a1a53039b7be580451` plus the documented release only delta. The local qualification host was Linux/amd64 Docker 29.8.1. Kurt must verify the destination architecture and Docker/Compose compatibility. No server, DNS, certificate, production key, or client data has been provisioned.
 
 ## Verify and install later, after separate deployment authorization

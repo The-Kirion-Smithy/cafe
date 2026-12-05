@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Convert one docker save image to an OCI image layout archive without rebuilding."""
 import hashlib
+import gzip
 import io
 import json
 import sys
@@ -21,12 +22,19 @@ with tarfile.open(source) as docker_tar:
         return digest
 
     config = docker_tar.extractfile(entry["Config"]).read()
+    diff_ids = json.loads(config)["rootfs"]["diff_ids"]
     config_hash = add(config)
     layers = []
-    for name in entry["Layers"]:
+    if len(diff_ids) != len(entry["Layers"]):
+        raise SystemExit("Layer count does not match config diff IDs")
+    for name, diff_id in zip(entry["Layers"], diff_ids):
         payload = docker_tar.extractfile(name).read()
         digest = add(payload)
-        layers.append({"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": "sha256:" + digest, "size": len(payload)})
+        compressed = payload.startswith(b"\x1f\x8b")
+        uncompressed = gzip.decompress(payload) if compressed else payload
+        if "sha256:" + hashlib.sha256(uncompressed).hexdigest() != diff_id:
+            raise SystemExit("Layer does not match config diff ID: " + name)
+        layers.append({"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip" if compressed else "application/vnd.oci.image.layer.v1.tar", "digest": "sha256:" + digest, "size": len(payload)})
     manifest = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": "sha256:" + config_hash, "size": len(config)}, "layers": layers}, separators=(",", ":")).encode()
     manifest_hash = add(manifest)
     ref_name = destination.name.removesuffix(".oci.tar")
