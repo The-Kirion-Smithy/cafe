@@ -86,17 +86,26 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/aging",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/aging.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/aging.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -109,12 +118,18 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/allocate-assisted",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/allocation-suggestion",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -127,7 +142,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/apply-advance",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -156,12 +174,18 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-receiving-variance",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_purchase",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-return-recovery",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
@@ -174,112 +198,350 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/approve-three-way-exception",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/balance-adjustment-decide",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/balance-adjustment-request",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/balance-adjustments",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-conversions",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking.read",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-convert",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        },
+        {
+          "feature": "erp",
+          "action": "approve_finance"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-deposit-apply",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "approve_finance"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-deposit-record",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-reserve",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "erp",
+          "action": "approve_finance"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-deposit-refund",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-deposits",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "erp",
+          "action": "approve_finance"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-stock",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-revise"
+        },
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/booking-stock",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-reserve",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking-revise"
+        },
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/branch-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "procurement_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/branch-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/branch-policy-history",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "procurement_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-reservation",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-reserve",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-reservation-update",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-revise",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-reservations",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        },
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-table",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-revise",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-table-status",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-table-transfer",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cafe-tables",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "menu.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        },
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -303,7 +565,17 @@
       "admitted": true,
       "feature": "sales",
       "action": "menu.read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -311,12 +583,39 @@
       "admitted": true,
       "feature": "erp",
       "action": "catalog_write",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-daily-expenses",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -324,12 +623,33 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-disposition-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -337,22 +657,67 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-treasury-deposit",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/company-policy-default",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/confirm-priced-cart",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-cash-operation"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -376,27 +741,65 @@
       "admitted": true,
       "feature": "erp",
       "action": "finance_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-authorize",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-entitlements",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -409,27 +812,42 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/customer-receipt-print",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cycle-count-close",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cycle-count-line",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cycle-count-start",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/cycle-counts",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -437,12 +855,21 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/daily-expense-schedule",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -450,82 +877,201 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/direct-purchase",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "purchase_receive",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/disbursement-decision",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/disbursement-record",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/disbursement-request",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/disbursements",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-approval",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-governance",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-governances",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-rule",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-rules",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discrepancy-investigation",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named-independent-manager"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discrepancy-investigations",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named-independent-manager",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discrepancy-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/discrepancy-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/document-due-date",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -538,12 +1084,18 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/drop-recipient-ack",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-allowance",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -551,7 +1103,13 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -559,36 +1117,25 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-category",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-category-risk",
-      "admitted": false
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-category-risks",
-      "admitted": false
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-decision",
-      "admitted": false
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-request",
-      "admitted": false
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-requests",
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
@@ -596,103 +1143,271 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-category-risks",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-decision",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named-independent-manager"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-request",
+      "admitted": true,
+      "feature": "sales",
+      "action": "drawer-operation-complete",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-requests",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/financial-position",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/financial-position.csv",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/financial-position.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/financial-position.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/fiscal-compliance-status",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/general-ledger",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/general-ledger.csv",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/general-ledger.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/general-ledger.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-profitability",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-profitability.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-profitability.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-decide",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-request",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refunds",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        },
+        {
+          "feature": "sales",
+          "action": "orders.read"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-sale-costs",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/income-statement",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/income-statement.csv",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/income-statement.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/income-statement.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -724,7 +1439,17 @@
       "admitted": true,
       "feature": "erp",
       "action": "journal_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-cash-operation"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -732,12 +1457,37 @@
       "admitted": true,
       "feature": "sales",
       "action": "kitchen.read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "report.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/kitchen-ticket-print",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -745,7 +1495,13 @@
       "admitted": true,
       "feature": "erp",
       "action": "journal_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -774,7 +1530,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/match-invoice-three-way",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "ap_invoice",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -790,7 +1549,21 @@
       "admitted": true,
       "feature": "erp",
       "action": "catalog_write",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -798,7 +1571,17 @@
       "admitted": true,
       "feature": "erp",
       "action": "catalog_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -806,7 +1589,21 @@
       "admitted": true,
       "feature": "sales",
       "action": "menu.read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -814,37 +1611,87 @@
       "admitted": true,
       "feature": "erp",
       "action": "catalog_write",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-revise"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-clearing-queue",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-settlement-batches",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-settlement-decide",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-settlement-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-settlement-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/merchant-settlement-prepare",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "settle_document",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -857,22 +1704,66 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/modifier-choices/{variantId:guid}",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "menu.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/modifier-configuration/{variantId:guid}",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "catalog_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking-reserve"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/monthly-period-close",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/monthly-period-closes",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
@@ -896,7 +1787,13 @@
       "admitted": true,
       "feature": "erp",
       "action": "stock_setup",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "party_write"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -904,17 +1801,51 @@
       "admitted": true,
       "feature": "erp",
       "action": "stock_setup",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "party_write"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-additional-funding",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-additional-fundings",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -922,12 +1853,21 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-float-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -935,37 +1875,159 @@
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-document-render",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "orders.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-draft-close",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-draft-park",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-draft-split",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-drafts",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "menu.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/order-prints",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "orders.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -978,7 +2040,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/overdue-exception-approve",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "GET",
@@ -999,22 +2064,60 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-advances",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-credit-terms",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-credit-terms",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-obligations",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -1027,27 +2130,108 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-statement.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/party-statement.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/payroll-working-hours",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/payroll-working-hours.csv",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_setup"
+        },
+        {
+          "feature": "erp",
+          "action": "party_write"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/payroll-working-hours.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_setup"
+        },
+        {
+          "feature": "erp",
+          "action": "party_write"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -1060,32 +2244,112 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/price-schedule",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "catalog_write",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-cash-operation"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/price-schedules",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "catalog_read",
+      "scope": "paired-terminal",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_write"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-cash-operation"
+        },
+        {
+          "feature": "sales",
+          "action": "confirm-cart"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/printer-config",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/printer-configs",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/procurement-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/procurement-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1162,17 +2426,26 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/purchasing-unit",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/purchasing-unit-history",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "procurement_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/purchasing-units",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1185,7 +2458,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/receive-order-variance",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "purchase_receive",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1222,17 +2498,36 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/release-booking-stock",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "booking-revise",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/replenishment",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/replenishment-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1253,22 +2548,44 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/retire-expense-category",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/retire-purchasing-unit",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/return-recoveries",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "orders.read"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/return-recovery",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1284,7 +2601,25 @@
       "admitted": true,
       "feature": "erp",
       "action": "stock_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "orders.read"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -1292,42 +2627,135 @@
       "admitted": true,
       "feature": "erp",
       "action": "stock_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "orders.read"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
+        },
+        {
+          "feature": "erp",
+          "action": "catalog_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-attendance-links",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_setup"
+        },
+        {
+          "feature": "erp",
+          "action": "party_write"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-cash-transfers",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-close-reprint",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-close-summaries",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-obligation-assume",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-obligation-handover",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "close",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/shift-obligation-handovers",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -1335,7 +2763,21 @@
       "admitted": true,
       "feature": "erp",
       "action": "finance_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "journal_read"
+        },
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "sales",
+          "action": "booking.read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -1348,7 +2790,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/statutory-invoice-issue",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -1361,12 +2806,40 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-adjustment-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "procurement_read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "register.manage"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-adjustment-policy",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -1379,7 +2852,10 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-discrepancy-investigation",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
@@ -1392,17 +2868,32 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-lot",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-lot-depletion",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/stock-lots",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -1431,37 +2922,108 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/thermal-print-job-report",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/thermal-print-job-resolve",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/thermal-print-job-retry",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/thermal-print-jobs",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/thermal-test-print",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "register.manage",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        }
+      ]
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/treasury-method",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "approve_finance",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/treasury-methods",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -1469,22 +3031,47 @@
       "admitted": true,
       "feature": "erp",
       "action": "journal_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/trial-balance.csv",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        },
+        {
+          "feature": "erp",
+          "action": "finance_read"
+        }
+      ]
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/trial-balance.pdf",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/trial-balance.xlsx",
-      "admitted": false
+      "admitted": true,
+      "feature": "erp",
+      "action": "journal_read",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -1492,7 +3079,17 @@
       "admitted": true,
       "feature": "erp",
       "action": "catalog_read",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "menu.read"
+        },
+        {
+          "feature": "erp",
+          "action": "stock_read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -1505,12 +3102,18 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/verify-next-shift-transfer",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/withdraw-expense-request",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "drawer-operation-complete",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -1819,17 +3422,26 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-custody-approve",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "delivery-custody-approve",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-custody-resolve",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "delivery-custody-resolve",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/delivery-custody-review",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "delivery-custody-review",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -1930,12 +3542,18 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-recovery-intent/{shiftId:guid}/{operationId:guid}",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "drawer-recovery-review",
+      "scope": "named"
     },
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/drawer-recovery-review",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "drawer-recovery-review",
+      "scope": "named"
     },
     {
       "method": "GET",

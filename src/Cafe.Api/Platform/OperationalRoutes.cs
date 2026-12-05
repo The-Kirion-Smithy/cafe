@@ -9,7 +9,8 @@ namespace Cafe.Api.Platform;
 public static class OperationalRoutes
 {
 #if CAFE_OPERATIONAL_BUSINESS
- private sealed record Rule(string Method,string Path,bool Admitted,string? Feature,string? Action,string? Scope);
+ private sealed record GrantPair(string Feature,string Action);
+ private sealed record Rule(string Method,string Path,bool Admitted,string? Feature,string? Action,string? Scope,GrantPair[]? AlsoAllow);
  private static readonly Lazy<IReadOnlyDictionary<string,Rule>> Rules=new(Load);
  private static string Key(string method,string path)=>method+" "+path.TrimEnd('/');
  private static IReadOnlyDictionary<string,Rule> Load()
@@ -28,11 +29,18 @@ public static class OperationalRoutes
    var feature=entry.TryGetProperty("feature",out var f)?f.GetString():null;
    var action=entry.TryGetProperty("action",out var a)?a.GetString():null;
    var scope=entry.TryGetProperty("scope",out var s)?s.GetString():null;
+   GrantPair[]? alsoAllow=null;
+   if(entry.TryGetProperty("alsoAllow",out var aa))
+   {
+    alsoAllow=aa.EnumerateArray().Select(x=>new GrantPair(x.GetProperty("feature").GetString()??"",x.GetProperty("action").GetString()??"")).ToArray();
+    if(alsoAllow.Any(x=>string.IsNullOrWhiteSpace(x.Feature)||string.IsNullOrWhiteSpace(x.Action)))
+     throw new InvalidOperationException("Invalid alsoAllow entry: "+method+" "+path);
+   }
    if(method is not ("GET" or "POST" or "PUT" or "DELETE")||!path.StartsWith('/')||path.Contains("qualification",StringComparison.OrdinalIgnoreCase)||
       (business&&admitted&&(string.IsNullOrWhiteSpace(feature)||string.IsNullOrWhiteSpace(action)||scope is not ("named" or "owner" or "paired-terminal" or "named-kitchen" or "named-independent-manager")))||
-      (business&&!admitted&&(feature is not null||action is not null||scope is not null)))
+      (business&&!admitted&&(feature is not null||action is not null||scope is not null||alsoAllow is not null)))
     throw new InvalidOperationException("Invalid operational route policy entry: "+method+" "+path);
-   if(!result.TryAdd(Key(method,path),new(method,path,admitted,feature,action,scope)))
+   if(!result.TryAdd(Key(method,path),new(method,path,admitted,feature,action,scope,alsoAllow)))
     throw new InvalidOperationException("Duplicate operational route policy entry: "+method+" "+path);
   }
   return result;
@@ -70,6 +78,14 @@ public static class OperationalRoutes
    {context.Response.StatusCode=404;return;}
    var access=context.RequestServices.GetRequiredService<IBranchAccess>();
    var scope=await access.RequireAsync(session,branch,rule.Feature!,rule.Action!,context.RequestAborted);
+   if(scope is null&&rule.AlsoAllow is not null)
+   {
+    foreach(var alt in rule.AlsoAllow)
+    {
+     scope=await access.RequireAsync(session,branch,alt.Feature,alt.Action,context.RequestAborted);
+     if(scope is not null)break;
+    }
+   }
    if(scope is null){context.Response.StatusCode=403;return;}
    if(rule.Scope=="owner")
    {
