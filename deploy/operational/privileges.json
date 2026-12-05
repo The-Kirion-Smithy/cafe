@@ -81,7 +81,18 @@
     "erp_setup_draft",
     "erp_standard_accounting_setup",
     "sales_menu_label",
-    "sales_variant_stock_strategy"
+    "sales_variant_stock_strategy",
+    "sales_daily_expense_schedule",
+    "sales_opening_float_policy",
+    "sales_expense_allowance",
+    "sales_expense_category",
+    "sales_closing_disposition_policy",
+    "sales_daily_expense_handover",
+    "sales_drop_recipient_ack",
+    "sales_expense_category_retirement",
+    "sales_expense_request",
+    "sales_expense_category_policy",
+    "sales_expense_decision"
   ],
   "insert": {
     "sessions": [

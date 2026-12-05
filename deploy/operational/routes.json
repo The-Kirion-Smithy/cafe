@@ -321,7 +321,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-disposition-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -331,7 +334,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-drop-queue",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -428,7 +434,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/daily-expense-carry",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -438,7 +447,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/daily-expense-schedules",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -536,12 +548,18 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-allowances",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-categories",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
@@ -571,7 +589,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/expense-requests",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -895,7 +916,10 @@
     {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-float-policies",
-      "admitted": false
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "POST",
