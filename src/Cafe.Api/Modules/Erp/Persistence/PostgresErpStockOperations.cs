@@ -81,7 +81,7 @@ public sealed partial class PostgresErpTransactions
     {
         await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",r=>r.GetGuid(0),("day",c.BusinessDate));
         foreach(var account in new[]{map.Debit,map.Credit}.Distinct().OrderBy(x=>x))
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
     }
 
     public Task<ErpResult> RequestStockOperationAsync(PlatformWork w,RequestStockOperation c,CancellationToken ct)

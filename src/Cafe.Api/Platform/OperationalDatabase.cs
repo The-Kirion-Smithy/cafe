@@ -23,6 +23,7 @@ public static class OperationalDatabase
     AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))
     AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR (c.relname<>'role_permissions' AND has_table_privilege(current_user,c.oid,'DELETE'))))
     AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND left(p.proname,11)='historical_' AND p.proname<>'historical_fence_begin' AND has_function_privilege(current_user,p.oid,'EXECUTE'))
+    AND EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles owner ON owner.oid=p.proowner WHERE n.nspname='public' AND p.proname='erp_guard_line' AND owner.rolname='cafe_migrator' AND p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, public']::text[])
     AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold)) AS "Value"
    """).SingleAsync(ct);
   if(!safe||!await SchemaReadiness.IsReadyAsync(db,ct))

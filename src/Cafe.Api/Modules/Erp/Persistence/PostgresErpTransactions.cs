@@ -179,7 +179,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
     }
 
     private static Task<Mapping> Mapped(Sql s,string kind) => s.One(
-        "SELECT debit_account_id,credit_account_id FROM erp_posting_map WHERE branch_id=@branch AND posting_type=@kind AND policy_approved FOR SHARE",
+        "SELECT debit_account_id,credit_account_id FROM erp_posting_map WHERE branch_id=@branch AND posting_type=@kind AND policy_approved",
         r=>new Mapping(r.GetGuid(0),r.GetGuid(1)),("kind",kind));
     private static async Task<Guid> Journal(Sql s, Guid source, Guid subject, string kind, DateOnly date,
         IReadOnlyList<JournalLine> lines, Guid? original=null, Guid? approval=null, Guid? approver=null, string reason="")
@@ -188,7 +188,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
             r=>r.GetGuid(0),("day",date));
         var frozen = JournalRules.Validate(lines,true);
         foreach (var account in frozen.Select(x=>x.AccountId).Distinct().OrderBy(x=>x))
-            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+            await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
         var id=Guid.NewGuid();
         await s.Changed("INSERT INTO erp_journal(branch_id,journal_id,period_id,source_event_id,subject_id,posting_type,business_date,actor,created_at,reversal_of,approval_id,approved_by,reason) VALUES(@branch,@id,@period,@source,@subject,@kind,@day,@actor,now(),@original,@approval,@approver,@reason)",
             ("id",id),("period",period),("source",source),("subject",subject),("kind",kind),("day",date),("actor",s.Actor),("original",original),("approval",approval),("approver",approver),("reason",reason));
@@ -210,7 +210,7 @@ public sealed partial class PostgresErpTransactions : IErpTransactions, IErpProc
         {
             await s.One("SELECT period_id FROM erp_period WHERE branch_id=@branch AND @day BETWEEN start_date AND end_date AND NOT locked FOR UPDATE",r=>r.GetGuid(0),("day",day));
             foreach(var account in new[]{map.Debit,map.Credit}.OrderBy(x=>x))
-                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active FOR SHARE",r=>r.GetGuid(0),("id",account));
+                await s.One("SELECT account_id FROM erp_account WHERE branch_id=@branch AND account_id=@id AND active",r=>r.GetGuid(0),("id",account));
             return null;
         }
         return await Journal(s,source,subject,kind,day,Pair(map,amount));

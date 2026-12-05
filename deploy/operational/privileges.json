@@ -953,6 +953,10 @@
       "units_per_item",
       "enabled",
       "recipe_version_id"
+    ],
+    "erp_period": [
+      "locked",
+      "version"
     ]
   },
   "delete": [
