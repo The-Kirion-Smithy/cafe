@@ -11,8 +11,8 @@ public static class OperationalDatabase
 #if CAFE_OPERATIONAL_BUSINESS
   var expectedMigrations=db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
   var appliedMigrations=(await db.Database.GetAppliedMigrationsAsync(ct)).Order(StringComparer.Ordinal).ToArray();
-  if(expectedMigrations.Length!=59||!expectedMigrations.SequenceEqual(appliedMigrations))
-   throw new InvalidOperationException("Operational migration identities differ from the complete 59-migration source set.");
+  if(expectedMigrations.Length!=60||!expectedMigrations.SequenceEqual(appliedMigrations))
+   throw new InvalidOperationException("Operational migration identities differ from the complete 60-migration source set.");
   var safe=await db.Database.SqlQuery<bool>($"""
    SELECT (current_user='cafe_operational_runtime' AND session_user=current_user
     AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)
@@ -24,7 +24,8 @@ public static class OperationalDatabase
     AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR (c.relname<>'role_permissions' AND has_table_privilege(current_user,c.oid,'DELETE'))))
     AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND left(p.proname,11)='historical_' AND p.proname<>'historical_fence_begin' AND has_function_privilege(current_user,p.oid,'EXECUTE'))
     AND EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace JOIN pg_roles owner ON owner.oid=p.proowner WHERE n.nspname='public' AND p.proname='erp_guard_line' AND owner.rolname='cafe_migrator' AND p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, public']::text[])
-    AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold)) AS "Value"
+    AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold)
+    AND NOT EXISTS(SELECT 1 FROM platform_recovery_event e WHERE NOT EXISTS(SELECT 1 FROM platform_recovery_release r WHERE r.restore_id=e.restore_id AND r.backup_sha256=e.backup_sha256 AND r.reconciliation_sha256=e.reconciliation_sha256 AND r.released_at>=e.restored_at))) AS "Value"
    """).SingleAsync(ct);
   if(!safe||!await SchemaReadiness.IsReadyAsync(db,ct))
    throw new InvalidOperationException("Operational database role, schema, or recovery hold refused startup.");

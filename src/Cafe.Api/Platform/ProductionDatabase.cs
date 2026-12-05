@@ -26,7 +26,7 @@ public static class ProductionDatabase
    """).SingleAsync(ct);
   if(!safe)throw new InvalidOperationException("Production database privilege or recovery gate refused startup.");
   if(!await SchemaReadiness.IsReadyAsync(db,ct))throw new InvalidOperationException("Production schema not ready; run authorized offline migration.");
-  if(await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_hold) AS \"Value\"").SingleAsync(ct))
+  if(await db.Database.SqlQuery<bool>($"SELECT (EXISTS(SELECT 1 FROM platform_recovery_hold) OR EXISTS(SELECT 1 FROM platform_recovery_event e WHERE NOT EXISTS(SELECT 1 FROM platform_recovery_release r WHERE r.restore_id=e.restore_id AND r.backup_sha256=e.backup_sha256 AND r.reconciliation_sha256=e.reconciliation_sha256 AND r.released_at>=e.restored_at))) AS \"Value\"").SingleAsync(ct))
    throw new InvalidOperationException("Production database recovery hold refused startup after privilege and schema verification.");
  }
 }

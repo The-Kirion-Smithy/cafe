@@ -148,12 +148,12 @@ public sealed class CommitAndSchemaTests
   {
    await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
    var allMigrations=db.Database.GetMigrations().ToList();
-   Assert.Equal(59,allMigrations.Count);
+   Assert.Equal(60,allMigrations.Count);
    Assert.Equal("20261130000100_Platform",allMigrations[0]);
    Assert.Equal("20261130002500_RecoveryCanonicalProof",allMigrations[24]);
    Assert.Equal("20261204000100_PurchasingUnits",allMigrations[25]);
-   Assert.Equal("20261205000100_CanonicalVarianceReceipt",allMigrations[^2]);
-   Assert.Equal("20261205003300_ShiftObligationHandover",allMigrations[^1]);
+   Assert.Equal("20261205003300_ShiftObligationHandover",allMigrations[^2]);
+   Assert.Equal("20261206000100_RecoveryReactivation",allMigrations[^1]);
 
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());
@@ -167,7 +167,7 @@ public sealed class CommitAndSchemaTests
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.MigrateAsync();
    Assert.Equal(allMigrations.Count,(await db.Database.GetAppliedMigrationsAsync()).Count());
-   Assert.True(await db.Database.SqlQuery<bool>($"SELECT (to_regclass('erp_receiving_report') IS NOT NULL AND to_regclass('sales_shift_obligation_handover') IS NOT NULL AND to_regclass('erp_monthly_period_close') IS NOT NULL AND to_regprocedure('public.platform_effective_attendance_conflict(uuid,uuid,uuid,timestamptz,timestamptz)') IS NOT NULL) AS \"Value\"").SingleAsync());
+   Assert.True(await db.Database.SqlQuery<bool>($"SELECT (to_regclass('erp_receiving_report') IS NOT NULL AND to_regclass('sales_shift_obligation_handover') IS NOT NULL AND to_regclass('erp_monthly_period_close') IS NOT NULL AND to_regclass('platform_recovery_event') IS NOT NULL AND to_regclass('platform_recovery_release') IS NOT NULL AND to_regprocedure('public.platform_effective_attendance_conflict(uuid,uuid,uuid,timestamptz,timestamptz)') IS NOT NULL) AS \"Value\"").SingleAsync());
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal DISABLE TRIGGER erp_full_reversal");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("ALTER TABLE erp_journal ENABLE TRIGGER erp_full_reversal");
@@ -181,6 +181,66 @@ public sealed class CommitAndSchemaTests
    Assert.True(await SchemaReadiness.IsReadyAsync(db,default));
    await db.Database.ExecuteSqlRawAsync("DROP TABLE sales_ticket");
    Assert.False(await SchemaReadiness.IsReadyAsync(db,default));
+  }
+  finally {await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();}
+ }
+
+ [Fact]
+ public async Task Recovery_reactivation_enforces_immutable_hold_reconciliation_and_replay_fences()
+ {
+  var name="cafe_recovery_"+Guid.NewGuid().ToString("N");
+  await using var admin=new NpgsqlConnection(Connection); await admin.OpenAsync();
+  await using(var create=new NpgsqlCommand("CREATE DATABASE "+name,admin)) await create.ExecuteNonQueryAsync();
+  var cs=new NpgsqlConnectionStringBuilder(Connection){Database=name,Pooling=false}.ConnectionString;
+  try
+  {
+   await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
+   await db.Database.MigrateAsync();
+   var scope=await Seed(db);
+   var ev1=Guid.NewGuid();
+   var sha1=new string('a',64);
+   var recon1=new string('b',64);
+   var hmac1=new string('c',64);
+
+   // 1) Insert restore event while active session still exists -> release refused
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev1},{sha1},'src_db',{name},clock_timestamp(),{recon1},'Cycle 1 restore')");
+   async Task<bool> IsHeld()=>await db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM platform_recovery_event e WHERE NOT EXISTS(SELECT 1 FROM platform_recovery_release r WHERE r.restore_id=e.restore_id AND r.backup_sha256=e.backup_sha256 AND r.reconciliation_sha256=e.reconciliation_sha256 AND r.released_at>=e.restored_at)) AS \"Value\"").SingleAsync();
+   Assert.True(await IsHeld());
+
+   var activeSess=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TA','REF-ACTIVE',{hmac1},clock_timestamp(),'Attempt with active session')"));
+   Assert.Contains("Active pre-restore sessions refuse recovery release",activeSess.MessageText);
+
+   // Revoke sessions cleanly
+   await db.Database.ExecuteSqlRawAsync("UPDATE sessions SET \"Revoked\"=true WHERE NOT \"Revoked\"");
+
+   // 2) Mismatched backup_sha256 / reconciliation_sha256 refused
+   var badDigest=await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{new string('f',64)},{recon1},'TA','REF-BAD-DIGEST',{hmac1},clock_timestamp(),'Mismatch')"));
+   Assert.Contains("Recovery release digest mismatch",badDigest.MessageText);
+
+   // 3) Valid release clears hold
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TA','REF-CYCLE-1',{hmac1},clock_timestamp(),'Verified cycle 1')");
+   Assert.False(await IsHeld());
+
+   // 4) Duplicate release for same restore_id refused
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev1},{sha1},{recon1},'TA','REF-DUP',{hmac1},clock_timestamp(),'Duplicate')"));
+
+   // 5) Immutability triggers block UPDATE/DELETE/TRUNCATE on both tables
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlRawAsync("DELETE FROM platform_recovery_event"));
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlRawAsync("DELETE FROM platform_recovery_release"));
+
+   // 6) Subsequent restore cycle retains history, re-engages hold, and rejects replayed approval_reference
+   var ev2=Guid.NewGuid();
+   var sha2=new string('d',64);
+   var recon2=new string('e',64);
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_event(restore_id,backup_sha256,source_database,target_database,restored_at,reconciliation_sha256,reason) VALUES ({ev2},{sha2},'src_db',{name},clock_timestamp(),{recon2},'Cycle 2 restore')");
+   Assert.True(await IsHeld());
+   await Assert.ThrowsAsync<PostgresException>(()=>db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev2},{sha2},{recon2},'TA','REF-CYCLE-1',{hmac1},clock_timestamp(),'Replayed approval reference')"));
+
+   // Fresh approval reference releases cycle 2 while retaining both cycles in history
+   await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO platform_recovery_release(release_id,restore_id,backup_sha256,reconciliation_sha256,approval_authority,approval_reference,approval_hmac_sha256,released_at,reason) VALUES ({Guid.NewGuid()},{ev2},{sha2},{recon2},'TA','REF-CYCLE-2',{hmac1},clock_timestamp(),'Verified cycle 2')");
+   Assert.False(await IsHeld());
+   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM platform_recovery_event").SingleAsync());
+   Assert.Equal(2,await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM platform_recovery_release").SingleAsync());
   }
   finally {await using var drop=new NpgsqlCommand("DROP DATABASE "+name+" WITH (FORCE)",admin);await drop.ExecuteNonQueryAsync();}
  }

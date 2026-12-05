@@ -77,3 +77,102 @@
   - Add an append-only, immutable `platform_recovery_release` table (referencing `platform_recovery_hold(singleton, backup_sha256)`, with `released_at`, `released_by_actor`, `reconciliation_reference`, `reason`, and `BEFORE UPDATE OR DELETE OR TRUNCATE` `prevent_audit_mutation()` triggers).
   - Add an explicit offline `deploy/database-recovery.sh release` subcommand (requiring `PGUSER=cafe_migrator`, explicit `CAFE_RELEASE_ACK`, matching `backup_sha256`, and verified zero active pre-restore `sessions`/`platform_device` rows) that appends one `platform_recovery_release` row without mutating or deleting `platform_recovery_hold`.
   - Update `OperationalDatabase.VerifyAsync` to accept startup only when either `NOT EXISTS (SELECT 1 FROM platform_recovery_hold)` OR a matching `platform_recovery_release` row exists for the active `platform_recovery_hold.backup_sha256` with `released_at >= restored_at`.
+
+
+---
+
+## M01 Final Recovery Completion (`M01-NX-E02` — Closed, `#7442358873`)
+
+### 1. Implemented Recovery Reactivation Architecture
+- **Migration #60 (`20261206000100_RecoveryReactivation`):** `src/Cafe.Api/Persistence/RecoveryReactivationMigration.cs`
+  - Append-only `platform_recovery_event` (`restore_id`, `backup_sha256`, `source_database`, `target_database`, `restored_at`, `reconciliation_sha256`, `reason`) protected by `platform_recovery_event_immutable` (`BEFORE UPDATE OR DELETE`) and `platform_recovery_event_no_truncate` (`BEFORE TRUNCATE`) triggers invoking `prevent_audit_mutation()`.
+  - Append-only `platform_recovery_release` (`release_id`, `restore_id UNIQUE REFERENCES platform_recovery_event`, `backup_sha256`, `reconciliation_sha256`, `approval_authority`, `approval_reference UNIQUE`, `approval_hmac_sha256`, `released_at`, `reason`) protected by `platform_recovery_release_immutable`, `platform_recovery_release_no_truncate`, and `platform_recovery_release_guard` (`BEFORE INSERT` invoking `platform_recovery_release_check()`).
+  - Database trigger `platform_recovery_release_check()` enforces: matching `backup_sha256` & `reconciliation_sha256`, `released_at >= restored_at`, latest-restore-only (refuses stale superseded restores), zero unbalanced journals, zero active pre-restore sessions, and zero active pre-restore devices.
+  - Legacy `platform_recovery_hold` preserved as an unconditional hard hold.
+- **Startup Verifiers (`OperationalDatabase.cs`, `OperationalStage.cs`, `ProductionDatabase.cs`, `SchemaReadiness.cs`):**
+  - Updated expected migration count `59 → 60`, added `platform_recovery_event` / `platform_recovery_release` to `RequiredTables` and triggers to `RequiredTriggers`.
+  - Refuses startup whenever any `platform_recovery_event` lacks a matching valid `platform_recovery_release` (or any row exists in `platform_recovery_hold`).
+- **Least-Privilege Runtime (`deploy/operational/privileges.json`):**
+  - `cafe_operational_runtime` granted `SELECT` only on `platform_recovery_event` and `platform_recovery_release` (zero `INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`).
+- **Operational Tooling & Runbook:** `deploy/database-recovery.sh` (`backup` / `restore` / `approve` / `release` using external `CAFE_RECOVERY_AUTHORITY_KEY_FILE` HMAC-SHA256, `--no-comments` for non-superuser `cafe_migrator` `pg_restore`), `docs/m01/RECOVERY-RUNBOOK.md`.
+
+### 2. Build & PostgreSQL 17 Automated Regression Evidence
+- `dotnet build src/Cafe.Api/Cafe.Api.csproj -p:CafeOperational=true -c Release`: **Succeeded (0 Warning(s), 0 Error(s))**.
+- `dotnet test tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj -p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true` against PostgreSQL 17 (`cafe-m01-regression-pg17`): **6/6 PASS** (0 warnings, 0 errors):
+  - `Clean_and_baseline_upgrade_migration_registry` (60 migrations, clean + baseline upgrade)
+  - `Recovery_reactivation_enforces_immutable_hold_reconciliation_and_replay_fences` (held state, active-session refusal, digest mismatch refusal, valid release, duplicate `restore_id` refusal, `DELETE` immutability, Cycle 2 re-hold & replay refusal)
+  - `Persisted_scope_rollback_and_outbox_sequence`
+  - `Procurement_schema_rejects_mismatched_approved_pr_and_receipt_totals`
+  - `Cursor_cannot_pass_uncommitted_branch_event`
+  - `Shared_schema_enforces_stock_journal_and_drawer_constraints`
+- Upgraded isolated populated verification DB `cafe_m01_verify` from migration 59 → 60, re-applied `deploy/operational/render-grants.py`, verified `GET https://localhost:5445/health/ready` → `200 {"status":"ready"}`.
+
+### 3. Live End-to-End Acceptance Demonstration (Redacted Transcript)
+Executed on isolated populated source DB `cafe_m01_rec_src` (restored from `m01-online-checkpoint-20261205-2105.dump` with `2026-12` OPEN, upgraded to migration 60) → isolated restored target `cafe_m01_rec_dst` → Cycle 2 target `cafe_m01_rec_dst2` (all temporary DBs and temporary external HMAC key removed after verification):
+
+```text
+# Pre-backup active state on source (https://localhost:5446/)
+SOURCE_READY: 200 {"status":"ready"}
+PRE_BACKUP_SESSION: 200 m01cashier
+PRE_BACKUP_DEVICE: 200 deviceIdMatch: true
+
+# Cycle 1 backup (PGUSER=cafe_backup) & isolated restore (PGUSER=cafe_migrator, CAFE_RESTORE_ACK=isolated-new-database)
+Backup archive verified readable; secure archive and external integrity record required
+UPDATE 218   # sessions revoked
+UPDATE 1     # platform_device revoked
+INSERT 0 1   # platform_recovery_event
+RESTORE_ID=e1182980-1ec5-41eb-91ad-ad92f11afe94
+BACKUP_SHA256=67397a9c4bcf6a669640d7f6699fe802a654766b4843c7b0f7542bd59e7d50b6
+RECONCILIATION=active_devices=0;active_sessions=0;journals=24;open_shifts=0;sales_orders=4;stock_value_centavos=206540;unbalanced_journals=0
+RECONCILIATION_SHA256=043aa3ff896f6279778b3ba09fc0cd906100c32047a0872f6fb39dc7372712e0
+
+# 1. Startup refusal while held (Cafe.Api Operational against cafe_m01_rec_dst)
+HELD_STARTUP_EXIT=-532462766
+System.InvalidOperationException: Operational database role, schema, or recovery hold refused startup.
+
+# 2. Negative release & immutability checks
+NEG_FORGED_EXIT=1 :: Invalid or forged recovery approval HMAC
+NEG_RUNTIME_INSERT_EXIT=1 :: ERROR: permission denied for table platform_recovery_release
+NEG_DIGEST_MISMATCH_EXIT=1 :: ERROR: Recovery release digest mismatch (platform_recovery_release_check)
+NEG_DELETE_EVENT_EXIT=1 :: ERROR: Audit rows are immutable (prevent_audit_mutation)
+
+# 3. Independent external approval & authorized release (CAFE_RELEASE_ACK=authorized-recovery-release)
+APPROVAL_REFERENCE=M01-REC-20261206-001
+APPROVAL_AUTHORITY=TechnicalAuthority:Kirch-Nairu
+APPROVAL_HMAC_SHA256=d9f80a2beb4752583beefc336cf9eb2e5db46fb572893bd415e4828c883945c9
+RELEASE_ID=4ea3d685-b1a0-46c9-a23a-2fcfa05abefb
+Authorized recovery release recorded; operational startup verification may now proceed
+
+# 4. Replay release refusal
+NEG_REPLAY_EXIT=3 :: ERROR: duplicate key value violates unique constraint "platform_recovery_release_approval_reference_key"
+
+# 5. Operational restart on SAME restored DB cafe_m01_rec_dst (https://localhost:5447/)
+RESTORED_READY: 200 {"status":"ready"}
+
+# 6. Pre-restore session & device rejection
+OLD_PRE_RESTORE_SESSION_STATUS: 401
+OLD_PRE_RESTORE_DEVICE_STATUS: 403
+
+# 7. Fresh auth, device pairing, and new connected café transaction on restored host (5447)
+RESTORED_OWNER_LOGIN: 200
+RESTORED_ISSUE_CRED: 200
+BROWSER_CASHIER_PAIR: 204 | CURRENT: 200
+SHIFT_OPENED (PHP 2,000.00 fixed float)
+ORDER_CONFIRMED (M01 Espresso 16oz Iced, PHP 165.00)
+CASH_PAYMENT_RECORDED -> CASH_RECEIVED_CONFIRMED
+KITCHEN_CLICKED: Accept ticket -> Start preparation -> Mark ready
+ORDER_FULFILLED_HANDOFF
+
+# 8. Post-transaction SQL oracles on cafe_m01_rec_dst
+M01 Arabica Beans: 910.000000 (86450c) -> 892.000000 (84740c)  [-18.000000 g, -1710c COGS]
+sales_order: 4 -> 5 (5 Fulfilled)
+erp_journal: 24 -> 26 (+2 balanced journals)
+unbalanced_journals: 0
+
+# 9. Cycle 2 subsequent backup & isolated restore (cafe_m01_rec_dst -> cafe_m01_rec_dst2)
+RESTORE_ID=370a3e75-c843-4335-abe2-f114825ccf84
+RECONCILIATION=active_devices=0;active_sessions=0;journals=26;open_shifts=1;sales_orders=5;stock_value_centavos=204830;unbalanced_journals=0
+HISTORY_RETENTION: platform_recovery_event=2 | platform_recovery_release=1
+CYCLE2_HELD_EXIT=-532462766 (Operational database role, schema, or recovery hold refused startup.)
+CYCLE2_REPLAY_EXIT=3 (duplicate key value violates unique constraint "platform_recovery_release_approval_reference_key")
+```

@@ -46,6 +46,7 @@ public static class OperationalStage
    AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relowner=(SELECT oid FROM pg_roles WHERE rolname=current_user))
    AND NOT EXISTS(SELECT 1 FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND (has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'TRIGGER') OR (c.relname<>'role_permissions' AND has_table_privilege(current_user,c.oid,'DELETE'))))
    AND to_regclass('public.platform_historical_fence') IS NULL AND NOT EXISTS(SELECT 1 FROM platform_recovery_hold)
+   AND NOT EXISTS(SELECT 1 FROM platform_recovery_event e WHERE NOT EXISTS(SELECT 1 FROM platform_recovery_release r WHERE r.restore_id=e.restore_id AND r.backup_sha256=e.backup_sha256 AND r.reconciliation_sha256=e.reconciliation_sha256 AND r.released_at>=e.restored_at))
    AND (SELECT count(*) FROM "__EFMigrationsHistory")=25) AS "Value"
    """).SingleAsync();
   if(!safe||!await SchemaReadiness.IsReadyAsync(db,default))throw new InvalidOperationException("Operational staging privilege/schema/recovery gate refused startup.");

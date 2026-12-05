@@ -254,3 +254,21 @@ Operational foundation is in progress. No relationship in this table is independ
 - **Issue #38 (First-Run Onboarding & CSV Import):** Implemented in M01 (`PostgresOnboardingImport.cs`, `web/src/features/onboarding.tsx`, `#/setup`) with dry-run validation, duplicate resolution (`Skip`/`Update`/`Reject`), and idempotent commit; PG17-tested and connected-browser-verified.
 - **Issues #39–#40 & Track Z #45 (Packaging, Security Controls, Operational Readiness):** Software packaging (`deploy/beta/package.sh`, `clients/Cafe.Native`) and security/isolation controls verified; Kurt/VERIO field infrastructure, WAN/VPN, production secrets, and release signing are explicitly excluded without taking ownership.
 - **R01–R06 Acceptance Scopes:** R01 (Web/UX — developer connected-tested; Jane UX pending), R02 (Native Windows/Android + Printing — exact-candidate builds & software queue verified; signing & physical hardware pending), R03/R04 (53 decisions — 43 implemented/developer-tested, 10 not operationally verified), R05 (Independent Verification — pending `@Kirion-Nox` whole-package review), R06 (Deployment/Recovery — clean-DB boot, populated restore & packaging verified in software; field/Kurt acceptance external).
+
+
+---
+
+## 6. M01 Final Recovery Completion Closure (`M01-NX-E02`, `#7442358873`)
+
+- **Status:** **CLOSED (Developer-Verified, Ready for Independent Delta Acceptance)**
+- **Migration Lineage:** Advanced cleanly to **60** migrations (`20261206000100_RecoveryReactivation`).
+- **Implementation:**
+  - `src/Cafe.Api/Persistence/RecoveryReactivationMigration.cs`: Append-only `platform_recovery_event` + `platform_recovery_release` tables, `prevent_audit_mutation()` immutability triggers, and `platform_recovery_release_check()` trigger enforcing digest match, latest-restore-only, zero unbalanced journals, and zero active pre-restore sessions/devices. Legacy `platform_recovery_hold` retained as unconditional hard hold.
+  - `src/Cafe.Api/Persistence/SchemaReadiness.cs`, `src/Cafe.Api/Platform/OperationalDatabase.cs`, `src/Cafe.Api/Platform/OperationalStage.cs`, `src/Cafe.Api/Platform/ProductionDatabase.cs`: Fail-closed startup verification requiring matching release for every restore event and verifying 60 migrations.
+  - `deploy/operational/privileges.json`: Least-privilege `SELECT`-only grant for `cafe_operational_runtime` on recovery tables.
+  - `deploy/database-recovery.sh` & `docs/m01/RECOVERY-RUNBOOK.md`: Complete `backup`, `restore` (with `--no-comments` for non-superuser `cafe_migrator` `pg_restore`, session/device revocation, canonical reconciliation digest), independent external-key HMAC-SHA256 `approve`, and `release` workflow.
+- **Verification Evidence (`docs/m01/evidence/TECHNICAL-EVIDENCE.md`):**
+  - `Cafe.Api` Operational Release build: **0 warnings, 0 errors**.
+  - `Cafe.Platform.Tests` (PG17, Qualification flags): **6/6 PASS** (including 60-migration clean/baseline upgrade registry and `Recovery_reactivation_enforces_immutable_hold_reconciliation_and_replay_fences`).
+  - Live isolated recovery lifecycle demonstrated on ONE populated database (`cafe_m01_rec_src` → `cafe_m01_rec_dst` → Cycle 2 `cafe_m01_rec_dst2`): startup refusal while held, forged-HMAC / runtime-INSERT / digest-mismatch / DELETE-event / replay refusals, external-key approval & release, safe operational restart (`200 {"status":"ready"}`), pre-restore session (`401`) and device (`403`) rejection, fresh Owner issuance + Cashier pairing (`204/200`), complete new ₱165.00 Cash Espresso sale & fulfillment (`-18.000000 g` Arabica Beans, `-1710c` COGS, `24 → 26` journals, `unbalanced_journals = 0`), and Cycle 2 history retention (`2` events / `1` release) + re-engaged hold + replay refusal.
+- **Preserved Governance & Deferred Scope:** Narrowed I01 restrictions, least-privilege DB roles, CPA/BIR/UOM formal gates, BETA/production HOLD, original `cafe_operational_roles_lab` and `C:/Users/arane/cafe-m01-recovery-20261205-184308` preserved; real-time 3-device sync, offline transactions, distributed multi-host sync, and additional keyboard-focus qualification remain deferred.
