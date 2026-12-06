@@ -1,19 +1,22 @@
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useRef,useState} from 'react';
 import {reason,ApiError,iam,request,change,withSessionLock,type Admin} from '../iam';
-import {uid,id,type Row} from '../qualification-api';
+import {register,uid,id,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
 import {Dialog} from '../ui/Dialog';
-import {useRead,str,Panel,Pick,registerName,Input,Btn,Table,manilaDate} from '../qualification-shared';
+import {useRead,str,Panel,Pick,registerName,Input,Btn,Table,manilaDate,bounded,EmptyState} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
 export function Devices(c:Context){
-  const owner=c.grant('iam','admin'),canPair=c.grant('platform','device.pair');
+  const owner=c.grant('iam','admin'),canPair=c.grant('platform','device.pair'),canRegisters=c.grant('sales','register.manage');
   const regs=useRead<{qualificationTerminalId:string|null;registers:Row[]}>(c,'sales','register-admin','register.manage');
   const [admin,setAdmin]=useState<Admin|null>(null),[devices,setDevices]=useState<Row[]|null>(null),[current,setCurrent]=useState<string|null>(null),[loaded,setLoaded]=useState(false),[err,setErr]=useState(''),[info,setInfo]=useState(''),[issued,setIssued]=useState<{deviceId:string;pairingCode:string;expiresAt:string}|null>(null);
   const [actor,setActor]=useState(''),[terminal,setTerminal]=useState(''),[label,setLabel]=useState(''),[pair,setPair]=useState(''),[working,setWorking]=useState(false),[copied,setCopied]=useState(false);
   const [revokeTarget,setRevokeTarget]=useState<Row|null>(null);
-  const [tab,setTab]=useState(owner?'issue':'pair');
+  const [regDrawer,setRegDrawer]=useState(false),[editingReg,setEditingReg]=useState<Row|null>(null),[regLabel,setRegLabel]=useState('');
+  const initialTab=c.subRoute&&['registers','issue','pair'].includes(c.subRoute)?c.subRoute:(owner?'issue':canRegisters?'registers':'pair');
+  const [tab,setTab]=useState(initialTab);
+  useEffect(()=>{if(c.subRoute&&['registers','issue','pair'].includes(c.subRoute))setTab(c.subRoute);},[c.subRoute]);
   const lock=useRef(false),live=useRef(true);
   const path='/platform/branches/'+encodeURIComponent(c.branch)+'/devices';
 
@@ -180,9 +183,66 @@ export function Devices(c:Context){
     </Panel>
   );
 
+  const registersContent=canRegisters&&(
+    <Panel
+      title="Counter registers (DEV-01)"
+      subtitle="Create and manage branch cash drawers before issuing browser pairing codes."
+      action={<Btn disabled={c.busy||!regs.data} onClick={()=>{setEditingReg(null);setRegLabel('');setRegDrawer(true);}}>+ Add register</Btn>}
+    >
+      {regs.data?(regs.data.registers.length>0?(
+        <Table
+          rows={regs.data.registers.map(r=>({...r,registerName:registerName(r),availability:r.enabled===true?'Enabled':'Disabled'}))}
+          cols={[['registerName','Register'],['availability','Status']]}
+          action={r=>(
+            <div className="action-row">
+              <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setEditingReg(r);setRegLabel(typeof r.label==='string'?r.label:'');setRegDrawer(true);}}>Rename</button>
+              <button
+                type="button"
+                className="secondary compact-btn"
+                disabled={c.busy}
+                onClick={()=>void c.run(()=>register(id(r.drawerId),id(r.terminalId),r.enabled!==true),{
+                  title:r.enabled===true?`Disable ${registerName(r)}`:`Enable ${registerName(r)}`,
+                  critical:r.enabled===true,
+                  confirmTitle:r.enabled===true?`Disable register "${registerName(r)}"?`:undefined,
+                  confirmBody:r.enabled===true?'New shifts cannot open on a disabled register.':undefined,
+                  confirmLabel:'Disable register',
+                  confirmTone:'danger',
+                })}
+              >
+                {r.enabled===true?'Disable':'Enable'}
+              </button>
+            </div>
+          )}
+        />
+      ):<EmptyState title="No registers configured yet" message="Add a counter register to open shifts on Point of Sale and issue pairing codes."/>):<p className="muted">Loading registers…</p>}
+      <Dialog open={regDrawer} onClose={()=>setRegDrawer(false)} title={editingReg?`Rename ${registerName(editingReg)}`:'Add counter register'} subtitle={operational?'Each new register receives a unique terminal identity for browser pairing.':'Bound branch terminal'} variant="drawer-right">
+        <div className="form-stack" style={{marginTop:0}}>
+          <Input label="Register label" value={regLabel} set={setRegLabel} placeholder="e.g. Front Counter 01"/>
+          <div className="action-row">
+            <Btn
+              disabled={c.busy||!regLabel.trim()||regLabel.trim().length>100||!regs.data}
+              onClick={()=>void c.run(()=>{
+                if(editingReg){
+                  const cur=regs.data?.registers.find(r=>r.drawerId===editingReg.drawerId);
+                  if(!cur||cur.label!==editingReg.label||cur.enabled!==editingReg.enabled)throw Error('Register changed; reselect the current record.');
+                  return register(id(cur.drawerId),id(cur.terminalId),cur.enabled===true,bounded(regLabel,100));
+                }
+                return register(uid(),operational?uid():id(regs.data!.qualificationTerminalId),true,bounded(regLabel,100));
+              },{title:editingReg?'Rename register':'Create counter register',onSuccess:()=>{setRegLabel('');setEditingReg(null);setRegDrawer(false);}})}
+            >
+              {editingReg?'Save label':'Create register'}
+            </Btn>
+            <button type="button" className="secondary" onClick={()=>setRegDrawer(false)}>Cancel</button>
+          </div>
+        </div>
+      </Dialog>
+    </Panel>
+  );
+
   const tabs=[
-    ...(owner?[{id:'issue',label:'Issue pairing code (Owner)',badge:devices?.filter(d=>!d.revokedAt).length||undefined,content:issueContent}]:[]),
-    ...(canPair?[{id:'pair',label:'Pair this browser (Cashier)',badge:current?'Paired':undefined,content:pairContent}]:[]),
+    ...(owner?[{id:'issue',label:'Issue code & devices',badge:devices?.filter(d=>!d.revokedAt).length||undefined,content:issueContent}]:[]),
+    ...(canRegisters?[{id:'registers',label:'Counter registers',badge:regs.data?.registers.length||undefined,content:registersContent}]:[]),
+    ...(canPair?[{id:'pair',label:'Pair this browser',badge:current?'Paired':undefined,content:pairContent}]:[]),
   ];
 
   return (
@@ -204,7 +264,7 @@ export function Devices(c:Context){
       {info&&<div className="notice" role="status">{info}</div>}
 
       {tabs.length>1?(
-        <WorkspaceTabs label="Terminal pairing sections" idPrefix="devices" tabs={tabs} activeId={tab} onSelect={setTab}/>
+        <WorkspaceTabs label="Terminal pairing sections" idPrefix="devices" tabs={tabs} activeId={tab} onSelect={next=>{setTab(next);window.location.hash='#/devices/'+next;}}/>
       ):tabs.length===1?(
         tabs[0].content
       ):<Panel title="Terminals & pairing"><p className="muted">Requires Branch Owner or device pairing access.</p></Panel>}

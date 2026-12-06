@@ -81,7 +81,7 @@ test('FR-UX-03 eliminates all native window.confirm() calls across web/src', () 
     for(const entry of fs.readdirSync(dir, {withFileTypes:true})){
       const full = path.join(dir, entry.name);
       if(entry.isDirectory()) walk(full);
-      else if(/\.(ts|tsx)$/.test(entry.name) && !entry.name.includes('qualification')){
+      else if(/\.(ts|tsx)$/.test(entry.name)){
         const text = fs.readFileSync(full, 'utf8')
           .replace(/\/\*[\s\S]*?\*\//g, '')
           .replace(/\/\/.*$/gm, '');

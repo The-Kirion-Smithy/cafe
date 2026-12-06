@@ -3,6 +3,7 @@ import {useEffect,useState} from 'react';
 import {reason} from '../iam';
 import {erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import {Wizard,type WizardStep} from '../ui/Wizard';
 import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {ConfirmDialog,Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
@@ -25,7 +26,8 @@ function StockOperations({c,mode}:{c:Context;mode:'count'|'movement'}){
  const own=useRead<Row[]>(c,'erp','stock-operations','stock_manage',true),queue=useRead<Row[]>(c,'erp','stock-approval-queue','approve_finance',true),stock=useRead<Row[]>(c,'erp','stock','stock_read',true),items=useRead<Row[]>(c,'erp','items','stock_read'),locations=useRead<Row[]>(c,'erp','locations','stock_read'),receipts=useRead<Row[]>(c,'erp','receiving-reports','procurement_read'),orders=useRead<Row[]>(c,'erp','purchase-orders','procurement_read');
  const returnRecoveries=useRead<Row[]>(c,'erp',qualification&&mode==='movement'?'return-recoveries?limit=50&offset=0':'','stock_read',false);
  const [kind,setKind]=useState(mode==='count'?'count':'waste'),[source,setSource]=useState(''),[destination,setDestination]=useState(''),[receipt,setReceipt]=useState(''),[qty,setQty]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[why,setWhy]=useState('');
- useEffect(()=>{setKind(mode==='count'?'count':'waste');setSource('');setDestination('');setReceipt('');setQty('');},[mode]);
+ const [reqOpen,setReqOpen]=useState(false);
+ useEffect(()=>{setKind(mode==='count'?'count':'waste');setSource('');setDestination('');setReceipt('');setQty('');setReqOpen(false);},[mode]);
  const activeItemIds=new Set((items.data??[]).filter(i=>i.active===true).map(i=>str(i.itemId)));
  const activeLocationIds=new Set((locations.data??[]).filter(l=>l.active===true).map(l=>str(l.locationId)));
  const rows:Row[]=(stock.data??[]).filter(r=>activeItemIds.has(str(r.itemId))&&activeLocationIds.has(str(r.locationId))).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId)}));
@@ -34,13 +36,29 @@ function StockOperations({c,mode}:{c:Context;mode:'count'|'movement'}){
  const relatedReceipts=(receipts.data??[]).filter(r=>orders.data?.some(o=>o.orderId===r.orderId&&o.itemId===sourceRow?.itemId&&o.locationId===sourceRow?.locationId));
  const chosenReceipt=relatedReceipts.find(r=>r.receiptId===receipt);
  function command(){if(!sourceRow||!day||!why.trim())throw Error('Select current stock, business date and reason.');if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('Invalid business date.');const amount=kind==='supplier_return'?chosenReceipt?.quantity:kind==='count'&&/^0(?:\.0{1,6})?$/.test(qty)?0:quantity(qty);if(typeof amount!=='number'||!Number.isFinite(amount))throw Error('Choose an original receipt or quantity.');if(typeof sourceRow.onHand!=='number'||typeof sourceRow.available!=='number')throw Error('Authoritative quantity unavailable.');const removal=kind==='count'?sourceRow.onHand-amount:amount;if(removal<0)throw Error('Positive count variance has no approved valuation policy.');if(removal>sourceRow.available)throw Error('Reserved and allocated stock cannot be removed.');if(kind==='transfer'&&(!destinationRow||destinationRow.itemId!==sourceRow.itemId||destinationRow.locationId===sourceRow.locationId))throw Error('Select an existing distinct destination balance for the same item.');return{sourceId:uid(),requestId:uid(),approvalId:uid(),kind,key:key(sourceRow),expectedVersion:version(sourceRow.version),quantity:amount,destinationLocationId:kind==='transfer'?id(destinationRow?.locationId):null,expectedDestinationVersion:kind==='transfer'?version(destinationRow?.version):null,receiptId:kind==='supplier_return'?id(chosenReceipt?.receiptId):null,businessDate:day,reason:bounded(why,160)};}
- function show(allRows:Row[]):Row[]{return allRows.map(r=>{const x=r.command as Row;const k=x.key as Row;return{...r,kind:x.kind,item:item(k.itemId),location:location(k.locationId),destination:x.destinationLocationId?location(x.destinationLocationId):'—',quantity:x.quantity,version:x.expectedVersion,destinationVersion:x.expectedDestinationVersion,businessDate:x.businessDate,reason:x.reason,receiptId:x.receiptId};}).filter(r=>mode==='count'?r.kind==='count':r.kind!=='count');}
+ function show(allRows:Row[]):Row[]{return allRows.map(r=>{const x=r.command as Row;const k=x.key as Row;return{...r,kind:x.kind,kindLabel:humanStatus(x.kind),stateLabel:humanStatus(r.state),item:item(k.itemId),location:location(k.locationId),destination:x.destinationLocationId?location(x.destinationLocationId):'—',quantity:x.quantity,version:x.expectedVersion,destinationVersion:x.expectedDestinationVersion,businessDate:x.businessDate,reason:x.reason,receiptId:x.receiptId};}).filter(r=>mode==='count'?r.kind==='count':r.kind!=='count');}
  const title=mode==='count'?'Physical stock count & variance':'Waste, transfers & supplier returns';
  const desc=mode==='count'?'Record actual physical stock counts. Only active ingredients and active storage locations are eligible.':'Record spoilage waste, transfers between active locations, or full original supplier returns.';
- return <>{(own.allowed||queue.allowed)&&<Panel title={title}><p className="muted">{desc}</p>{own.allowed&&<><Freshness q={own}/>{own.data&&stock.data?<div className="form-stack">{mode==='movement'&&<label>Adjustment type<select aria-label="Stock operation" value={kind} onChange={e=>{setKind(e.target.value);setQty('');setReceipt('');setDestination('');}}><option value="waste">Waste / spoilage</option><option value="transfer">Location transfer</option><option value="supplier_return">Original supplier return</option></select></label>}<Pick label="Active stock balance" rows={rows} field="selection" display={r=>item(r.itemId)+' · '+location(r.locationId)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' available'} value={source} set={v=>{setSource(v);setDestination('');setReceipt('');}}/>{sourceRow&&<p className="muted">On hand {stockAmount(sourceRow.onHand,baseUnit(items.data,sourceRow.itemId))} · available {stockAmount(sourceRow.available,baseUnit(items.data,sourceRow.itemId))} · reserved {stockAmount(sourceRow.reserved,baseUnit(items.data,sourceRow.itemId))}</p>}{kind==='transfer'&&<Pick label="Destination active stock balance" rows={rows.filter(r=>r.itemId===sourceRow?.itemId&&r.locationId!==sourceRow?.locationId)} field="selection" display={r=>location(r.locationId)+' · version '+str(r.version)} value={destination} set={setDestination}/>}
- {kind==='supplier_return'?<Pick label="Original receiving report" rows={relatedReceipts} field="receiptId" display={r=>str(r.businessDate)+' · '+stockAmount(r.quantity,baseUnit(items.data,orders.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)} value={receipt} set={setReceipt}/>:<><p className="muted">Enter quantity in base unit: {unitText(baseUnit(items.data,sourceRow?.itemId))}.</p><Input label={kind==='count'?'Actual counted quantity':'Operation quantity'} value={qty} set={setQty} inputMode="decimal"/></>}<Input label="Business date" type="date" value={day} set={setDay}/><Input label="Reason" value={why} set={setWhy}/><Btn disabled={c.busy||!sourceRow||!day||!why.trim()||!(kind==='supplier_return'?chosenReceipt:qty)||kind==='transfer'&&!destinationRow} onClick={()=>void c.run(()=>erp('request-stock-operation',{command:command()}),{onSuccess:()=>{setQty('');setWhy('');}})}>{mode==='count'?'Request stock count':'Submit movement request'}</Btn></div>:<Loading q={own}/>}<section aria-label="My stock requests"><h3>My pending &amp; approved requests</h3>{own.data?<Table rows={show(own.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['state','State'],['reason','Reason']]} action={r=>r.state==='approved'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('post-stock-operation',r.command as Row),{critical:true,confirmTitle:'Post approved stock adjustment?',confirmBody:`Post ${str(r.kind)} of ${str(r.item)} (${str(r.quantity)}) at ${str(r.location)}? Server will check live stock versions and post accounting.`,confirmLabel:'Post adjustment'})}>Post approved</Btn>:null}/>:<Loading q={own}/>}</section></>}
- {queue.allowed&&<section aria-label="Independent stock approval queue"><h3>Manager approval queue</h3><Freshness q={queue}/>{queue.data?<Table rows={show(queue.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['businessDate','Date'],['reason','Reason'],['state','State']]} action={r=>r.state==='pending'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('approve-stock-operation',{requesterId:id(r.requesterId),command:r.command}),{critical:true,confirmTitle:'Approve stock command?',confirmBody:`Independently approve ${str(r.kind)} for ${str(r.item)} (${str(r.quantity)})?`,confirmLabel:'Approve'})}>Approve</Btn>:null}/>:<Loading q={queue}/>}</section>}
- {qualification&&mode==='movement'&&returnRecoveries.allowed&&<section aria-label="Customer return stock recoveries"><h3>Customer return stock recoveries</h3><Freshness q={returnRecoveries}/>{returnRecoveries.data?returnRecoveries.data.length>0?<Table rows={returnRecoveries.data.map(r=>({...r,itemName:item(r.itemId),locationName:location(r.locationId),conditionLabel:humanStatus(r.condition)}))} displayCell={stockCells(items.data,['quantity'])} cols={[['itemName','Item'],['locationName','Location'],['conditionLabel','Condition'],['quantity','Quantity'],['restoredCostCentavos','Restored cost',true],['businessDate','Date'],['reason','Reason']]}/>:<EmptyState title="No customer return recoveries" message="Approved stock recoveries from historical returns appear here."/>:<Loading q={returnRecoveries}/>}</section>}</Panel>}</>;
+ return <>{(own.allowed||queue.allowed)&&<Panel title={title} subtitle={desc} action={own.allowed&&<Btn disabled={c.busy} onClick={()=>setReqOpen(true)}>{mode==='count'?'+ Request stock count':'+ Record waste, transfer or return'}</Btn>}>
+  {own.allowed&&<section aria-label="My stock requests"><Freshness q={own}/><h3>My pending &amp; approved requests</h3>{own.data?(show(own.data).length>0?<Table rows={show(own.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kindLabel','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['stateLabel','Status'],['reason','Reason']]} action={r=>r.state==='approved'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('post-stock-operation',r.command as Row),{critical:true,confirmTitle:'Post approved stock adjustment?',confirmBody:`Post ${humanStatus(r.kind)} of ${str(r.item)} (${str(r.quantity)}) at ${str(r.location)}? Server will check live stock versions and post accounting.`,confirmLabel:'Post adjustment'})}>Post approved</Btn>:null}/>:<EmptyState title={mode==='count'?'No count requests yet':'No stock movement requests yet'} message={mode==='count'?'Click + Request stock count to submit a physical count for independent review.':'Click + Record waste, transfer or return to request a controlled stock movement.'}/>):<Loading q={own}/>}</section>}
+  {queue.allowed&&<section aria-label="Independent stock approval queue" style={{marginTop:'16px'}}><h3>Manager approval queue</h3><Freshness q={queue}/>{queue.data?(show(queue.data).length>0?<Table rows={show(queue.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kindLabel','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['businessDate','Date'],['reason','Reason'],['stateLabel','Status']]} action={r=>r.state==='pending'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('approve-stock-operation',{requesterId:id(r.requesterId),command:r.command}),{critical:true,confirmTitle:'Approve stock command?',confirmBody:`Independently approve ${humanStatus(r.kind)} for ${str(r.item)} (${str(r.quantity)})?`,confirmLabel:'Approve'})}>Approve</Btn>:null}/>:<EmptyState title="No stock requests awaiting approval" message="Pending count, waste, transfer, and supplier return requests appear here."/>):<Loading q={queue}/>}</section>}
+  {qualification&&mode==='movement'&&returnRecoveries.allowed&&<section aria-label="Customer return stock recoveries" style={{marginTop:'16px'}}><h3>Customer return stock recoveries</h3><Freshness q={returnRecoveries}/>{returnRecoveries.data?returnRecoveries.data.length>0?<Table rows={returnRecoveries.data.map(r=>({...r,itemName:item(r.itemId),locationName:location(r.locationId),conditionLabel:humanStatus(r.condition)}))} displayCell={stockCells(items.data,['quantity'])} cols={[['itemName','Item'],['locationName','Location'],['conditionLabel','Condition'],['quantity','Quantity'],['restoredCostCentavos','Restored cost',true],['businessDate','Date'],['reason','Reason']]}/>:<EmptyState title="No customer return recoveries" message="Approved stock recoveries from historical returns appear here."/>:<Loading q={returnRecoveries}/>}</section>}
+  <Dialog open={reqOpen} onClose={()=>setReqOpen(false)} title={mode==='count'?'Request physical stock count':'Request waste, transfer or return'} subtitle="Active ingredients and active storage locations only" variant="drawer-right">
+   <div className="form-stack" style={{marginTop:0}}>
+    {mode==='movement'&&<label>Adjustment type<select aria-label="Stock operation" value={kind} onChange={e=>{setKind(e.target.value);setQty('');setReceipt('');setDestination('');}}><option value="waste">Waste / spoilage</option><option value="transfer">Location transfer</option><option value="supplier_return">Original supplier return</option></select></label>}
+    <Pick label="Active stock balance" rows={rows} field="selection" display={r=>item(r.itemId)+' · '+location(r.locationId)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' available'} value={source} set={v=>{setSource(v);setDestination('');setReceipt('');}}/>
+    {sourceRow&&<p className="muted" style={{margin:0}}>On hand {stockAmount(sourceRow.onHand,baseUnit(items.data,sourceRow.itemId))} · available {stockAmount(sourceRow.available,baseUnit(items.data,sourceRow.itemId))} · reserved {stockAmount(sourceRow.reserved,baseUnit(items.data,sourceRow.itemId))}</p>}
+    {kind==='transfer'&&<Pick label="Destination active stock balance" rows={rows.filter(r=>r.itemId===sourceRow?.itemId&&r.locationId!==sourceRow?.locationId)} field="selection" display={r=>location(r.locationId)+' · v'+str(r.version)} value={destination} set={setDestination}/>}
+    {kind==='supplier_return'?<Pick label="Original receiving report" rows={relatedReceipts} field="receiptId" display={r=>str(r.businessDate)+' · '+stockAmount(r.quantity,baseUnit(items.data,orders.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)} value={receipt} set={setReceipt}/>:<><p className="muted" style={{margin:0}}>Enter quantity in base unit: <strong>{unitText(baseUnit(items.data,sourceRow?.itemId))}</strong>.</p><Input label={kind==='count'?'Actual counted quantity':'Operation quantity'} value={qty} set={setQty} inputMode="decimal"/></>}
+    <Input label="Business date" type="date" value={day} set={setDay}/>
+    <Input label="Reason" value={why} set={setWhy} placeholder={mode==='count'?'e.g. End-of-week bar count':'e.g. Expired milk carton discarded'}/>
+    <div className="action-row">
+     <Btn disabled={c.busy||!sourceRow||!day||!why.trim()||!(kind==='supplier_return'?chosenReceipt:qty)||kind==='transfer'&&!destinationRow} onClick={()=>void c.run(()=>erp('request-stock-operation',{command:command()}),{title:mode==='count'?'Stock count requested':'Stock movement requested',onSuccess:()=>{setQty('');setWhy('');setReqOpen(false);}})}>{mode==='count'?'Submit stock count':'Submit movement request'}</Btn>
+     <button type="button" className="secondary" onClick={()=>setReqOpen(false)}>Cancel</button>
+    </div>
+   </div>
+  </Dialog>
+ </Panel>}</>;
 }
 
 function PurchaseBatches(c:Context){
@@ -111,6 +129,7 @@ function InventoryLots(c:Context){
  const [asOf,setAsOf]=useState(()=>new Date().toISOString().slice(0,10)),[horizon,setHorizon]=useState('7'),[includeDepleted,setIncludeDepleted]=useState(false);
  const [mv,setMv]=useState(''),[code,setCode]=useState(''),[qty,setQty]=useState(''),[mfg,setMfg]=useState(''),[exp,setExp]=useState('');
  const [lotId,setLotId]=useState(''),[outMv,setOutMv]=useState(''),[depKind,setDepKind]=useState('consume'),[depQty,setDepQty]=useState(''),[depReason,setDepReason]=useState('');
+ const [lotDrawer,setLotDrawer]=useState<''|'register'|'deplete'>('');
  const days=/^\d+$/.test(horizon)?Number(horizon):7;
  const lots=useRead<Row[]>(c,'erp',asOf?'stock-lots?asOf='+asOf+'&expiringWithinDays='+days+'&includeDepleted='+(includeDepleted?'true':'false')+'&limit=50&offset=0':'','stock_read');
  const moves=useRead<Row[]>(c,'erp','movements?limit=100&offset=0','stock_read');
@@ -118,9 +137,34 @@ function InventoryLots(c:Context){
  const outbound=(moves.data??[]).filter(r=>typeof r.quantityDelta==='number'&&r.quantityDelta<0);
  const selectedIn=inbound.find(r=>r.movementId===mv);
  if(!c.grant('erp','stock_read')&&!c.grant('erp','stock_manage'))return null;
- return <Panel title="Inventory lots and expiry (FEFO)"><p className="muted">Optional lot/expiry tracking layered on existing immutable stock movements. Lot quantities never exceed inbound or outbound stock movements.</p><div className="form-stack form-grid-2"><Input label="Expiry check date" type="date" value={asOf} set={setAsOf}/><Input label="Expiring soon horizon (days)" value={horizon} set={setHorizon}/><div className="form-actions"><CheckCard compact label="Include depleted lots" checked={includeDepleted} onChange={setIncludeDepleted}/></div></div><Freshness q={lots}/>{lots.current&&lots.data?lots.data.length>0?<Table rows={lots.data} cols={[['lotCode','Lot'],['itemName','Item'],['locationName','Location'],['initialQuantity','Initial'],['depletedQuantity','Depleted'],['remainingQuantity','Remaining'],['expiryDate','Expiry'],['daysUntilExpiry','Days'],['status','Status']]}/>:<EmptyState title="No inventory lots matching filter" message="Adjust the date filter above or register a lot from an inbound stock movement below."/>:<Loading q={lots}/>}
- {c.grant('erp','stock_manage')&&<div className="form-stack"><h3>Register lot on inbound movement</h3><div className="form-stack form-grid-2"><Pick label="Inbound stock movement" rows={inbound} field="movementId" display={r=>str(r.effectKind)+' · +'+str(r.quantityDelta)+' · '+shortCode(r.movementId)} value={mv} set={setMv}/><Input label="Lot code" value={code} set={setCode}/><Input label="Lot quantity (base units)" value={qty} set={setQty}/><Input label="Manufactured date (optional)" type="date" value={mfg} set={setMfg}/><Input label="Expiry date (optional)" type="date" value={exp} set={setExp}/><div className="form-actions"><Btn disabled={c.busy||!selectedIn||!code.trim()||!qty.trim()} onClick={()=>c.run(()=>{if(!selectedIn)throw Error('Select an inbound movement.');const lid=uid();return erp('stock-lot',{sourceId:lid,lotId:lid,key:key(selectedIn),movementId:id(selectedIn.movementId),lotCode:code.trim(),quantity:quantity(qty),manufacturedDate:mfg||null,expiryDate:exp||null});})}>Record stock lot</Btn></div></div>
- <h3>Attribute outbound movement to lot</h3><div className="form-stack form-grid-2"><Pick label="Lot" rows={lots.data??[]} field="lotId" display={r=>str(r.lotCode)+' · '+str(r.remainingQuantity)+' rem · '+str(r.expiryDate)} value={lotId} set={setLotId}/><Pick label="Outbound stock movement" rows={outbound} field="movementId" display={r=>str(r.effectKind)+' · '+str(r.quantityDelta)+' · '+shortCode(r.movementId)} value={outMv} set={setOutMv}/><label>Depletion kind<select aria-label="Depletion kind" value={depKind} onChange={e=>setDepKind(e.target.value)}><option value="consume">Consume</option><option value="waste">Waste</option><option value="return">Return</option><option value="transfer">Transfer</option><option value="adjustment">Adjustment</option></select></label><Input label="Depletion quantity" value={depQty} set={setDepQty}/><Input label="Depletion reason" value={depReason} set={setDepReason}/><div className="form-actions"><Btn disabled={c.busy||!lotId||!outMv||!depQty.trim()||!depReason.trim()} onClick={()=>c.run(()=>{const did=uid();return erp('stock-lot-depletion',{sourceId:did,depletionId:did,lotId:id(lotId),movementId:id(outMv),kind:depKind,quantity:quantity(depQty),reason:depReason.trim()});})}>Record lot depletion</Btn></div></div></div>}</Panel>;
+ return <Panel title="Inventory lots and expiry (FEFO)" subtitle="Optional lot/expiry tracking layered on immutable stock movements." action={c.grant('erp','stock_manage')&&<div className="action-row"><Btn disabled={c.busy} onClick={()=>setLotDrawer('register')}>+ Register lot</Btn><button type="button" className="secondary" disabled={c.busy||!(lots.data?.length)} onClick={()=>setLotDrawer('deplete')}>Record depletion</button></div>}><div className="form-stack form-grid-2"><Input label="Expiry check date" type="date" value={asOf} set={setAsOf}/><Input label="Expiring soon horizon (days)" value={horizon} set={setHorizon}/><div className="form-actions"><CheckCard compact label="Include depleted lots" checked={includeDepleted} onChange={setIncludeDepleted}/></div></div><Freshness q={lots}/>{lots.current&&lots.data?lots.data.length>0?<Table rows={lots.data.map(r=>({...r,statusLabel:humanStatus(r.status)}))} cols={[['lotCode','Lot'],['itemName','Item'],['locationName','Location'],['initialQuantity','Initial'],['depletedQuantity','Depleted'],['remainingQuantity','Remaining'],['expiryDate','Expiry'],['daysUntilExpiry','Days'],['statusLabel','Status']]}/>:<EmptyState title="No inventory lots matching filter" message="Adjust the date filter above or click + Register lot from an inbound stock movement."/>:<Loading q={lots}/>}
+  <Dialog open={lotDrawer==='register'} onClose={()=>setLotDrawer('')} title="Register stock lot" subtitle="Link batch code and expiry date to an inbound stock movement" variant="drawer-right">
+   <div className="form-stack" style={{marginTop:0}}>
+    <Pick label="Inbound stock movement" rows={inbound} field="movementId" display={r=>humanPosting(r.effectKind)+' · +'+str(r.quantityDelta)+' · '+shortCode(r.movementId)} value={mv} set={setMv}/>
+    <Input label="Lot code" value={code} set={setCode} placeholder="e.g. LOT-2026-12A"/>
+    <Input label="Lot quantity (base units)" value={qty} set={setQty} inputMode="decimal"/>
+    <Input label="Manufactured date (optional)" type="date" value={mfg} set={setMfg}/>
+    <Input label="Expiry date (optional)" type="date" value={exp} set={setExp}/>
+    <div className="action-row">
+     <Btn disabled={c.busy||!selectedIn||!code.trim()||!qty.trim()} onClick={()=>void c.run(()=>{if(!selectedIn)throw Error('Select an inbound movement.');const lid=uid();return erp('stock-lot',{sourceId:lid,lotId:lid,key:key(selectedIn),movementId:id(selectedIn.movementId),lotCode:code.trim(),quantity:quantity(qty),manufacturedDate:mfg||null,expiryDate:exp||null});},{title:'Stock lot registered',onSuccess:()=>{setCode('');setQty('');setLotDrawer('');}})}>Record stock lot</Btn>
+     <button type="button" className="secondary" onClick={()=>setLotDrawer('')}>Cancel</button>
+    </div>
+   </div>
+  </Dialog>
+  <Dialog open={lotDrawer==='deplete'} onClose={()=>setLotDrawer('')} title="Record lot depletion" subtitle="Attribute an outbound stock movement to a tracked lot" variant="drawer-right">
+   <div className="form-stack" style={{marginTop:0}}>
+    <Pick label="Lot" rows={lots.data??[]} field="lotId" display={r=>str(r.lotCode)+' · '+str(r.remainingQuantity)+' rem · '+str(r.expiryDate)} value={lotId} set={setLotId}/>
+    <Pick label="Outbound stock movement" rows={outbound} field="movementId" display={r=>humanPosting(r.effectKind)+' · '+str(r.quantityDelta)+' · '+shortCode(r.movementId)} value={outMv} set={setOutMv}/>
+    <label>Depletion kind<select aria-label="Depletion kind" value={depKind} onChange={e=>setDepKind(e.target.value)}><option value="consume">Consume</option><option value="waste">Waste</option><option value="return">Return</option><option value="transfer">Transfer</option><option value="adjustment">Adjustment</option></select></label>
+    <Input label="Depletion quantity" value={depQty} set={setDepQty} inputMode="decimal"/>
+    <Input label="Depletion reason" value={depReason} set={setDepReason}/>
+    <div className="action-row">
+     <Btn disabled={c.busy||!lotId||!outMv||!depQty.trim()||!depReason.trim()} onClick={()=>void c.run(()=>{const did=uid();return erp('stock-lot-depletion',{sourceId:did,depletionId:did,lotId:id(lotId),movementId:id(outMv),kind:depKind,quantity:quantity(depQty),reason:depReason.trim()});},{title:'Lot depletion recorded',onSuccess:()=>{setDepQty('');setDepReason('');setLotDrawer('');}})}>Record lot depletion</Btn>
+     <button type="button" className="secondary" onClick={()=>setLotDrawer('')}>Cancel</button>
+    </div>
+   </div>
+  </Dialog>
+ </Panel>;
 }
 
 
@@ -200,6 +244,9 @@ export function Erp(c:Context){
  const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
  const [drawer,setDrawer]=useState<''|'guided-add'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
+ const [guidedStep,setGuidedStep]=useState<'item'|'location'|'opening'|'review'>('item');
+ const [countModeTab,setCountModeTab]=useState<'quick'|'cycle'>('quick');
+ const [replenTab,setReplenTab]=useState<'direct'|'reorder'>('direct');
  const [gItemMode,setGItemMode]=useState<'new'|'existing'>('new'),[gItemId,setGItemId]=useState(''),[gItemName,setGItemName]=useState(''),[gUnit,setGUnit]=useState('each');
  const [gLocMode,setGLocMode]=useState<'existing'|'new'>('existing'),[gLocId,setGLocId]=useState(''),[gLocName,setGLocName]=useState('');
  const [gIncludeOpening,setGIncludeOpening]=useState(true),[gQty,setGQty]=useState(''),[gCost,setGCost]=useState(''),[gDay,setGDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date()));
@@ -320,9 +367,15 @@ export function Erp(c:Context){
   {locations.data?locations.data.length>0?<Table rows={locations.data} cols={[['name','Location'],['active','Active']]} action={c.grant('erp','stock_setup')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setLocEdit(r);setLocationName(str(r.name));setLocActive(r.active===true);setDrawer('location');}}>Edit</button>:undefined}/>:<EmptyState title="No locations" message="Add your main counter, bar, or kitchen storage locations."/>:<Loading q={locations}/>}
  </Panel>;
 
- const stockBalancesScreen=<Panel title="Stock balances" subtitle="Current active ingredient and packaged stock inventory by storage location" action={
+ const stockBalancesScreen=<div className="thermal-stack">
+  <StatStrip items={[
+   {label:'Active stock balances',value:stocks.length},
+   {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending`:undefined,onClick:()=>setLocalDest('orders')},
+   {label:'Open payables',value:money(openApTotal),onClick:()=>setLocalDest('payables')}
+  ]}/>
+  <Panel title="Stock balances" subtitle="Current active ingredient and packaged stock inventory by storage location" action={
   <div className="action-row">
-   {(c.grant('erp','stock_setup')||c.grant('erp','execute'))&&<Btn disabled={c.busy} onClick={()=>{setGProgress({});setGItemMode('new');setGItemName('');setGQty('');setGCost('');setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>}
+   {(c.grant('erp','stock_setup')||c.grant('erp','execute'))&&<Btn disabled={c.busy} onClick={()=>{setGProgress({});setGuidedStep('item');setGItemMode('new');setGItemName('');setGQty('');setGCost('');setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>}
    {c.grant('erp','execute')&&<button type="button" className="secondary" disabled={c.busy||!stocks.length} onClick={()=>{setStockId('');setStockQty('');setCost('');setDrawer('direct-receive');}}>Direct restock</button>}
   </div>
  }>
@@ -358,9 +411,10 @@ export function Erp(c:Context){
       <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setStockId(str(r.selection));setStockQty('');setCost('');setDrawer('direct-receive');}}>Restock</button>
      ):<span className="muted" style={{fontSize:'12px'}}>Inactive</span>:undefined}
     />
-   ):<EmptyState title="No matching active stock balances" message="Add an ingredient with opening stock above, or clear search filters." action={(c.grant('erp','stock_setup')||c.grant('erp','execute'))?<Btn disabled={c.busy} onClick={()=>{setGProgress({});setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>:undefined}/>}
+   ):<EmptyState title="No matching active stock balances" message="Add an ingredient with opening stock above, or clear search filters." action={(c.grant('erp','stock_setup')||c.grant('erp','execute'))?<Btn disabled={c.busy} onClick={()=>{setGProgress({});setGuidedStep('item');setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>:undefined}/>}
   </>:<Loading q={stock}/>}
- </Panel>;
+  </Panel>
+ </div>;
 
  const partiesScreen=<Panel title="Suppliers & customers directory" subtitle="Manage vendors for ingredients and approved customer credit accounts" action={
   c.grant('erp','party_write')&&<Btn disabled={c.busy} onClick={()=>{setPartyPrior(null);setParty('');setName('');setSupplier(true);setCustomer(false);setActive(true);setDrawer('party');}}>+ Add supplier / customer</Btn>
@@ -457,12 +511,28 @@ export function Erp(c:Context){
 
  function renderScreen(){
   switch(currentDest){
-   case 'counts':return <div className="thermal-stack"><StockOperations c={c} mode="count"/><CycleCountSessions c={c} stocks={stocks}/></div>;
+   case 'counts':return (
+    <div className="thermal-stack">
+     <div className="segmented-switch" role="group" aria-label="Physical count mode">
+      <button type="button" className={countModeTab==='quick'?'active':''} aria-pressed={countModeTab==='quick'} onClick={()=>setCountModeTab('quick')}>Quick physical count</button>
+      <button type="button" className={countModeTab==='cycle'?'active':''} aria-pressed={countModeTab==='cycle'} onClick={()=>setCountModeTab('cycle')}>Cycle count sessions</button>
+     </div>
+     {countModeTab==='quick'?<StockOperations c={c} mode="count"/>:<CycleCountSessions c={c} stocks={stocks}/>}
+    </div>
+   );
    case 'adjustments':return <StockOperations c={c} mode="movement"/>;
    case 'lots':return <InventoryLots {...c}/>;
    case 'orders':return ordersScreen;
    case 'batches':return <PurchaseBatches {...c}/>;
-   case 'replenishment':return <div className="thermal-stack"><DirectPurchasePanel c={c} stocks={stocks} parties={partyRows}/><Replenishment {...c}/></div>;
+   case 'replenishment':return (
+    <div className="thermal-stack">
+     <div className="segmented-switch" role="group" aria-label="Direct purchase and reorder views">
+      <button type="button" className={replenTab==='direct'?'active':''} aria-pressed={replenTab==='direct'} onClick={()=>setReplenTab('direct')}>Direct petty-cash purchase</button>
+      <button type="button" className={replenTab==='reorder'?'active':''} aria-pressed={replenTab==='reorder'} onClick={()=>setReplenTab('reorder')}>Reorder levels &amp; suggestions</button>
+     </div>
+     {replenTab==='direct'?<DirectPurchasePanel c={c} stocks={stocks} parties={partyRows}/>:<Replenishment {...c}/>}
+    </div>
+   );
    case 'payables':return payablesScreen;
    case 'parties':return partiesScreen;
    case 'disbursements':return <SupplierDisbursements {...c}/>;
@@ -479,78 +549,117 @@ export function Erp(c:Context){
  const guidedSelLoc=gLocMode==='existing'?gLocId:(gProgress.locationId??'');
  const guidedUnit=gItemMode==='new'?gUnit:(baseUnit(items.data,guidedSelItem)??'base unit');
  const guidedExistingBal=guidedSelItem&&guidedSelLoc?stockRows.find(r=>r.itemId===guidedSelItem&&r.locationId===guidedSelLoc):undefined;
+ const gItemReady=gItemMode==='new'?(!!gProgress.itemId||!!gItemName.trim()):!!gItemId;
+ const gLocReady=gLocMode==='existing'?!!gLocId:(!!gProgress.locationId||!!gLocName.trim());
+ const gOpeningReady=!gIncludeOpening||(accountingReady&&!!gQty.trim()&&!!gCost.trim()&&!!gDay);
+ const guidedSteps:WizardStep[]=[
+  {id:'item',title:'Item',summary:'Create a new ingredient or choose an existing active item.',done:gItemReady},
+  {id:'location',title:'Location',summary:'Pick the active storage bar or pantry for this stock balance.',done:gLocReady,disabled:!gItemReady},
+  {id:'opening',title:'Opening stock',summary:'Optionally receive starting quantity and acquisition cost.',done:gOpeningReady,disabled:!gItemReady||!gLocReady},
+  {id:'review',title:'Review',summary:'Confirm checkpoints and save to the server.',done:false,disabled:!gItemReady||!gLocReady||!gOpeningReady},
+ ];
  return (
   <div className="thermal-stack">
-   <StatStrip items={[
-    {label:'Active stock balances',value:stocks.length},
-    {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending`:undefined},
-    {label:'Open payables',value:money(openApTotal)}
-   ]}/>
    <Subnav categories={categories} activeId={currentDest} baseRoute="erp" onSelect={setLocalDest} ariaLabel="Inventory and purchasing navigation"/>
    {renderScreen()}
 
-   <Dialog open={drawer==='guided-add'} onClose={()=>setDrawer('')} title="Add ingredient & opening stock" subtitle="Guided intake: ingredient + active storage location + optional starting stock" variant="drawer-right">
-    <div className="form-stack">
-     {(gProgress.itemId||gProgress.locationId||gProgress.balanceReady)&&(
-      <div className="notice" role="status">
-       <strong>Resumable setup progress</strong>
-       <span>{gProgress.itemId?'Ingredient ✓':'Ingredient …'} · {gProgress.locationId||gLocMode==='existing'?'Location ✓':'Location …'} · {gProgress.balanceReady||guidedExistingBal?'Stock balance ✓':'Stock balance …'}</span>
-      </div>
-     )}
-     <div className="action-row">
-      <button type="button" className={gItemMode==='new'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.itemId} onClick={()=>setGItemMode('new')}>+ New ingredient</button>
-      <button type="button" className={gItemMode==='existing'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.itemId||!activeItems.length} onClick={()=>setGItemMode('existing')}>Existing active ingredient</button>
+   <Dialog open={drawer==='guided-add'} onClose={()=>setDrawer('')} title="Add ingredient & opening stock" subtitle="Stepped intake with resumable server checkpoints" variant="drawer-right" size="lg">
+    {(gProgress.itemId||gProgress.locationId||gProgress.balanceReady)&&(
+     <div className="notice compact-notice" role="status" style={{marginBottom:'10px'}}>
+      <strong>Confirmed checkpoints preserved</strong>
+      <span>{gProgress.itemId?'Ingredient saved ✓':'Ingredient pending'} · {gProgress.locationId||gLocMode==='existing'?'Location ready ✓':'Location pending'} · {gProgress.balanceReady||guidedExistingBal?'Balance prepared ✓':'Balance pending'}</span>
      </div>
-     {gItemMode==='new'?(
-      <div className="form-stack form-grid-2" style={{marginTop:0}}>
-       <Input label="Ingredient name" value={gItemName} set={setGItemName} placeholder="e.g. Fresh Milk, Espresso Beans"/>
-       <label>Base unit<select aria-label="Base unit" value={gUnit} disabled={!!gProgress.itemId} onChange={e=>setGUnit(e.target.value)}><option value="each">each (cups / pieces)</option><option value="g">g (grams)</option><option value="ml">ml (milliliters)</option></select></label>
-      </div>
-     ):(
-      <Pick label="Active ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={gItemId} set={setGItemId}/>
-     )}
-
-     <div className="action-row" style={{marginTop:'6px'}}>
-      <button type="button" className={gLocMode==='existing'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('existing')}>Existing active location</button>
-      <button type="button" className={gLocMode==='new'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('new')}>+ New location</button>
-     </div>
-     {gLocMode==='existing'?(
-      <Pick label="Active storage location" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={gLocId} set={setGLocId}/>
-     ):(
-      <Input label="New storage location name" value={gLocName} set={setGLocName} placeholder="e.g. Main Bar"/>
-     )}
-
-     <CheckCard label="Receive opening stock quantity & cost now" checked={gIncludeOpening} onChange={setGIncludeOpening}/>
-     {gIncludeOpening&&(
-      <>
-       {!accountingReady&&(
-        <div className="notice" role="alert">
-         <strong>Bookkeeping setup needed for opening stock receipt</strong>
-         <span>Uncheck opening stock to create just the ingredient/balance now, or complete bookkeeping in <a href="#/setup">Guided Setup</a> first.</span>
-        </div>
-       )}
-       <div className="form-stack form-grid-2" style={{marginTop:0}}>
-        <Input label={`Starting quantity (${guidedUnit})`} value={gQty} set={setGQty} inputMode="decimal" placeholder="1000"/>
-        <Input label="Total acquisition cost (PHP)" value={gCost} set={setGCost} inputMode="decimal" placeholder="950.00"/>
+    )}
+    <Wizard
+     ariaLabel="Add ingredient wizard"
+     steps={guidedSteps}
+     activeStepId={guidedStep}
+     onSelectStep={sid=>setGuidedStep(sid as 'item'|'location'|'opening'|'review')}
+     footer={
+      guidedStep==='item'?(
+       <div className="action-row" style={{justifyContent:'flex-end',width:'100%'}}>
+        <button type="button" className="primary" disabled={!gItemReady} onClick={()=>setGuidedStep('location')}>Next: Location →</button>
        </div>
-       <Input label="Receipt date" type="date" value={gDay} set={setGDay}/>
-      </>
+      ):guidedStep==='location'?(
+       <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
+        <button type="button" className="secondary" onClick={()=>setGuidedStep('item')}>← Back</button>
+        <button type="button" className="primary" disabled={!gLocReady} onClick={()=>setGuidedStep('opening')}>Next: Opening stock →</button>
+       </div>
+      ):guidedStep==='opening'?(
+       <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
+        <button type="button" className="secondary" onClick={()=>setGuidedStep('location')}>← Back</button>
+        <button type="button" className="primary" disabled={!gOpeningReady} onClick={()=>setGuidedStep('review')}>Next: Review →</button>
+       </div>
+      ):(
+       <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
+        <button type="button" className="secondary" disabled={c.busy} onClick={()=>setGuidedStep('opening')}>← Back</button>
+        <Btn disabled={c.busy||!gItemReady||!gLocReady||!gOpeningReady} onClick={()=>void runGuidedIntake()}>
+         {c.submitting?'Saving…':gIncludeOpening?'Save & receive opening stock':'Save & prepare stock balance'}
+        </Btn>
+       </div>
+      )
+     }
+    >
+     {guidedStep==='item'&&(
+      <div className="form-stack" style={{marginTop:0}}>
+       <div className="segmented-switch" role="group" aria-label="Ingredient choice">
+        <button type="button" className={gItemMode==='new'?'active':''} disabled={c.busy||!!gProgress.itemId} onClick={()=>setGItemMode('new')}>+ New ingredient</button>
+        <button type="button" className={gItemMode==='existing'?'active':''} disabled={c.busy||!!gProgress.itemId||!activeItems.length} onClick={()=>setGItemMode('existing')}>Existing active item</button>
+       </div>
+       {gItemMode==='new'?(
+        <div className="form-stack form-grid-2" style={{marginTop:0}}>
+         <Input label="Ingredient name" value={gItemName} set={setGItemName} placeholder="e.g. Fresh Milk, Espresso Beans"/>
+         <label>Base unit<select aria-label="Base unit" value={gUnit} disabled={!!gProgress.itemId} onChange={e=>setGUnit(e.target.value)}><option value="each">each (cups / pieces)</option><option value="g">g (grams)</option><option value="ml">ml (milliliters)</option></select></label>
+        </div>
+       ):(
+        <Pick label="Active ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={gItemId} set={setGItemId}/>
+       )}
+      </div>
      )}
-
-     <Btn
-      disabled={
-       c.busy||
-       (gItemMode==='new'&&!gProgress.itemId&&!gItemName.trim())||
-       (gItemMode==='existing'&&!gItemId)||
-       (gLocMode==='existing'&&!gLocId)||
-       (gLocMode==='new'&&!gProgress.locationId&&!gLocName.trim())||
-       (gIncludeOpening&&(!accountingReady||!gQty.trim()||!gCost.trim()||!gDay))
-      }
-      onClick={()=>void runGuidedIntake()}
-     >
-      {c.submitting?'Saving…':gIncludeOpening?'Save ingredient & receive opening stock':'Save ingredient & prepare balance'}
-     </Btn>
-    </div>
+     {guidedStep==='location'&&(
+      <div className="form-stack" style={{marginTop:0}}>
+       <div className="segmented-switch" role="group" aria-label="Storage location choice">
+        <button type="button" className={gLocMode==='existing'?'active':''} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('existing')}>Existing active location</button>
+        <button type="button" className={gLocMode==='new'?'active':''} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('new')}>+ New location</button>
+       </div>
+       {gLocMode==='existing'?(
+        <Pick label="Active storage location" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={gLocId} set={setGLocId}/>
+       ):(
+        <Input label="New storage location name" value={gLocName} set={setGLocName} placeholder="e.g. Main Bar"/>
+       )}
+      </div>
+     )}
+     {guidedStep==='opening'&&(
+      <div className="form-stack" style={{marginTop:0}}>
+       <CheckCard label="Receive opening stock quantity & acquisition cost now" checked={gIncludeOpening} onChange={setGIncludeOpening}/>
+       {gIncludeOpening&&(
+        <>
+         {!accountingReady&&(
+          <div className="notice compact-notice" role="alert" style={{marginBottom:0}}>
+           <strong>Bookkeeping setup needed for opening stock receipt</strong>
+           <span>Uncheck opening stock to prepare just the item/balance now, or initialize bookkeeping and open the month in <a href="#/setup">Guided Setup</a> first.</span>
+          </div>
+         )}
+         <div className="form-stack form-grid-2" style={{marginTop:0}}>
+          <Input label={`Starting quantity (${guidedUnit})`} value={gQty} set={setGQty} inputMode="decimal" placeholder="1000"/>
+          <Input label="Total acquisition cost (PHP)" value={gCost} set={setGCost} inputMode="decimal" placeholder="950.00"/>
+         </div>
+         <Input label="Receipt date" type="date" value={gDay} set={setGDay}/>
+        </>
+       )}
+      </div>
+     )}
+     {guidedStep==='review'&&(
+      <div className="form-stack" style={{marginTop:0}}>
+       <div className="wizard-review-grid">
+        <div className="wizard-review-item"><span>Ingredient</span><strong>{gItemMode==='new'?gItemName.trim():itemLabel(gItemId)} ({guidedUnit})</strong></div>
+        <div className="wizard-review-item"><span>Location</span><strong>{gLocMode==='new'?gLocName.trim():locationLabel(gLocId)}</strong></div>
+        <div className="wizard-review-item"><span>Opening stock</span><strong>{gIncludeOpening?`${gQty.trim()} ${guidedUnit} · ₱${gCost.trim()}`:'Prepare balance only (0 on hand)'}</strong></div>
+       </div>
+       <p className="muted" style={{margin:0}}>Each server checkpoint saves independently. If a later step fails, already confirmed steps are preserved and resumed cleanly without duplicates.</p>
+      </div>
+     )}
+    </Wizard>
    </Dialog>
 
    <Dialog open={drawer==='location'} onClose={()=>setDrawer('')} title={locEdit?'Edit storage location':'Add storage location'} variant="drawer-right">

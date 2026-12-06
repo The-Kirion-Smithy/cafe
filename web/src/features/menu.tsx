@@ -750,11 +750,20 @@ export function MenuWorkspace(c:Context){
     }
   }
 
+  const stationLabel=(raw:string)=>({
+    BAR:'Bar',
+    HOT_KITCHEN:'Hot kitchen',
+    PASTRY:'Pastry',
+    EXPO:'Expo',
+    UNASSIGNED:'Unassigned',
+  }[raw.toUpperCase()]??raw);
+
   const enrichedCatalog:Row[]=(catalog.data??[]).map((r):Row=>{
     const pol=policyMap.get(str(r.variantId));
+    const rawStation=pol?str(pol.kitchenStation):'UNASSIGNED';
     return {
       ...r,
-      kitchenStation:pol?str(pol.kitchenStation):'UNASSIGNED',
+      kitchenStation:stationLabel(rawStation),
       locationName:locLabel(r.locationId),
       strategyText:strategyLabel(r.stockStrategy),
       availabilityText:projectionLabel(r.availabilityStatus),

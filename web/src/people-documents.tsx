@@ -7,9 +7,10 @@ import {read,id,uid,version,businessPath,type Row,type Receipt} from './qualific
 import {WorkspaceTabs} from './ui/Tabs';
 import {Dialog} from './ui/Dialog';
 import {CheckCard} from './ui/FormControls';
+import {humanStatus} from './ui/Humanize';
 import {translateFailure} from './ui/TransactionOutcome';
 
-type Props={actor:string;branch:string;effective:Effective;route:string;onError:(e:unknown)=>void};
+type Props={actor:string;branch:string;branchName?:string;effective:Effective;route:string;subRoute?:string;onError:(e:unknown)=>void};
 type Cmd={module:'people'|'documents';path:string;body:{sourceId:string;key:string;command:Row}};
 type Records={rows:Row[]|undefined;error:string;allowed:boolean};
 type Ctx=Props&{rev:number;busy:boolean;run:(module:Cmd['module'],path:string,make:()=>Row)=>void;grant:(m:string,a:string)=>boolean;receipt:Receipt|null};
@@ -92,7 +93,8 @@ function People(c:Ctx){
   const attendanceColumns:[string,(r:Row)=>ReactNode][]=[['Employee',r=>names(r.employeeId)],dated('Clock-in','clockIn'),dated('Clock-out','clockOut'),dated('Effective in','effectiveIn'),dated('Effective out','effectiveOut')];
 
   const defaultTab=mine.allowed?'my-time':(employees.allowed||canManage)?'team':'branch-time';
-  const [tab,setTab]=useState(defaultTab);
+  const [tab,setTab]=useState(c.subRoute&&['my-time','team','branch-time','incidents'].includes(c.subRoute)?c.subRoute:defaultTab);
+  useEffect(()=>{if(c.subRoute&&['my-time','team','branch-time','incidents'].includes(c.subRoute))setTab(c.subRoute);},[c.subRoute]);
 
   const tabs=[
     ...(mine.allowed?[{
@@ -197,7 +199,7 @@ function People(c:Ctx){
                 emptyText="No shift-attendance links recorded yet."
                 columns={[
                   ['Employee',r=>str(r.employeeName)!=='—'?`${str(r.employeeName)} (${str(r.employeeCode)})`:str(r.cashierActorId).slice(0,8)],
-                  ['Shift status',r=>str(r.shiftState)],
+                  ['Shift status',r=>humanStatus(r.shiftState)],
                   ['At shift open',r=>r.clockedInAtShiftOpen===true?'Clocked in':'Not clocked in'],
                   ['Custody fence',r=>r.custodyAuthorityDistinct===true?'Custody independent':'Shared'],
                   dated('Linked at','linkedAt'),
@@ -226,7 +228,7 @@ function People(c:Ctx){
 
   return (
     <>
-      <WorkspaceTabs label="Staff and attendance sections" idPrefix="people" tabs={tabs} activeId={tab} onSelect={setTab}/>
+      <WorkspaceTabs label="Staff and attendance sections" idPrefix="people" tabs={tabs} activeId={tab} onSelect={next=>{setTab(next);window.location.hash='#/people/'+next;}}/>
 
       <Dialog open={drawer==='employee'} onClose={()=>setDrawer('')} title={employee?'Edit employee':'Add employee'} subtitle="Link a named branch account to an employee record" variant="drawer-right">
         <div className="form-stack">
@@ -294,9 +296,12 @@ function People(c:Ctx){
 const sourceKinds=[{value:'PR',label:'Purchase request'},{value:'PO',label:'Purchase order'},{value:'RR',label:'Receiving report'}];
 const sources:Record<string,[string,string,string]>={PR:['purchase-requests?limit=50&offset=0','procurement_read','requestId'],PO:['purchase-orders?limit=50&offset=0','procurement_read','orderId'],RR:['receiving-reports?limit=50&offset=0','procurement_read','receiptId'],AP:['documents?limit=50&offset=0','finance_read','documentId'],AR:['documents?limit=50&offset=0','finance_read','documentId'],Allocation:['allocations?limit=50&offset=0','finance_read','allocationId'],StockCount:['stock-operations?limit=50&offset=0','stock_manage','requestId']};
 
+const docKindLabel=(v:unknown)=>v==='PR'?'Purchase request':v==='PO'?'Purchase order':v==='RR'?'Receiving report':humanStatus(v);
+
 function Documents(c:Ctx){
   const registry=useRecords(c,'documents','registry','read'),prints=useRecords(c,'documents','prints','read');
-  const [tab,setTab]=useState('registry');
+  const [tab,setTab]=useState(c.subRoute&&['registry','prints'].includes(c.subRoute)?c.subRoute:'registry');
+  useEffect(()=>{if(c.subRoute&&['registry','prints'].includes(c.subRoute))setTab(c.subRoute);},[c.subRoute]);
   const [issueOpen,setIssueOpen]=useState(false);
   const [kind,setKind]=useState('RR'),[source,setSource]=useState(''),[series,setSeries]=useState('INT-RR'),[selected,setSelected]=useState(''),[why,setWhy]=useState(''),[downloadError,setDownloadError]=useState('');
   const meta=sources[kind],sourceRows=useRecords(c,'erp',meta?.[0]??'documents',meta?.[1]??'__unavailable');
@@ -321,7 +326,7 @@ function Documents(c:Ctx){
         label="Internal document sections"
         idPrefix="documents"
         activeId={tab}
-        onSelect={setTab}
+        onSelect={next=>{setTab(next);window.location.hash='#/documents/'+next;}}
         tabs={[
           {
             id:'registry',
@@ -337,24 +342,23 @@ function Documents(c:Ctx){
                   <Register
                     q={registry}
                     emptyText="No internal documents issued yet."
-                    columns={[col('Series','series'),col('Number','number'),col('Kind','kind'),['Source',r=>str(r.sourceId).slice(0,8)],dated('Issued','issuedAt'),col('State','state')]}
+                    columns={[col('Series','series'),col('Number','number'),['Type',r=>docKindLabel(r.kind)],['Source',r=>'#'+str(r.sourceId).slice(0,6).toUpperCase()],dated('Issued','issuedAt'),['Status',r=>humanStatus(r.state)]]}
                     action={r=>r.state==='Issued'&&(c.grant('documents','void')||c.grant('documents','reprint'))?<button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setSelected(str(r.documentId));setWhy('');}}>Actions</button>:null}
                   />
                 </Panel>
 
-                {selectedRow&&(
-                  <Panel title={`Document ${str(selectedRow.series)}-${str(selectedRow.number)}`}>
-                    <p className="muted">{str(selectedRow.kind)} · Internal non-fiscal record</p>
-                    <div className="form-stack">
+                <Dialog open={!!selectedRow} onClose={()=>setSelected('')} title={selectedRow?`Document ${str(selectedRow.series)}-${str(selectedRow.number)}`:'Document actions'} subtitle={selectedRow?`${docKindLabel(selectedRow.kind)} · Internal non-fiscal record`:''} variant="drawer-right">
+                  {selectedRow&&(
+                    <div className="form-stack" style={{marginTop:0}}>
                       <Field label="Reason for copy or void" value={why} set={setWhy} maxLength={500} placeholder="e.g. Supplier receiving file copy"/>
                       <div className="action-row">
-                        {c.grant('documents','reprint')&&sourceAccess(selectedRow.kind)&&<Btn disabled={c.busy||!why.trim()} onClick={()=>c.run('documents','reprint',()=>({printId:uid(),documentId:id(selectedRow.documentId),reason:required(why,500)}))}>Generate HTML copy</Btn>}
+                        {c.grant('documents','reprint')&&sourceAccess(selectedRow.kind)&&<Btn disabled={c.busy||!why.trim()} onClick={()=>{c.run('documents','reprint',()=>({printId:uid(),documentId:id(selectedRow.documentId),reason:required(why,500)}));setSelected('');}}>Generate HTML copy</Btn>}
                         {c.grant('documents','void')&&<Btn variant="secondary" disabled={c.busy||!why.trim()} onClick={()=>{c.run('documents','void',()=>({documentId:id(selectedRow.documentId),reason:required(why,500)}));setSelected('');}}>Void copy</Btn>}
                         <button type="button" className="secondary" onClick={()=>setSelected('')}>Close</button>
                       </div>
                     </div>
-                  </Panel>
-                )}
+                  )}
+                </Dialog>
 
                 {result?.mediaType==='text/html'&&c.grant('documents','reprint')&&sourceAccess(registry.rows?.find(r=>r.documentId===result.documentId)?.kind)&&(
                   <Panel title="Recorded HTML copy ready">
@@ -433,8 +437,8 @@ export default function PeopleWorkspace(p:Props){
 
   return (
     <div className="qualification">
-      <div className="panel-head" style={{marginBottom:'4px'}}>
-        <span className="muted" style={{fontSize:'13px'}}>{operational?'Live branch workspace · Online only':'Isolated qualification workspace'}</span>
+      <div className="workspace-utility-bar">
+        <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
         <button className="secondary compact-btn" type="button" disabled={busy} onClick={()=>{setRev(v=>v+1);setReceipt(null);}}>Refresh data</button>
       </div>
       {operational&&durable.notice}

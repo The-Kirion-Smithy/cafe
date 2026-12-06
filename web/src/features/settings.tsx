@@ -93,11 +93,9 @@ export function SettingsWorkspace(c:Context){
  const canManagePrinter=c.grant('sales','register.manage');
 
  const navCategories:SubnavCategory[]=[
-  {id:'receipts',label:'Workspace Settings',items:[
-   {id:'receipts',label:'Receipts & layout'},
-   {id:'printers',label:'Terminal printers & queue'},
-   {id:'policies',label:'Branch operational policies'},
-  ]},
+  {id:'receipts',label:'Receipts & layout',items:[{id:'receipts',label:'Receipts & layout'}]},
+  {id:'printers',label:'Printers & queue',items:[{id:'printers',label:'Terminal printers & queue'}]},
+  {id:'policies',label:'Branch policies',items:[{id:'policies',label:'Branch operational policies'}]},
  ];
 
  const selectDest=(dest:string)=>{
@@ -158,7 +156,7 @@ export function SettingsWorkspace(c:Context){
           <div className="panel-head" style={{marginBottom:'8px'}}>
            <div>
             <h3 style={{margin:0}}>Branch receipt footer message</h3>
-            <small className="muted">Persisted server-side for all POS customer receipts &amp; shift summaries in branch {c.branch}.</small>
+            <small className="muted">Persisted server-side for all POS customer receipts &amp; shift summaries in {c.branchName||'this branch'}.</small>
            </div>
            <Freshness q={policies}/>
           </div>
@@ -245,7 +243,7 @@ export function SettingsWorkspace(c:Context){
         </div>
         <div className={`receipt-paper w${widthDraft}`} aria-label="Sample receipt preview">
          <header className="rp-header">
-          <strong>{str(c.branch).toUpperCase()}</strong>
+          <strong>{(c.branchName||'Café Branch').toUpperCase()}</strong>
           {sandboxSubtitle.trim()&&<span>{sandboxSubtitle.trim()}</span>}
           <span>INTERNAL NON-FISCAL ACKNOWLEDGMENT</span>
           {previewTemplate==='customer'?(

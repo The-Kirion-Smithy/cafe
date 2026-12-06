@@ -124,14 +124,15 @@ const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager',{label:string;desc:strin
   },
 };
 
-type Props={actor:string;branch:string;refresh:()=>Promise<void>;onError:(e:unknown)=>void};
+type Props={actor:string;branch:string;subRoute?:string;refresh:()=>Promise<void>;onError:(e:unknown)=>void};
 
-export function Administration({actor,branch,refresh,onError}:Props){
+export function Administration({actor,branch,subRoute,refresh,onError}:Props){
   const [data,setData]=useState<Admin|null>(null);
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [epoch,setEpoch]=useState(0);
-  const [tab,setTab]=useState('staff');
+  const [tab,setTab]=useState(subRoute&&['staff','modules','roles'].includes(subRoute)?subRoute:'staff');
+  useEffect(()=>{if(subRoute&&['staff','modules','roles'].includes(subRoute))setTab(subRoute);},[subRoute]);
   const [addUserOpen,setAddUserOpen]=useState(false);
   const [pendingConfirm,setPendingConfirm]=useState<{title:string;subtitle?:string;body:string;confirmLabel:string;tone?:'primary'|'danger';run:()=>Promise<void>}|null>(null);
   const [role,setRole]=useState<Role|null>(null);
@@ -179,7 +180,16 @@ export function Administration({actor,branch,refresh,onError}:Props){
   function saveRole(e:FormEvent){
     e.preventDefault();
     const id=role?.roleId??crypto.randomUUID();
-    void mutate(()=>iam.role(branch,id,name.trim(),grants));
+    const trimmed=name.trim();
+    setPendingConfirm({
+      title:role?`Save changes to "${trimmed}"?`:`Create role "${trimmed}"?`,
+      subtitle:`${grants.length} effective permission${grants.length===1?'':'s'}`,
+      body:role
+        ?`Updates branch permissions for all staff assigned to "${trimmed}" immediately upon confirmation.`
+        :`Creates the "${trimmed}" role with ${grants.length} selected permissions for this branch.`,
+      confirmLabel:role?'Save role':'Create role',
+      run:()=>mutate(()=>iam.role(branch,id,trimmed,grants)),
+    });
   }
 
   function createUser(e:FormEvent){
@@ -213,7 +223,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
             label="Users, modules and roles"
             idPrefix="admin"
             activeId={tab}
-            onSelect={setTab}
+            onSelect={next=>{setTab(next);window.location.hash='#/admin/'+next;}}
             tabs={[
               {
                 id:'staff',
@@ -392,7 +402,21 @@ export function Administration({actor,branch,refresh,onError}:Props){
                       <form onSubmit={saveRole} className="form-stack">
                         <h3>{role?`Edit role · ${role.name}`:'Create role'}</h3>
                         <label>Role name<input required maxLength={100} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} disabled={busy} placeholder="e.g. Cashier"/></label>
-                        <p className="muted" style={{margin:0}}>Selected permissions: <strong>{grants.length}</strong>. Expand any module below to customize individual capabilities.</p>
+                        <p className="muted" style={{margin:0}}>Selected permissions: <strong>{grants.length}</strong>. Review included responsibilities below or expand any module for advanced grants.</p>
+                        <div className="wizard-review-grid">
+                          <div className="wizard-review-item">
+                            <span>Sell &amp; collect payment</span>
+                            <strong>{grants.some(x=>x.feature==='sales'&&x.action==='confirm-cart')?'Included':'Not included'}</strong>
+                          </div>
+                          <div className="wizard-review-item">
+                            <span>Kitchen preparation</span>
+                            <strong>{grants.some(x=>x.feature==='sales'&&x.action==='prepare')?'Included':'Not included'}</strong>
+                          </div>
+                          <div className="wizard-review-item">
+                            <span>Approve other staff</span>
+                            <strong>{grants.some(x=>['approve-close','approve_void','approve_finance','approve_purchase'].includes(x.action))?'Included (Review)':'Not included'}</strong>
+                          </div>
+                        </div>
                         {(name===ROLE_PRESETS.Manager.label||grants.length>=25)&&(
                           <div className="notice" role="status" style={{margin:0,borderLeft:'4px solid #b45309',background:'#fffbeb'}}>
                             <strong>Broad multi-module authority ({grants.length} permissions)</strong>

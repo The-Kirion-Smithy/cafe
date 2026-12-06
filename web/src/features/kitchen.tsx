@@ -1,6 +1,6 @@
 import {businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useState} from 'react';
-import {sales,id,version,type Row} from '../qualification-api';
+import {sales,erp,uid,id,version,type Row} from '../qualification-api';
 import {humanStatus,shortCode} from '../ui/Humanize';
 import {useRead,Panel,Freshness,str,Btn,Loading} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
@@ -33,6 +33,7 @@ export function Kitchen(c:Context){
   const q=useRead<Row[]>(c,'sales','kitchen-queue','kitchen.read',true);
   const allStationLines=useRead<Row[]>(c,'erp',qualification?'kitchen-stations?limit=100&offset=0':'','kitchen.read',true,'sales');
   const [station,setStation]=useState<string>('');
+  const [mobileLane,setMobileLane]=useState<'waiting'|'preparing'|'ready'>('waiting');
   const filteredStationLines=useRead<Row[]>(c,'erp',qualification&&station?'kitchen-stations?station='+encodeURIComponent(station)+'&limit=100&offset=0':'','kitchen.read',true,'sales');
   const [,setTick]=useState(0);
 
@@ -130,11 +131,30 @@ export function Kitchen(c:Context){
       </div>
 
       {q.data?(
-        <div className="kds-board">
-          {columns.map(([stage,title])=>{
-            const colTickets=visibleTickets.filter(t=>t.stage===stage);
-            return (
-              <section key={stage} className="kds-column" aria-label={title}>
+        <>
+          <div className="kds-mobile-tabs" role="tablist" aria-label="Kitchen status lane">
+            {columns.map(([stage,title])=>{
+              const count=visibleTickets.filter(t=>t.stage===stage).length;
+              return (
+                <button
+                  key={stage}
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileLane===stage}
+                  className={mobileLane===stage?'active':''}
+                  onClick={()=>setMobileLane(stage)}
+                >
+                  <span>{title.replace(' queue','').replace(' for handoff','')}</span>
+                  <span>({count})</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="kds-board">
+            {columns.map(([stage,title])=>{
+              const colTickets=visibleTickets.filter(t=>t.stage===stage);
+              return (
+                <section key={stage} className={'kds-column'+(mobileLane!==stage?' mobile-hidden':'')} aria-label={title}>
                 <header className="kds-column-head">
                   <h2>{title}</h2>
                   <span className="kds-col-count">{colTickets.length}</span>
@@ -201,6 +221,17 @@ export function Kitchen(c:Context){
                             ):(
                               <p className="kds-handoff-note">Awaiting cashier handoff</p>
                             )}
+                            {qualification&&c.grant('sales','confirm-cart')&&(
+                              <button
+                                type="button"
+                                className="secondary compact-btn"
+                                style={{marginTop:'6px',width:'100%'}}
+                                disabled={c.busy}
+                                onClick={()=>void c.run(()=>erp('kitchen-ticket-print',{jobId:uid(),saleId:id(r.saleId),reason:'Kitchen station ticket copy'}),{title:'Kitchen ticket queued'})}
+                              >
+                                Queue kitchen ticket
+                              </button>
+                            )}
                           </div>
                         </article>
                       );
@@ -210,7 +241,8 @@ export function Kitchen(c:Context){
               </section>
             );
           })}
-        </div>
+          </div>
+        </>
       ):(
         <Panel title="Paid preparation queue"><Loading q={q}/></Panel>
       )}

@@ -3,6 +3,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {change,reason} from '../iam';
 import {sales,erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Wizard,type WizardStep} from '../ui/Wizard';
+import {Dialog} from '../ui/Dialog';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {humanStatus,humanActionName,parsePolicyValue,shortCode} from '../ui/Humanize';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
@@ -32,8 +33,8 @@ function OrderDraftsPanel({c,cart,setCart,menu,onResumed}:{c:Context;cart:CartSe
  const drafts=useRead<Row[]>(c,'erp','order-drafts?state=Parked&limit=50&offset=0','menu.read',true,'sales');
  const [ch,setCh]=useState('DineIn'),[table,setTable]=useState(''),[notes,setNotes]=useState('');
  if(!qualification||!c.grant('sales','menu.read'))return null;
- return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation.</p><Freshness q={drafts}/>{c.grant('sales','confirm-cart')&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
- {drafts.data?<Table rows={drafts.data} cols={[['channel','Channel'],['tableLabel','Table'],['notes','Notes'],['version','Version']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});setCart(restored);c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Resumed'}));onResumed?.();}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}))} >Cancel draft</button></div>:undefined}/>:<Loading q={drafts}/>}</Panel>;
+ return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation.</p><Freshness q={drafts}/>{c.grant('sales','confirm-cart')&&cart.length>0&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
+ {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel)}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});setCart(restored);c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Resumed'}));onResumed?.();}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
 }
 
 export function Cashier(c:Context){
@@ -84,6 +85,8 @@ export function Cashier(c:Context){
  const [deliveryRate,setDeliveryRate]=useState(''),[recipient,setRecipient]=useState(''),[contact,setContact]=useState(''),[address,setAddress]=useState('');
  const [channel,setChannel]=useState('GCASH'),[evidence,setEvidence]=useState(''),[tenderAmount,setTenderAmount]=useState(''),[electronicVerified,setElectronicVerified]=useState(false);
  const [cancelOpen,setCancelOpen]=useState(false);
+ const [mobileCartOpen,setMobileCartOpen]=useState(false);
+ const [modifierDrawerOpen,setModifierDrawerOpen]=useState(false);
 
  const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
@@ -333,6 +336,7 @@ export function Cashier(c:Context){
   setEvidence('');
   setElectronicVerified(false);
   setCancelOpen(false);
+  setMobileCartOpen(false);
  }
 
  const categories=useMemo(()=>{
@@ -387,21 +391,21 @@ export function Cashier(c:Context){
  const floatCents=tryCents(float),countCents=tryCents(count),receivedCents=tryCents(received),electronicCents=tryCents(tenderAmount);
  const changePreview=receivedCents!==null&&remaining!==null&&receivedCents>=remaining?receivedCents-remaining:null;
  const cashMissingGrants=[
-  !canCashIntent?'Start cash payment (sales:cash-intent)':null,
-  !canCashComplete?'Confirm cash received (sales:cash-complete)':null,
+  !canCashIntent?'Start cash payment':null,
+  !canCashComplete?'Confirm cash received':null,
  ].filter((x):x is string=>!!x);
  const cashBlockReason=
   c.submitting?'Submitting request to server…':
   c.busy?'Actions paused while resolving the pending request or version conflict above.':
   !shift.current||!orders.current?'Syncing updated shift custody and order state…':
   shift.error?`${shift.error} Pair this counter browser in Terminals & pairing and refresh.`:
-  !s?'No open shift on this register. Open your shift in Shift & Blind Count first.':
-  s.state!=='Open'?`Shift is ${str(s.state)}. Payments can only be recorded while Open.`:
-  cashMissingGrants.length>0?`Cash payment disabled: Cashier role lacks ${cashMissingGrants.join(' and ')}. Update permissions in Users & roles (then click Refresh data).`:
+  !s?'No open shift on this register. Open your shift in My shift first.':
+  s.state!=='Open'?`Shift is ${humanStatus(s.state)}. Payments can only be recorded while Open.`:
+  cashMissingGrants.length>0?`Cash payment disabled: Cashier role lacks ${cashMissingGrants.join(' and ')}. Ask an administrator to update role permissions in Users & roles.`:
   (canCart&&tenders.error)?`Unable to load shift tenders (${tenders.error}). Verify terminal pairing and click Refresh data.`:
   (canCart&&!tenders.data)?'Syncing shift tenders…':
-  pendingMixed?'Complete the pending mixed-payment reversal in Expenses & Reversals before taking new payment.':
-  evidencePending?'An electronic payment proof is awaiting manager review in Owner → Payment evidence.':
+  pendingMixed?'Complete the pending mixed-payment reversal in More → Expenses & Reversals before taking new payment.':
+  evidencePending?'An electronic payment proof is awaiting manager review in Approvals.':
   receivedCents===null?'Enter the cash received amount (or tap Exact / quick cash chip above).':
   (remaining!==null&&receivedCents<remaining)?`Cash must cover the full remaining balance (${money(remaining)}). For split payments, record GCash / Maya / Card / Bank first.`:
   '';
@@ -410,9 +414,9 @@ export function Cashier(c:Context){
   c.busy?'Actions paused while resolving the pending request or version conflict above.':
   !shift.current||!orders.current?'Syncing updated shift custody and order state…':
   shift.error?`${shift.error} Pair this counter browser in Terminals & pairing and refresh.`:
-  !s?'No open shift on this register. Open your shift in Shift & Blind Count first.':
-  s.state!=='Open'?`Shift is ${str(s.state)}. Tenders require an Open shift.`:
-  !canElectronicPay?'Electronic payment disabled: Cashier role lacks "Verify & complete GCash / Maya / Card / Bank payments" (sales:electronic-confirm) in Users & roles.':
+  !s?'No open shift on this register. Open your shift in My shift first.':
+  s.state!=='Open'?`Shift is ${humanStatus(s.state)}. Tenders require an Open shift.`:
+  !canElectronicPay?'Electronic payment disabled: Cashier role lacks permission to verify & complete GCash / Maya / Card / Bank payments. Ask an administrator to enable it in Users & roles.':
   !tenders.data?(tenders.error?`Unable to load shift tenders (${tenders.error}).`:'Syncing shift tenders…'):
   pendingMixed?'Complete the pending mixed-payment reversal first.':
   evidencePending?'One legacy electronic proof is awaiting manager review on this order.':
@@ -425,11 +429,11 @@ export function Cashier(c:Context){
   c.busy?'Waiting on current server operation or conflict recovery.':
   !shift.current||!orders.current?'Syncing updated shift custody and order version…':
   s?.state!=='Open'?'Shift must be Open to complete cash collection.':
-  !canCashComplete?'Role lacks "Confirm cash received & complete payment" (sales:cash-complete). Update role permissions in Users & roles.':
+  !canCashComplete?'Your role lacks permission to confirm cash received & complete payment. Ask an administrator to update role permissions in Users & roles.':
   '';
  const handoffBlockReason=
   c.busy?'Waiting on current server operation.':
-  !c.grant('sales','fulfill')?'Order is Ready, but Cashier role lacks "Hand off prepared orders" (sales:fulfill) in Users & roles.':
+  !c.grant('sales','fulfill')?'Order is Ready, but your role lacks permission to hand off prepared orders. Ask an administrator to update role permissions in Users & roles.':
   '';
  const activeRegister=s?registers.data?.find(r=>r.drawerId===s.drawerId):undefined;
  const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):'Register '+str(s.drawerId).slice(0,8)):'';
@@ -477,13 +481,12 @@ export function Cashier(c:Context){
  ):openWizardStep==='float'?(
   <div className="form-stack">
    {qualification&&openingPolicy?.enabled===true&&(
-    <div className="quick-tender-row">
-     <button type="button" className="quick-tender-chip" onClick={()=>setFloat((Number(openingPolicy.amountCentavos)/100).toFixed(2))}>
-      Fill approved float ({money(openingPolicy.amountCentavos)})
-     </button>
+    <div className="notice compact-notice" style={{marginBottom:0}}>
+     <strong>Approved opening float policy: {money(openingPolicy.amountCentavos)}</strong>
+     <span>Physically count the cash inside your drawer and enter the actual counted amount below.</span>
     </div>
    )}
-   <Input label="Opening cash counted (PHP)" value={float} set={setFloat} inputMode="decimal" placeholder="2000.00"/>
+   <Input label="Physical opening cash counted (PHP)" value={float} set={setFloat} inputMode="decimal" placeholder="Enter counted amount"/>
    {float.trim()&&(
     floatCents===null
      ?<small className="field-error" role="alert">Enter a valid PHP amount (for example 2000.00).</small>
@@ -560,8 +563,8 @@ export function Cashier(c:Context){
     <strong>Blind count confidentiality active</strong>
     <span>Expected drawer cash remains hidden until the drawer is closed so counts remain independent.</span>
    </div>
-   <details className="details-disclosure" open>
-    <summary><strong>Philippine Peso denomination helper (optional)</strong></summary>
+   <details className="details-disclosure">
+    <summary><strong>Philippine Peso bill &amp; coin counter (optional)</strong></summary>
     <div className="denom-grid" style={{marginTop:'10px'}}>
      {[1000,500,200,100,50,20,10,5,1].map(bill=>(
       <label className="denom-cell" key={bill}><span>₱{bill}</span><input aria-label={`Count of PHP ${bill}`} type="number" min={0} max={10000} value={denoms[bill]||0} onChange={e=>updateDenom(bill,e.target.value)}/></label>
@@ -719,12 +722,28 @@ export function Cashier(c:Context){
     </div>
    ):<p className="muted" style={{marginTop:'14px'}}>No menu items match the current search or category filter.</p>):<Loading q={menu}/>}
    {hasActiveModifiers&&item&&(
-    <div className="review-confirm-box" style={{marginTop:'14px'}}>
-     <h3>Customize {menuName(item)}</h3>
-     <ModifierFields selection={modifierSelection}/>
-     <div className="action-row" style={{marginTop:'10px'}}><Input label="Quantity" value={qty} set={setQty}/><Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={applySelectedWithModifiers}>Apply options to cart</Btn></div>
+    <div className="notice compact-notice" style={{marginTop:'12px',marginBottom:0}}>
+     <div className="panel-head" style={{marginBottom:0,borderBottom:0,paddingBottom:0}}>
+      <div>
+       <strong>Options available for {menuName(item)}</strong>
+       <div className="muted" style={{fontSize:'12.5px'}}>Customize milk, shots, or add-ons before confirming.</div>
+      </div>
+      <button type="button" className="secondary compact-btn" onClick={()=>setModifierDrawerOpen(true)}>Customize options</button>
+     </div>
     </div>
    )}
+   <Dialog open={modifierDrawerOpen&&hasActiveModifiers&&!!item} onClose={()=>setModifierDrawerOpen(false)} title={item?`Customize ${menuName(item)}`:'Customize item'} subtitle="Selected options freeze price and ingredient usage at checkout" variant="drawer-right">
+    {item&&(
+     <div className="form-stack" style={{marginTop:0}}>
+      <ModifierFields selection={modifierSelection}/>
+      <Input label="Quantity" value={qty} set={setQty} inputMode="numeric"/>
+      <div className="action-row">
+       <Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={()=>{applySelectedWithModifiers();setModifierDrawerOpen(false);}}>Apply options to cart</Btn>
+       <button type="button" className="secondary" onClick={()=>setModifierDrawerOpen(false)}>Cancel</button>
+      </div>
+     </div>
+    )}
+   </Dialog>
    {!canCart&&item&&(
     <div className="review-confirm-box" style={{marginTop:'14px'}}>
      <h3>{menuName(item)} · {money(item.unitCentavos)}</h3>
@@ -785,6 +804,7 @@ export function Cashier(c:Context){
     onClose={()=>setWizardPreviewOpen(false)}
     order={wizardOrder}
     tenders={wizardTenders}
+    branchName={c.branchName}
     receiptRef={receiptReference(wizardOrder)}
     footerNote={receiptFooterNote}
     defaultWidthMm={printerPaperWidth}
@@ -801,9 +821,14 @@ export function Cashier(c:Context){
 
  const activeCheckoutSection=order&&(
   <div className="form-stack" style={{marginTop:0}}>
+   <ol className="shift-steps" aria-label="Checkout progress" style={{padding:'8px 10px'}}>
+    <li className="done">1. Order</li>
+    <li className="current">2. Payment</li>
+    <li>3. Receipt</li>
+   </ol>
    <div className="panel-head" style={{marginBottom:0}}>
     <strong>Checkout · #{str(order.saleId).slice(0,6).toUpperCase()}</strong>
-    <button type="button" className="secondary compact-btn" disabled={c.busy||!!pending} onClick={()=>{payingOrderIdRef.current='';setSaleId('');setReceived('');setTenderAmount('');setElectronicVerified(false);setCancelOpen(false);}}>
+    <button type="button" className="secondary compact-btn" disabled={c.busy||!!pending} onClick={()=>{payingOrderIdRef.current='';setSaleId('');setReceived('');setTenderAmount('');setElectronicVerified(false);setCancelOpen(false);setMobileCartOpen(false);}}>
      ← New customer
     </button>
    </div>
@@ -986,7 +1011,7 @@ export function Cashier(c:Context){
         >
          Confirm cancel unpaid order
         </Btn>
-        {!canVoidUnpaid&&<small className="field-error">Cashier role lacks &quot;Void unpaid order&quot; (sales:void-unpaid) permission.</small>}
+        {!canVoidUnpaid&&<small className="field-error">Your role lacks permission to cancel unpaid orders. Ask an administrator to review role grants.</small>}
        </>
       ):(
        <>
@@ -1107,7 +1132,11 @@ export function Cashier(c:Context){
  );
 
  const rightRail=(
-  <div className="pos-right-rail">
+  <div className={'pos-right-rail'+(mobileCartOpen?' mobile-open':' mobile-collapsed')}>
+   <div className="pos-mobile-sheet-close">
+    <strong>{wizardOrder?'Order confirmed':order?'Review & pay':'Current order'}</strong>
+    <button type="button" className="secondary compact-btn" onClick={()=>setMobileCartOpen(false)}>← Back to menu</button>
+   </div>
    <section className="pos-rail-panel" aria-label="Single customer checkout">
     {receiptWizardSection??(receiptWizardSaleId?<div className="notice" role="status"><strong>PAYMENT SUCCESSFUL</strong><span>Loading authoritative receipt summary…</span></div>:(activeCheckoutSection??cartSection))}
    </section>
@@ -1265,6 +1294,7 @@ export function Cashier(c:Context){
      onClose={()=>setHistoryPreview(null)}
      order={historyPreview.order}
      tenders={(tenders.data??[]).filter(t=>t.saleId===historyPreview.order.saleId&&t.state==='Confirmed')}
+     branchName={c.branchName}
      receiptRef={receiptReference(historyPreview.order)}
      footerNote={receiptFooterNote}
      defaultWidthMm={printerPaperWidth}
@@ -1379,7 +1409,22 @@ export function Cashier(c:Context){
    case 'shift':return shiftTabContent;
    case 'shift-records':return shiftRecordsPanel;
    case 'exceptions':return exceptionsPanel;
-   default:return <div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>;
+   default:return (
+    <>
+     <div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>
+     {!mobileCartOpen&&(cart.length>0||!!order||!!wizardOrder)&&(
+      <div className="pos-mobile-cart-bar" role="region" aria-label="Mobile order summary">
+       <div>
+        <small>{wizardOrder?'Payment confirmed':order?`Order #${str(order.saleId).slice(0,6).toUpperCase()}`:`${totalCartQty} ${totalCartQty===1?'item':'items'} in cart`}</small>
+        <strong>{wizardOrder?money(wizardOrder.totalCentavos):order?money(remaining??order.totalCentavos):money(estimate)}</strong>
+       </div>
+       <button type="button" onClick={()=>setMobileCartOpen(true)}>
+        {wizardOrder?'View receipt':order?'Continue payment':'View order & pay'}
+       </button>
+      </div>
+     )}
+    </>
+   );
   }
  }
 

@@ -67,9 +67,11 @@ export function Subnav({
     }
   }
 
+  const hasSubrow=!!(activeCat&&activeCat.items.length>1);
+
   return (
     <div className="subnav-shell" role="navigation" aria-label={ariaLabel}>
-      <div className="subnav-cat-row">
+      <div className={'subnav-cat-row'+(hasSubrow?' has-subrow':'')}>
         <div
           ref={tabListRef}
           className="ws-tablist"

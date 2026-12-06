@@ -113,8 +113,8 @@ export default function Qualification(p:Props){
  const c:Context={...p,scope,last,clearLast:()=>{setLast(null);setBannerOutcome(null);setModalOutcome(null);},rev,refresh,run,busy:isBlocked,submitting:operational?durable.blocked&&!pending:busy,grant:(m,a)=>has(p.effective,m,a)};
  return (
   <div className="qualification">
-   <div className="panel-head" style={{marginBottom:'4px'}}>
-    <span className="muted" style={{fontSize:'13px'}}>{operational?'Live branch workspace · Online only':'Isolated qualification workspace'}</span>
+   <div className="workspace-utility-bar">
+    <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
     <div className="action-row">
      {(operational?durable.blocked&&!pending:busy)&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
      <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{refresh();p.onRefreshAccess?.();}}>Refresh data</button>

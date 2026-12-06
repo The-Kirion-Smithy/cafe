@@ -250,7 +250,8 @@ export function App(){
   const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
   const ownerFinanceAccess=erp&&(has(effective,'erp','finance_read')||has(effective,'erp','journal_read'));
-  const ownerAccess=sales||ownerFinanceAccess;
+  const ownerSalesAccess=sales&&['report.read','approve-close','approve_void','evidence-resolve','approve-cash-operation','register.manage'].some(a=>has(effective,'sales',a));
+  const ownerAccess=ownerSalesAccess||ownerFinanceAccess;
 
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
   const visible=routes.filter(x=>
@@ -295,11 +296,11 @@ export function App(){
     </section>
   );
   else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
-  else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={async()=>{await refresh();}} onError={onError}/>;
-  else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
-  else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
+  else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} subRoute={subRoute} refresh={async()=>{await refresh();}} onError={onError}/>;
+  else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} branchName={branch.name} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
+  else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} branchName={branch.name} effective={effective} route={route} subRoute={subRoute} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
-  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='settings'&&settingsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&ownerAccess)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?landingRoute(effective):route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
+  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='settings'&&settingsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&ownerAccess)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} branchName={branch.name} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?landingRoute(effective):route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
   else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective} admin={admin}/>;
   else if(route==='settings')view=<Note title="Access denied">Receipt &amp; branch settings require an authorized administrator or register/stock permission.</Note>;
   else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
@@ -409,11 +410,18 @@ export function App(){
       </main>
       {session&&route!=='login'&&visible.length>0&&(
         <nav className="mobile-footnav" aria-label="Mobile quick navigation">
-          {visible.filter(x=>x.id!=='setup'&&x.id!=='status').slice(0,4).map(x=>(
-            <a key={x.id} href={`#/${x.id}`} className="mobile-footnav-link" aria-current={route===x.id?'page':undefined}>
-              <span>{x.name.replace('Point of sale','Counter').replace('Inventory & purchasing','Stock').replace('Dashboard & approvals','Today').replace('Financial reports','Reports').replace('Kitchen board','Kitchen').replace('Delivery & bookings','Fulfill')}</span>
-            </a>
-          ))}
+          {(()=>{
+            const primaryId=effective?landingRoute(effective):'owner';
+            const ordered=[
+              ...visible.filter(x=>x.id===primaryId),
+              ...visible.filter(x=>x.id!==primaryId&&x.id!=='setup'&&x.id!=='status'),
+            ];
+            return ordered.slice(0,3).map(x=>(
+              <a key={x.id} href={`#/${x.id}`} className="mobile-footnav-link" aria-current={route===x.id?'page':undefined}>
+                <span>{x.name.replace('Point of sale','Counter').replace('Inventory & purchasing','Stock').replace('Dashboard & approvals','Today').replace('Financial reports','Reports').replace('Kitchen board','Kitchen').replace('Delivery & bookings','Fulfill').replace('Menu & products','Menu').replace('Settings & receipts','Settings').replace('Staff & attendance','Staff').replace('Internal documents','Docs').replace('Terminals & pairing','Devices').replace('Users & roles','Roles')}</span>
+              </a>
+            ));
+          })()}
           <button type="button" className="mobile-footnav-more" onClick={()=>setNav(v=>!v)} aria-expanded={nav} aria-controls="navigation">
             More
           </button>
