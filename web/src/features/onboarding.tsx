@@ -335,7 +335,7 @@ export function OnboardingWorkspace(c:Context){
             </>
           )}
           <div className="action-row" style={{marginTop:'14px'}}>
-            <a className="primary" href="#/devices">Open Terminals &amp; pairing →</a>
+            <a className="primary-link-btn" href="#/devices">Open Terminals &amp; pairing →</a>
             <button type="button" className="secondary" onClick={()=>setActiveStep(4)}>Continue to Step 4 (Storage &amp; items) →</button>
           </div>
         </Panel>
@@ -520,9 +520,9 @@ export function OnboardingWorkspace(c:Context){
               ):(
                 <p role="alert" className="muted">Requires finance approval permission to initialize bookkeeping.</p>
               )}
-              <details>
-                <summary style={{cursor:'pointer',fontSize:'13px'}} className="muted">Accounting template details</summary>
-                <p className="muted" style={{marginTop:'6px',fontSize:'13px'}}>Uses standard internal management template (<code>CAFE-PH-STD-V1</code>, <code>cpa_validated=false</code>, <code>StatutoryInvoicingEnabled=false</code>).</p>
+              <details className="details-disclosure">
+                <summary>Accounting template details</summary>
+                <p className="muted" style={{marginTop:'6px',fontSize:'13px'}}>Uses the internal café chart of accounts with pre-configured sales, cost of goods, cash drawer, and supplier payable accounts.</p>
               </details>
             </div>
           </Panel>
@@ -537,9 +537,9 @@ export function OnboardingWorkspace(c:Context){
                 </p>
                 <Table rows={checks} cols={[['label','Check'],['ready','Ready'],['actualCount','Count'],['detail','Detail']]}/>
                 <div className="action-row" style={{marginTop:'12px'}}>
-                  <a className="primary" href="#/pos">Open Point of Sale →</a>
-                  <a className="secondary" href="#/kitchen">Open Kitchen Board →</a>
-                  <a className="secondary" href="#/devices">Terminals &amp; pairing →</a>
+                  <a className="primary-link-btn" href="#/pos">Open Point of Sale →</a>
+                  <a className="secondary-link-btn" href="#/kitchen">Open Kitchen Board →</a>
+                  <a className="secondary-link-btn" href="#/devices">Terminals &amp; pairing →</a>
                 </div>
               </>
             ):<Loading q={readiness}/>}

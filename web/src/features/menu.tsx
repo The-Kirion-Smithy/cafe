@@ -1,10 +1,10 @@
 import {businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useState} from 'react';
 import {reason} from '../iam';
-import {execute,erp,read,uid,id,cents,quantity,money,type Row} from '../qualification-api';
+import {execute,erp,read,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
 import {Dialog} from '../ui/Dialog';
-import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,Table,str,baseUnit,stockAmount,projectionLabel} from '../qualification-shared';
+import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,EmptyState,StatStrip,Table,str,baseUnit,stockAmount,projectionLabel,bounded} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
 const CATEGORIES=['Espresso & Coffee','Non-Coffee & Tea','Pastries & Bakery','Food & Sandwiches','Beans & Merchandise','Services'];
@@ -33,6 +33,7 @@ type DraftProgress={
 const stockRowId=(r:Row)=>id(r.locationId)+'/'+id(r.itemId);
 const keyOf=(r:Row)=>({locationId:id(r.locationId),itemId:id(r.itemId)});
 const strategyLabel=(value:unknown)=>value==='recipe_driven'?'Recipe-driven':value==='packaged_tracked'?'Packaged stock':value==='non_stock_service'?'Non-stock service':'Packaged stock';
+const unitText=(unit:unknown)=>typeof unit==='string'&&unit.trim()?unit:'base unit unavailable';
 
 export type DraftResumeTarget={
   seq:number;
@@ -651,12 +652,37 @@ export function MenuWorkspace(c:Context){
   const stock=useErpPages(c,'stock','stock_read',stockRowId);
   const channelPolicies=useRead<Row[]>(c,'erp',qualification?'channel-policies?limit=100&offset=0':'','catalog_read');
   const variantStrategies=useRead<Row[]>(c,'erp',qualification?'variant-strategies?limit=100&offset=0':'','catalog_read');
+  const bindings=useRead<Row[]>(c,'sales','recipe-bindings','recipe.manage');
+  const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','approve-cash-operation',false,'sales');
+  const now=new Date(),today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
   const [tab,setTab]=useState('products');
   const [search,setSearch]=useState('');
   const [statusFilter,setStatusFilter]=useState('All');
   const [stationEdit,setStationEdit]=useState<{variantId:string;description:string;priorRev:string|null;station:string;counter:boolean;dineIn:boolean;takeout:boolean;delivery:boolean}|null>(null);
   const [resumeDraft,setResumeDraft]=useState<DraftResumeTarget|null>(null);
   const [resumeBusy,setResumeBusy]=useState(false);
+
+  // Recipes & bindings drawer state
+  const [recipeDrawer,setRecipeDrawer]=useState(false);
+  const [recDesc,setRecDesc]=useState(''),[recYield,setRecYield]=useState('1'),[recItemSel,setRecItemSel]=useState(''),[recQty,setRecQty]=useState(''),[recLines,setRecLines]=useState<{locationId:string;itemId:string;quantity:string}[]>([]);
+  const [bindDrawer,setBindDrawer]=useState(false);
+  const [bindVariant,setBindVariant]=useState(''),[bindVersion,setBindVersion]=useState('');
+
+  // Pricing & discounts drawer state
+  const [priceDrawer,setPriceDrawer]=useState(false);
+  const [priceVar,setPriceVar]=useState(''),[priceScope,setPriceScope]=useState<'CompanyBase'|'BranchOverride'|'ChannelOverride'>('BranchOverride'),[priceAmt,setPriceAmt]=useState(''),[priceReason,setPriceReason]=useState('Scheduled branch price update');
+  const [discountDrawer,setDiscountDrawer]=useState(false);
+  const [discCode,setDiscCode]=useState(''),[discName,setDiscName]=useState(''),[discKind,setDiscKind]=useState<'Scheduled'|'Product'|'Customer'|'Quantity'|'Discretionary'>('Scheduled'),[discPct,setDiscPct]=useState('10'),[discFixed,setDiscFixed]=useState('0'),[discReason,setDiscReason]=useState('Promotional discount rule');
+
+  // Modifiers state
+  const [modVariant,setModVariant]=useState(''),[modGroups,setModGroups]=useState<Row[]>([]),[modDraftKey,setModDraftKey]=useState('');
+  const modCurrent=useRead<Row>(c,'erp',modVariant&&c.grant('erp','stock_read')?'modifier-configuration/'+modVariant:'','catalog_read');
+  const modStamp=modCurrent.current?JSON.stringify([modVariant,modCurrent.data?.revisionId??null,c.sessionReadIdentity]):'';
+  useEffect(()=>{if(modStamp&&modCurrent.data){setModGroups(Array.isArray(modCurrent.data.groups)?modCurrent.data.groups as Row[]:[]);setModDraftKey(modStamp);}else{setModGroups([]);setModDraftKey('');}},[modStamp]);
+  const patchModGroup=(i:number,patch:Row)=>setModGroups(g=>g.map((x,n)=>n===i?{...x,...patch}:x));
+  const modOpts=(g:Row)=>Array.isArray(g.options)?g.options as Row[]:[];
+  const patchModOption=(gi:number,oi:number,patch:Row)=>patchModGroup(gi,{options:modOpts(modGroups[gi]).map((x,n)=>n===oi?{...x,...patch}:x)});
+  const modIngredients=(o:Row)=>Array.isArray(o.ingredients)?o.ingredients as Row[]:[];
 
   const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);
   const locLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
@@ -839,41 +865,172 @@ export function MenuWorkspace(c:Context){
     },
     {
       id:'recipes',
-      label:'Published recipes',
+      label:'Recipes & bindings',
       badge:recipes.data?.length,
       content:(
-        <Panel title="Published immutable recipes">
-          <p className="muted">Recipe versions freeze exact ingredient quantities in base units (<code>g</code>, <code>ml</code>, <code>each</code>). Use <strong>+ Add menu product</strong> to create a recipe and bind it to a sellable item in one flow, or manage revisions in <a href="#/erp">Inventory &amp; receiving</a>.</p>
-          <Freshness q={recipes}/>
-          {recipes.data?(
-            <Table
-              rows={recipes.data.map(r=>({
-                ...r,
-                ingredientSummary:Array.isArray(r.ingredients)?(r.ingredients as Row[]).map(ing=>`${itemLabel(ing.itemId)} (${stockAmount(ing.quantity,baseUnit(items.data,ing.itemId))})`).join(', '):'—',
-                readinessText:projectionLabel(r.checkoutReadinessStatus??r.readinessStatus),
-              }))}
-              cols={[
-                ['description','Recipe'],
-                ['yield','Yield'],
-                ['ingredientSummary','Ingredients'],
-                ['readinessText','Readiness'],
-              ]}
-            />
-          ):<Loading q={recipes}/>}
-        </Panel>
+        <div className="thermal-stack">
+          <Panel title="Published recipes & product bindings">
+            <div className="action-row">
+              {c.grant('erp','catalog_write')&&<Btn disabled={c.busy} onClick={()=>setRecipeDrawer(true)}>+ New recipe</Btn>}
+              {bindings.allowed&&<button type="button" className="secondary" disabled={c.busy||!bindings.data} onClick={()=>setBindDrawer(true)}>Bind recipe to product</button>}
+            </div>
+            <p className="muted">Recipe versions freeze exact ingredient quantities in base units (<code>g</code>, <code>ml</code>, <code>each</code>). Bind a recipe revision to any recipe-driven menu item.</p>
+            <Freshness q={recipes}/>
+            {recipes.data?(
+              recipes.data.length>0?(
+                <Table
+                  rows={recipes.data.map(r=>({
+                    ...r,
+                    ingredientSummary:Array.isArray(r.ingredients)?(r.ingredients as Row[]).map(ing=>`${itemLabel(ing.itemId)} (${stockAmount(ing.quantity,baseUnit(items.data,ing.itemId))})`).join(', '):'—',
+                    readinessText:projectionLabel(r.checkoutReadinessStatus??r.readinessStatus),
+                  }))}
+                  cols={[
+                    ['description','Recipe'],
+                    ['yield','Yield'],
+                    ['ingredientSummary','Ingredients'],
+                    ['readinessText','Readiness'],
+                  ]}
+                />
+              ):<EmptyState title="No recipes yet" message="Create a recipe or use + Add menu product to build drinks and food items."/>
+            ):<Loading q={recipes}/>}
+          </Panel>
+          {bindings.allowed&&(
+            <Panel title="Current product recipe bindings">
+              <Freshness q={bindings}/>
+              {bindings.data?(
+                bindings.data.length>0?(
+                  <Table
+                    rows={bindings.data.map(r=>({
+                      ...r,
+                      recipeLabel:r.recipeVersionId?(str(recipes.data?.find(v=>v.versionId===r.recipeVersionId)?.description??str(r.recipeVersionId).slice(0,8))):'Packaged / non-recipe',
+                    }))}
+                    cols={[['description','Menu item'],['recipeLabel','Bound recipe']]}
+                    action={r=><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setBindVariant(str(r.variantId));setBindVersion(str(r.recipeVersionId??''));setBindDrawer(true);}}>Change binding</button>}
+                  />
+                ):<EmptyState title="No bindable products" message="Add a menu product first to bind it to a recipe."/>
+              ):<Loading q={bindings}/>}
+            </Panel>
+          )}
+        </div>
       ),
     },
+    ...(qualification?[
+      {
+        id:'pricing',
+        label:'Pricing & discounts',
+        badge:discountRules.data?.filter(r=>r.enabled===true).length||undefined,
+        content:(
+          <div className="thermal-stack">
+            <Panel title="Price schedules & promotional discounts">
+              <div className="action-row">
+                {c.grant('erp','catalog_write')&&<Btn disabled={c.busy||!catalog.data?.length} onClick={()=>setPriceDrawer(true)}>+ Publish price update</Btn>}
+                {c.grant('sales','approve-cash-operation')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setDiscountDrawer(true)}>+ New discount rule</button>}
+              </div>
+              <p className="muted">Update menu prices cleanly by branch or sales channel, and configure percentage or fixed promotional discount codes.</p>
+              <h3>Active catalog prices</h3>
+              {catalog.data?(
+                catalog.data.length>0?(
+                  <Table
+                    rows={catalog.data.map(r=>({...r,availabilityText:projectionLabel(r.availabilityStatus)}))}
+                    cols={[['description','Menu item'],['unitCentavos','Current price',true],['availabilityText','Status']]}
+                    action={c.grant('erp','catalog_write')?r=><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPriceVar(str(r.variantId));setPriceAmt(((Number(r.unitCentavos)||0)/100).toFixed(2));setPriceDrawer(true);}}>Update price</button>:undefined}
+                  />
+                ):<EmptyState title="No menu items priced" message="Add a menu product first to schedule price updates."/>
+              ):<Loading q={catalog}/>}
+              {c.grant('sales','approve-cash-operation')&&(
+                <>
+                  <h3>Promotional discount rules</h3>
+                  <Freshness q={discountRules}/>
+                  {discountRules.data?(
+                    discountRules.data.length>0?(
+                      <Table
+                        rows={discountRules.data.map(r=>({...r,valueLabel:typeof r.percentageBps==='number'&&r.percentageBps>0?`${(r.percentageBps/100).toFixed(2)}%`:money(r.fixedCentavos)}))}
+                        cols={[['code','Code'],['name','Rule name'],['kind','Kind'],['valueLabel','Discount'],['priority','Priority'],['enabled','Enabled']]}
+                      />
+                    ):<EmptyState title="No discount rules" message="Create a scheduled or coupon discount rule for POS cashiers."/>
+                  ):<Loading q={discountRules}/>}
+                </>
+              )}
+            </Panel>
+          </div>
+        ),
+      },
+    ]:[]),
+    ...(c.grant('erp','stock_read')&&catalog.allowed?[
+      {
+        id:'modifiers',
+        label:'Modifiers & add-ons',
+        content:(
+          <Panel title="Product modifier groups & add-ons">
+            <Freshness q={modCurrent}/>
+            <MoreRecords label="Menu products" q={catalog} busy={c.busy}/>
+            <p className="muted">Configure milk swaps, sugar levels, espresso shots, or pastry warm-ups per product. Selected prices and ingredient usage freeze at checkout.</p>
+            <Pick label="Product to configure modifiers" rows={catalog.data??[]} field="variantId" display={r=>str(r.description)} value={modVariant} set={setModVariant}/>
+            {!modVariant&&<EmptyState title="Choose a menu product" message="Select a product above to view or customize its modifier groups and add-ons."/>}
+            {modStamp&&modDraftKey===modStamp&&(
+              <div className="form-stack">
+                <div className="action-row">
+                  <button type="button" className="secondary" disabled={c.busy||modGroups.length>=20} onClick={()=>setModGroups(g=>[...g,{groupId:uid(),name:'',minimum:0,maximum:1,options:[]}])}>+ Add modifier group</button>
+                </div>
+                {modGroups.map((g,gi)=>(
+                  <fieldset key={id(g.groupId)}>
+                    <legend>Modifier group {gi+1}</legend>
+                    <div className="form-grid-2">
+                      <Input label={'Group name '+(gi+1)} value={str(g.name)==='—'?'':str(g.name)} set={name=>patchModGroup(gi,{name})}/>
+                      <Input label={'Min selections '+(gi+1)} value={str(g.minimum)} set={minimum=>patchModGroup(gi,{minimum})} inputMode="numeric"/>
+                      <Input label={'Max selections '+(gi+1)} value={str(g.maximum)} set={maximum=>patchModGroup(gi,{maximum})} inputMode="numeric"/>
+                    </div>
+                    {modOpts(g).map((o,oi)=>(
+                      <fieldset key={id(o.optionId)}>
+                        <legend>Option {oi+1}</legend>
+                        <div className="form-grid-2">
+                          <Input label={'Option name '+(oi+1)} value={str(o.name)==='—'?'':str(o.name)} set={name=>patchModOption(gi,oi,{name})}/>
+                          <Input label="Add-on price (PHP)" value={typeof o.priceInput==='string'?o.priceInput:typeof o.priceCentavos==='number'?String(o.priceCentavos/100):''} set={priceInput=>patchModOption(gi,oi,{priceInput})} inputMode="decimal"/>
+                        </div>
+                        {modIngredients(o).map((ingredient,ii)=>(
+                          <div key={ii} className="action-row">
+                            <Pick label={'Ingredient '+(ii+1)} rows={stocks} field="selection" display={r=>`${str(r.itemName)} · ${str(r.locationName)} (${unitText(baseUnit(items.data,r.itemId))})`} value={str(ingredient.locationId)+'/'+str(ingredient.itemId)} set={v=>{const chosen=stocks.find(x=>x.selection===v);if(chosen)patchModOption(gi,oi,{ingredients:modIngredients(o).map((x,n)=>n===ii?{...x,...keyOf(chosen)}:x)});}}/>
+                            <Input label="Base quantity" value={typeof ingredient.quantity==='string'?ingredient.quantity:str(ingredient.quantity)==='—'?'':str(ingredient.quantity)} set={q=>patchModOption(gi,oi,{ingredients:modIngredients(o).map((x,n)=>n===ii?{...x,quantity:q}:x)})} inputMode="decimal"/>
+                            <button type="button" className="secondary compact-btn" onClick={()=>patchModOption(gi,oi,{ingredients:modIngredients(o).filter((_,n)=>n!==ii)})}>Remove ingredient</button>
+                          </div>
+                        ))}
+                        <div className="action-row">
+                          <button type="button" className="secondary compact-btn" disabled={modIngredients(o).length>=20} onClick={()=>patchModOption(gi,oi,{ingredients:[...modIngredients(o),{locationId:'',itemId:'',quantity:''}]})}>+ Add ingredient</button>
+                          <button type="button" className="secondary compact-btn" onClick={()=>patchModGroup(gi,{options:modOpts(g).filter((_,n)=>n!==oi)})}>Remove option</button>
+                        </div>
+                      </fieldset>
+                    ))}
+                    <div className="action-row">
+                      <button type="button" className="secondary compact-btn" disabled={modOpts(g).length>=20} onClick={()=>patchModGroup(gi,{options:[...modOpts(g),{optionId:uid(),name:'',priceInput:'0',ingredients:[]}]})}>+ Add option</button>
+                      <button type="button" className="secondary compact-btn" onClick={()=>setModGroups(x=>x.filter((_,n)=>n!==gi))}>Remove group</button>
+                    </div>
+                  </fieldset>
+                ))}
+                <Btn disabled={c.busy||!c.grant('erp','catalog_write')||!modCurrent.current} onClick={()=>c.run(()=>erp('menu-modifiers',{variantId:id(modVariant),revisionId:uid(),expectedRevisionId:typeof modCurrent.data?.revisionId==='string'?id(modCurrent.data.revisionId):null,groups:modGroups.map(g=>({groupId:id(g.groupId),name:bounded(str(g.name),100),minimum:version(Number(g.minimum)),maximum:version(Number(g.maximum)),options:modOpts(g).map(o=>({optionId:id(o.optionId),name:bounded(str(o.name),100),priceCentavos:typeof o.priceInput==='string'?cents(o.priceInput):version(o.priceCentavos),ingredients:modIngredients(o).map(i=>({locationId:id(i.locationId),itemId:id(i.itemId),quantity:quantity(String(i.quantity))}))}))}))}))}>Publish modifier configuration</Btn>
+              </div>
+            )}
+          </Panel>
+        ),
+      },
+    ]:[]),
   ];
 
+  const liveCount=(catalog.data??[]).filter(r=>r.enabled===true).length;
   return (
     <div className="thermal-stack">
+      <StatStrip items={[
+        {label:'Menu products',value:catalog.data?.length??'—',hint:`${liveCount} live on POS`},
+        {label:'Published recipes',value:recipes.data?.length??'—'},
+        ...(qualification?[{label:'Active discounts',value:discountRules.data?discountRules.data.filter(r=>r.enabled===true).length:'—'}]:[]),
+      ]}/>
       <WorkspaceTabs label="Menu and product management" idPrefix="menu" tabs={tabs} activeId={tab} onSelect={setTab}/>
+
       <Dialog
         open={!!stationEdit}
         onClose={()=>setStationEdit(null)}
         title={stationEdit?`Kitchen routing · ${stationEdit.description}`:'Kitchen routing'}
-        subtitle="Publishes an immutable channel availability & kitchen station revision"
-        size="md"
+        subtitle="Publishes channel availability & kitchen station routing"
+        variant="drawer-right"
       >
         {stationEdit&&(
           <div className="form-stack" style={{marginTop:0}}>
@@ -891,6 +1048,64 @@ export function MenuWorkspace(c:Context){
             <Btn className="primary pos-full-btn" disabled={c.busy} onClick={saveStationPolicy}>Save station &amp; channel policy</Btn>
           </div>
         )}
+      </Dialog>
+
+      <Dialog open={recipeDrawer} onClose={()=>setRecipeDrawer(false)} title="Publish new recipe version" subtitle="Freezes ingredient quantities in base units (g, ml, each)" variant="drawer-right">
+        <div className="form-stack">
+          <Input label="Recipe description" value={recDesc} set={setRecDesc} placeholder="e.g. Iced Spanish Latte 16oz"/>
+          <Input label="Yield per preparation" value={recYield} set={setRecYield} inputMode="decimal"/>
+          <Pick label="Stock ingredient" rows={stocks} field="selection" display={r=>`${str(r.itemName)} · ${str(r.locationName)} (${unitText(baseUnit(items.data,r.itemId))})`} value={recItemSel} set={setRecItemSel}/>
+          <div className="action-row">
+            <Input label={`Quantity (${unitText(baseUnit(items.data,stocks.find(s=>s.selection===recItemSel)?.itemId))})`} value={recQty} set={setRecQty} inputMode="decimal"/>
+            <button type="button" className="secondary compact-btn" disabled={!recItemSel||!recQty.trim()} onClick={()=>{const chosen=stocks.find(s=>s.selection===recItemSel);if(!chosen)return;setRecLines(l=>[...l,{locationId:id(chosen.locationId),itemId:id(chosen.itemId),quantity:recQty.trim()}]);setRecQty('');}}>Add ingredient</button>
+          </div>
+          {recLines.length>0&&(
+            <div className="rows">
+              {recLines.map((line,idx)=>(
+                <div key={idx}>
+                  <span>{itemLabel(line.itemId)} · {line.quantity} {unitText(baseUnit(items.data,line.itemId))}</span>
+                  <button type="button" className="secondary compact-btn" onClick={()=>setRecLines(l=>l.filter((_,i)=>i!==idx))}>Remove</button>
+                </div>
+              ))}
+            </div>
+          )}
+          <Btn disabled={c.busy||!recDesc.trim()||!recYield.trim()||!recLines.length} onClick={()=>{c.run(()=>erp('recipe-version',{versionId:uid(),description:bounded(recDesc,200),yield:quantity(recYield),ingredients:recLines.map(x=>({locationId:id(x.locationId),itemId:id(x.itemId),quantity:quantity(x.quantity)}))}));setRecLines([]);setRecDesc('');setRecipeDrawer(false);}}>Publish recipe version</Btn>
+        </div>
+      </Dialog>
+
+      <Dialog open={bindDrawer} onClose={()=>setBindDrawer(false)} title="Bind recipe to menu item" subtitle="Choose a published recipe or packaged-stock mode" variant="drawer-right">
+        <div className="form-stack">
+          {bindings.data?<Pick label="Menu item" rows={bindings.data} field="variantId" display={r=>str(r.description)+(r.recipeVersionId?' · recipe-linked':' · packaged')} value={bindVariant} set={v=>{setBindVariant(v);setBindVersion(str(bindings.data?.find(r=>r.variantId===v)?.recipeVersionId??''));}}/>:<Loading q={bindings}/>}
+          <label>Recipe version
+            <select aria-label="Recipe version" value={bindVersion} onChange={e=>setBindVersion(e.target.value)}>
+              <option value="">Packaged menu item (no recipe)</option>
+              {(recipes.data??[]).map(r=><option key={str(r.versionId)} value={str(r.versionId)}>{str(r.description)} · yield {str(r.yield)}</option>)}
+            </select>
+          </label>
+          <Btn disabled={c.busy||!bindVariant||!bindings.data||!recipes.data||(!!bindVersion&&!recipes.data.some(r=>r.versionId===bindVersion))} onClick={()=>{const row=bindings.data?.find(r=>r.variantId===bindVariant);if(!row)return;const revisionId=uid();c.run(()=>({module:'sales',path:'recipe-bindings/'+id(row.variantId),method:'PUT',body:{key:uid(),sourceId:revisionId,expectedRevisionId:id(row.revisionId),revisionId,recipeVersionId:bindVersion?id(bindVersion):null}}));setBindDrawer(false);}}>Publish binding revision</Btn>
+        </div>
+      </Dialog>
+
+      <Dialog open={priceDrawer} onClose={()=>setPriceDrawer(false)} title="Publish scheduled price override" subtitle="Applies Channel > Branch > Company base pricing" variant="drawer-right">
+        <div className="form-stack">
+          <label>Menu item<select value={priceVar} onChange={e=>setPriceVar(e.target.value)}><option value="">Select menu item…</option>{(catalog.data??[]).map(m=><option key={str(m.variantId)} value={str(m.variantId)}>{str(m.description)} · current {money(m.unitCentavos)}</option>)}</select></label>
+          <label>Price scope<select value={priceScope} onChange={e=>setPriceScope(e.target.value as 'CompanyBase'|'BranchOverride'|'ChannelOverride')}><option value="CompanyBase">Company base price</option><option value="BranchOverride">Branch price override</option><option value="ChannelOverride">Sales channel override</option></select></label>
+          <Input label="New unit price (PHP)" value={priceAmt} set={setPriceAmt} inputMode="decimal"/>
+          <Input label="Reason" value={priceReason} set={setPriceReason}/>
+          <Btn disabled={c.busy||!priceVar||!priceAmt.trim()||!priceReason.trim()} onClick={()=>{const priceId=uid();c.run(()=>erp('price-schedule',{sourceId:priceId,priceId,variantId:id(priceVar),scope:priceScope,channel:priceScope==='ChannelOverride'?'DineIn':'All',unitCentavos:cents(priceAmt.trim()),effectiveFrom:today,effectiveTo:null,enabled:true,reason:priceReason.trim()}));setPriceDrawer(false);}}>Publish price schedule</Btn>
+        </div>
+      </Dialog>
+
+      <Dialog open={discountDrawer} onClose={()=>setDiscountDrawer(false)} title="Publish discount rule" subtitle="Promotional or customer discount active on POS" variant="drawer-right">
+        <div className="form-stack">
+          <Input label="Discount code (e.g. HAPPY10)" value={discCode} set={setDiscCode}/>
+          <Input label="Rule name" value={discName} set={setDiscName}/>
+          <label>Discount kind<select value={discKind} onChange={e=>setDiscKind(e.target.value as 'Scheduled'|'Product'|'Customer'|'Quantity'|'Discretionary')}><option value="Scheduled">Scheduled promotion</option><option value="Product">Product discount</option><option value="Customer">Customer discount</option><option value="Quantity">Quantity discount</option><option value="Discretionary">Discretionary</option></select></label>
+          <Input label="Percentage off (0-100)" value={discPct} set={setDiscPct} inputMode="decimal"/>
+          <Input label="Fixed amount off (PHP, optional)" value={discFixed} set={setDiscFixed} inputMode="decimal"/>
+          <Input label="Reason" value={discReason} set={setDiscReason}/>
+          <Btn disabled={c.busy||!discCode.trim()||!discName.trim()||!discReason.trim()} onClick={()=>{const ruleId=uid();const bps=Math.round((Number(discPct)||0)*100);const fixed=cents(discFixed.trim()||'0');c.run(()=>erp('discount-rule',{sourceId:ruleId,ruleId,code:discCode.trim().toUpperCase(),name:discName.trim(),kind:discKind,percentageBps:bps,fixedCentavos:fixed,minQuantity:1,variantId:null,customerId:null,effectiveFrom:today,effectiveTo:null,priority:10,stackable:false,compatibilityGroup:null,requiresApproval:false,maxDiscountCentavos:null,enabled:true,reason:discReason.trim()}));setDiscountDrawer(false);}}>Publish discount rule</Btn>
+        </div>
       </Dialog>
     </div>
   );

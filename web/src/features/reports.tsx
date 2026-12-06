@@ -1,12 +1,9 @@
-import {operational,businessEnabled as qualification} from '../qualification-mode';
-import {useOperationalRecovery} from '../operational-recovery';
-import {useEffect,useRef,useState,type ReactNode} from 'react';
-import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from '../iam';
-import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
+import {businessEnabled as qualification} from '../qualification-mode';
+import {useState} from 'react';
+import {erp,uid,id,money,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
 import {ExportBar} from '../ui/ExportBar';
-import {ShiftCloseThermalPanel} from '../ui/PrintControls';
-import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
+import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, StatStrip, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 
 
@@ -43,7 +40,7 @@ function HistoricalSaleCosts(c:Context){
 
 
 function AgingReport(c:Context){
- const [kind,setKind]=useState('AP'),[asOf,setAsOf]=useState(()=>new Date().toISOString().slice(0,10)),[docId,setDocId]=useState(''),[due,setDue]=useState(''),[why,setWhy]=useState('');
+ const [kind,setKind]=useState('AP'),[asOf,setAsOf]=useState(()=>manilaRange().today),[docId,setDocId]=useState(''),[due,setDue]=useState(''),[why,setWhy]=useState('');
  const report=useRead<Row>(c,'erp',asOf?'aging?kind='+kind+'&asOf='+asOf+'&limit=50&offset=0':'','finance_read');
  const rows=Array.isArray(report.data?.rows)?report.data.rows as Row[]:[];
  const selected=rows.find(r=>r.documentId===docId);
@@ -117,7 +114,16 @@ export function ErpReports(c:Context){
    {detail&&report&&c.grant('erp',report.grant)&&pageRows&&<Panel title="Record detail"><button type="button" className="secondary" onClick={()=>{setDetail(null);setJournal('');}}>Close record detail</button><dl className="report-detail">{Object.entries(detail).filter(([,v])=>v===null||['string','number','boolean'].includes(typeof v)).map(([k,v])=><div key={k}><dt>{k.replace(/([A-Z])/g,' $1')}</dt><dd>{k.endsWith('Centavos')?money(v):str(v)}</dd></div>)}</dl></Panel>}
    {journal&&journalDetail.allowed&&<Panel title="Posted journal detail"><Freshness q={journalDetail}/>{currentJournal?<><p>{str(currentJournal.header.postingType)} · {str(currentJournal.header.businessDate)}</p><p>Source {str(currentJournal.header.sourceId)} · Subject {str(currentJournal.header.subjectId)}</p>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??r.accountId}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>}
  ];
- return <WorkspaceTabs label="Financial report sections" idPrefix="reports" tabs={reportTabs} activeId={reportTab} onSelect={setReportTab}/>;
+ return (
+  <div className="thermal-stack">
+   <StatStrip items={[
+    {label:'Report datasets',value:available.length},
+    {label:'Active browser view',value:report?.label??'—'},
+    {label:'Records on page',value:pageRows?pageRows.length:'—'}
+   ]}/>
+   <WorkspaceTabs label="Financial report sections" idPrefix="reports" tabs={reportTabs} activeId={reportTab} onSelect={setReportTab}/>
+  </div>
+ );
 }
 
 function LedgerReconciliation(c:Context){

@@ -1,8 +1,9 @@
-import {operational} from '../qualification-mode';
+import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useRef,useState} from 'react';
 import {reason,ApiError,iam,request,change,withSessionLock,type Admin} from '../iam';
 import {uid,id,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
+import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {useRead,str,Panel,Pick,registerName,Input,Btn,Table,manilaDate} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -184,6 +185,7 @@ export function Devices(c:Context){
   const tabs=[
     ...(owner?[{id:'issue',label:'Issue pairing code (Owner)',badge:devices?.filter(d=>!d.revokedAt).length||undefined,content:issueContent}]:[]),
     ...(canPair?[{id:'pair',label:'Pair this browser (Cashier)',badge:current?'Paired':undefined,content:pairContent}]:[]),
+    ...(qualification?[{id:'printers',label:'Thermal printers & print queue',content:<ShiftCloseThermalPanel branch={c.branch} effective={c.effective} terminalId={regs.data?.qualificationTerminalId??undefined} rev={c.rev} last={c.last} busy={c.busy} run={c.run} onError={c.onError}/>}]:[]),
   ];
 
   return (
