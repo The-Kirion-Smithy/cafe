@@ -1036,9 +1036,27 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   }
 }
 
-/* Clean A4 & Receipt Print Styling */
+#cafe-receipt-print-portal { display: none; }
+
+/* Clean A4 & Isolated Receipt Print Styling (PRINT-R1) */
 @media print {
-  .top, .sidebar, .drawer-backdrop, .ws-tablist, .export-bar, .menu, .skip, button, .cafe-dialog-header, .cafe-dialog-footer { display: none !important; }
+  html:has(body[data-receipt-print-active]),
+  body[data-receipt-print-active] {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body[data-receipt-print-active] > :not(#cafe-receipt-print-portal) {
+    display: none !important;
+  }
+  body[data-receipt-print-active] > #cafe-receipt-print-portal {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .top, .sidebar, .drawer-backdrop, .ws-tablist, .export-bar, .menu, .skip, button, .cafe-dialog-header, .cafe-dialog-footer, .mobile-footnav, .pos-mobile-cart-bar { display: none !important; }
   .shell { display: block; }
   main { padding: 0; max-width: none; }
   .panel { border: 0; padding: 0; }

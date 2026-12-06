@@ -1,0 +1,125 @@
+name: PRINT-R1 Receipt Print-to-PDF Verification
+on:
+  push:
+    branches: ['antigravity/ux-r1-web-experience']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: print-r1-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  receipt-print-pdf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - name: Checkout successor commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Checkout baseline 87d5fde for authentic BEFORE reproduction
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 87d5fdeabb075801dff6911c9bf0fc3187b26979
+          path: baseline-87d5fde
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install poppler-utils for real PDF text, dimension, and PNG raster inspection
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils postgresql-client
+
+      - name: Build baseline 87d5fde frontend & successor frontend (qualification + operational) and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-print-r1
+          git rev-parse HEAD > evidence-print-r1/successor-sha.txt
+          echo "87d5fdeabb075801dff6911c9bf0fc3187b26979" > evidence-print-r1/baseline-sha.txt
+
+          # Build baseline 87d5fde qualification bundle for BEFORE reproduction
+          (cd baseline-87d5fde/web && npm ci --ignore-scripts && VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build)
+
+          # Build successor qualification + operational bundles and run unit tests
+          cd web
+          npm ci --ignore-scripts
+          npm run build:operational
+          VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build
+          npm test | tee ../evidence-print-r1/unit-tests.txt
+          npx playwright install --with-deps chromium
+
+      - name: Reproduce BEFORE faulty PDF on baseline 87d5fde
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CAFE_QUALIFICATION_WEB_ROOT="$PWD/baseline-87d5fde/web/dist"
+          export CAFE_QUALIFICATION_BUSINESS=true
+          export CAFE_REQUIRE_BUSINESS=1
+          export CAFE_TEST_CASHIER_USERNAME=ci-cashier
+          export CAFE_TEST_OPERATOR_PASSWORD='Synthetic-CI-user-2026!'
+          export CAFE_RECEIPT_PDF_OUT_DIR="$PWD/evidence-print-r1"
+          export CAFE_PRINT_CAPTURE_BEFORE=1
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-print-r1/before-seed.txt
+          (cd web && npm run test:browser -- receipt-print.spec.ts --reporter=line) | tee evidence-print-r1/before-playwright.txt
+          kill "$CAFE_QUALIFICATION_PID" 2>/dev/null || true
+          wait "$CAFE_QUALIFICATION_PID" 2>/dev/null || true
+
+      - name: Reset disposable database for clean AFTER verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          PGPASSWORD=synthetic_ci_only psql -h 127.0.0.1 -U cafe -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='cafe_qualification' AND pid <> pg_backend_pid();"
+          PGPASSWORD=synthetic_ci_only dropdb -h 127.0.0.1 -U cafe --if-exists cafe_qualification
+          PGPASSWORD=synthetic_ci_only createdb -h 127.0.0.1 -U cafe cafe_qualification
+
+      - name: Execute AFTER Playwright Print-to-PDF verification on successor HEAD
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CAFE_QUALIFICATION_WEB_ROOT="$PWD/web/dist"
+          export CAFE_QUALIFICATION_BUSINESS=true
+          export CAFE_REQUIRE_BUSINESS=1
+          export CAFE_TEST_CASHIER_USERNAME=ci-cashier
+          export CAFE_TEST_OPERATOR_PASSWORD='Synthetic-CI-user-2026!'
+          export CAFE_RECEIPT_PDF_OUT_DIR="$PWD/evidence-print-r1"
+          unset CAFE_PRINT_CAPTURE_BEFORE
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-print-r1/after-seed.txt
+          (cd web && PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-print-r1/playwright-results.json" npm run test:browser -- receipt-print.spec.ts --reporter=line,json) | tee evidence-print-r1/after-playwright.txt
+
+      - name: Verify PDF binary dimensions, extracted text, zero app chrome, and rasterize previews
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 deploy/verify-receipt-pdfs.py evidence-print-r1 | tee evidence-print-r1/pdf-verify-summary.txt
+
+      - name: Publish BEFORE/AFTER PDFs, rendered PNG previews, and CI verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: print-r1-receipt-evidence-${{ github.sha }}
+          path: |
+            evidence-print-r1/
+          if-no-files-found: error

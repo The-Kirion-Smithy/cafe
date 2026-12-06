@@ -174,6 +174,19 @@ export function Cashier(c:Context){
  const s=shift.data;
  const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','menu.read',false,'sales');
  const [selectedDiscount,setSelectedDiscount]=useState('');
+ const confirmedPricingRef=useRef<Map<string,{lines:{description:string;quantity:number;unitCentavos:number;lineTotalCentavos:number}[];subtotalCentavos:number;discountLabel?:string}>>(new Map());
+ function enrichOrderForReceipt(target:Row):Row{
+  const snap=confirmedPricingRef.current.get(str(target.saleId));
+  const serverTotal=typeof target.totalCentavos==='number'?target.totalCentavos:0;
+  if(!snap)return target;
+  const discountCentavos=snap.discountLabel&&snap.subtotalCentavos>serverTotal?snap.subtotalCentavos-serverTotal:0;
+  if(discountCentavos===0&&snap.subtotalCentavos!==serverTotal)return target;
+  return {
+   ...target,
+   lines:snap.lines,
+   ...(discountCentavos>0?{subtotalCentavos:snap.subtotalCentavos,discountCentavos,discountLabel:snap.discountLabel}:{}),
+  };
+ }
  const activeDiscounts=(discountRules.data??[]).filter(r=>r.enabled===true&&r.requiresApproval!==true);
  const reg=registers.data?.find(r=>r.drawerId===drawer);
  const openingPolicy=openingPolicies.data?.find(r=>r.drawerId===drawer);
@@ -802,9 +815,10 @@ export function Cashier(c:Context){
    <ReceiptPreviewModal
     open={wizardPreviewOpen}
     onClose={()=>setWizardPreviewOpen(false)}
-    order={wizardOrder}
+    order={enrichOrderForReceipt(wizardOrder)}
     tenders={wizardTenders}
     branchName={c.branchName}
+    registerLabel={activeRegisterLabel||undefined}
     receiptRef={receiptReference(wizardOrder)}
     footerNote={receiptFooterNote}
     defaultWidthMm={printerPaperWidth}
@@ -1078,11 +1092,23 @@ export function Cashier(c:Context){
         }
         return cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}));
        };
+       const snapshotCart=(saleKey:string,discLabel?:string)=>{
+        const snapLines=cart.map(line=>{
+         const current=menu.data?.find(r=>r.variantId===line.variantId);
+         const unit=typeof current?.unitCentavos==='number'?current.unitCentavos:0;
+         return {description:current?str(current.description):line.description,quantity:line.quantity,unitCentavos:unit,lineTotalCentavos:unit*line.quantity};
+        });
+        const sub=snapLines.reduce((acc,x)=>acc+x.lineTotalCentavos,0);
+        if(sub>0)confirmedPricingRef.current.set(saleKey,{lines:snapLines,subtotalCentavos:sub,discountLabel:discLabel});
+       };
        if(selectedDiscount){
+        const chosenRule=activeDiscounts.find(d=>str(d.ruleId)===selectedDiscount);
+        const discLabel=chosenRule?`${str(chosenRule.name)} (${str(chosenRule.code)})`:'Discount';
         c.run(()=>{
          const nextSaleId=uid();
          submittedCart.current=nextSaleId;
          store(c.scope+'/cart-sale',nextSaleId);
+         snapshotCart(nextSaleId,discLabel);
          return erp('confirm-priced-cart',{custody:custody(),saleId:nextSaleId,lines:buildLines(),channel:'Counter',customerId:null,discountRuleIds:[id(selectedDiscount)],discountApprovalId:null,pricingBusinessDate:null});
         });
         setSelectedDiscount('');
@@ -1092,6 +1118,7 @@ export function Cashier(c:Context){
          const body={custody:custody(),saleId:nextSaleId,lines:buildLines()};
          submittedCart.current=nextSaleId;
          store(c.scope+'/cart-sale',nextSaleId);
+         snapshotCart(nextSaleId);
          return body;
         });
        }
@@ -1292,9 +1319,10 @@ export function Cashier(c:Context){
     <ReceiptPreviewModal
      open={!!historyPreview}
      onClose={()=>setHistoryPreview(null)}
-     order={historyPreview.order}
+     order={enrichOrderForReceipt(historyPreview.order)}
      tenders={(tenders.data??[]).filter(t=>t.saleId===historyPreview.order.saleId&&t.state==='Confirmed')}
      branchName={c.branchName}
+     registerLabel={activeRegisterLabel||undefined}
      receiptRef={receiptReference(historyPreview.order)}
      footerNote={receiptFooterNote}
      defaultWidthMm={printerPaperWidth}

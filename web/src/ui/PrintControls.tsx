@@ -1,10 +1,11 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {ApiError,has,reason as formatError,type Effective} from '../iam';
 import {erp,id,money,read,uid,type Operation,type Receipt,type Row} from '../qualification-api';
 import {operationalBuild,businessProfile} from '../qualification-mode';
 import {configureNativePrinter,dispatchNativePrintJob,getNativePrintBridgeAvailability,type NativePrintBridgeResponse} from '../native-print-bridge';
 import {Dialog} from './Dialog';
 import {humanStatus} from './Humanize';
+import {buildShiftCloseInnerHtml,printIsolatedReceiptDocument,syncBodyReceiptPrintPortal} from './ReceiptPrint';
 
 function str(v: unknown, fallback = '—') {
   return typeof v === 'string' && v.trim() ? v : fallback;
@@ -195,6 +196,59 @@ export function ShiftCloseThermalPanel({
   const showQueue = view === 'all' || view === 'history-and-queue';
   const showPrinterConfig = (view === 'printer-config' || (!compact && view === 'all')) && canManagePrinter;
   const registerOptions = Array.from(new Map(registers.filter(r => typeof r.terminalId === 'string').map(r => [String(r.terminalId), r])).values());
+
+  const shiftPreviewHtml = useMemo(() => {
+    if (!previewSummary) return '';
+    const doc = (previewSummary.summary ?? {}) as Row;
+    const breakdown = Array.isArray(doc.tenderBreakdown) ? (doc.tenderBreakdown as Row[]) : [];
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    return buildShiftCloseInnerHtml({
+      widthMm: previewWidth,
+      branchName: str(doc.branchName, 'Café Branch'),
+      closingReference: str(previewSummary.closingReference),
+      businessDate: str(previewSummary.openingBusinessDate),
+      cashierName: str(doc.cashierName),
+      registerLabel: str(doc.registerLabel),
+      openedAt: fmtTs(doc.openedAt ?? previewSummary.openedAt),
+      closedAt: fmtTs(doc.closedAt ?? previewSummary.closedAt),
+      openingFloatCentavos: num(doc.openingFloatCentavos),
+      grossSalesCentavos: num(doc.grossSalesCentavos),
+      refundsCentavos: num(doc.refundsCentavos),
+      netSalesCentavos: num(doc.netSalesCentavos),
+      tenderBreakdown: breakdown.map((b) => ({
+        label: humanStatus(b.channel),
+        count: num(b.tenderCount),
+        netCentavos: num(b.netCentavos),
+      })),
+      voidedPaidCount: num(doc.voidedPaidOrderCount),
+      unpaidVoidCount: num(doc.unpaidVoidOrderCount),
+      cashInCentavos: num(doc.cashInCentavos),
+      cashOutCentavos: num(doc.cashOutCentavos),
+      cashDropCentavos: num(doc.cashDropCentavos),
+      cashExpensesCentavos: num(doc.cashExpensesCentavos),
+      expectedClosingCashCentavos: num(doc.expectedClosingCashCentavos),
+      actualCountedCashCentavos: num(doc.actualCountedCashCentavos),
+      signedVarianceCentavos: num(doc.signedVarianceCentavos),
+      reconciliationStatus: humanStatus(doc.reconciliationStatus),
+      approvingSupervisorName:
+        typeof doc.approvingSupervisorName === 'string' && doc.approvingSupervisorName
+          ? doc.approvingSupervisorName
+          : undefined,
+      closeReason: str(doc.closeReason, ''),
+      footerNote,
+    });
+  }, [previewSummary, previewWidth, footerNote]);
+
+  useEffect(() => {
+    if (!previewSummary || !shiftPreviewHtml) {
+      syncBodyReceiptPrintPortal(false, '', previewWidth);
+      return;
+    }
+    syncBodyReceiptPrintPortal(true, shiftPreviewHtml, previewWidth);
+    return () => {
+      syncBodyReceiptPrintPortal(false, '', previewWidth);
+    };
+  }, [previewSummary, shiftPreviewHtml, previewWidth]);
 
   return (
     <div className="thermal-stack">
@@ -410,9 +464,14 @@ export function ShiftCloseThermalPanel({
               type="button"
               className="primary"
               onClick={() => {
+                if (!shiftPreviewHtml || !previewSummary) return;
                 try {
                   setPrintAlert('');
-                  window.print();
+                  printIsolatedReceiptDocument(
+                    shiftPreviewHtml,
+                    previewWidth,
+                    `Shift-Close-${str(previewSummary.closingReference, 'Summary')} (${previewWidth}mm)`,
+                  );
                 } catch {
                   setPrintAlert('Browser print could not open. Your authoritative shift summary remains saved; export or print via browser PDF.');
                 }

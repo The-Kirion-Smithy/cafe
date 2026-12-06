@@ -3,6 +3,7 @@ import {businessEnabled as qualification} from '../qualification-mode';
 import {erp,uid,id,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
+import {buildCustomerReceiptInnerHtml,buildShiftCloseInnerHtml,printIsolatedReceiptDocument} from '../ui/ReceiptPrint';
 import {humanActionName,humanStatus,parsePolicyValue,shortCode} from '../ui/Humanize';
 import {Btn,EmptyState,Freshness,Input,Loading,Panel,Table,registerName,str,useRead,type Context} from '../qualification-shared';
 
@@ -239,7 +240,70 @@ export function SettingsWorkspace(c:Context){
        <div className="form-stack" style={{marginTop:0,alignItems:'center'}}>
         <div className="panel-head" style={{width:'100%',marginBottom:0}}>
          <strong>Live {widthDraft}mm sample preview</strong>
-         <button type="button" className="secondary compact-btn" onClick={()=>window.print()}>Print / Save PDF</button>
+         <button
+          type="button"
+          className="secondary compact-btn"
+          onClick={()=>{
+           const branchTitle=c.branchName||'Café Branch';
+           const html=previewTemplate==='customer'
+            ? buildCustomerReceiptInnerHtml({
+               mode:'receipt',
+               widthMm:widthDraft,
+               branchName:branchTitle,
+               receiptRef:'RCP-000142',
+               orderRef:'A4F812',
+               orderState:'Paid',
+               lines:[
+                {description:'Spanish Latte (12oz)',quantity:2,unitCentavos:16500,lineTotalCentavos:33000},
+                {description:'Butter Croissant',quantity:1,unitCentavos:11000,lineTotalCentavos:11000},
+               ],
+               totalCentavos:44000,
+               paidCentavos:44000,
+               tenders:sandboxShowSplit?[
+                {label:'GCash',reference:'GCASH-99812',amountCentavos:20000},
+                {label:'Cash',amountCentavos:24000},
+               ]:[{label:'Cash',amountCentavos:44000}],
+               totalReceivedCentavos:50000,
+               changeCentavos:6000,
+               footerNote:activeFooterDisplay,
+               isSample:true,
+              })
+            : buildShiftCloseInnerHtml({
+               widthMm:widthDraft,
+               branchName:branchTitle,
+               closingReference:'SC-000019',
+               businessDate:'Sample Preview',
+               cashierName:'Sample Cashier',
+               registerLabel:'Front Counter',
+               openedAt:'07:00 AM',
+               closedAt:'04:00 PM',
+               openingFloatCentavos:200000,
+               grossSalesCentavos:1027000,
+               refundsCentavos:0,
+               netSalesCentavos:1027000,
+               tenderBreakdown:[
+                {label:'Cash',count:28,netCentavos:645000},
+                {label:'Electronic',count:14,netCentavos:382000},
+               ],
+               voidedPaidCount:0,
+               unpaidVoidCount:0,
+               cashInCentavos:0,
+               cashOutCentavos:0,
+               cashDropCentavos:0,
+               cashExpensesCentavos:0,
+               expectedClosingCashCentavos:845000,
+               actualCountedCashCentavos:845000,
+               signedVarianceCentavos:0,
+               reconciliationStatus:'Balanced',
+               closeReason:'Sample balanced closing',
+               footerNote:activeFooterDisplay,
+               isSample:true,
+              });
+           printIsolatedReceiptDocument(html,widthDraft,`Sample-${previewTemplate}-Receipt (${widthDraft}mm)`);
+          }}
+         >
+          Print / Save PDF
+         </button>
         </div>
         <div className={`receipt-paper w${widthDraft}`} aria-label="Sample receipt preview">
          <header className="rp-header">
