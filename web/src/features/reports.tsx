@@ -28,8 +28,11 @@ const reportTypes=[
  {id:'journals',label:'Journal register',grant:'journal_read',cols:[['reference','Journal'],['postingType','Posting'],['businessDate','Business date'],['sourceId','Source'],['subjectId','Subject'],['reversalOf','Reversal of']]}
 ] as {id:string;label:string;grant:string;cols:[string,string,boolean?][]}[];
 
+const manilaRange=()=>{const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date());return{from:today.slice(0,8)+'01',today};};
+
 function HistoricalSaleCosts(c:Context){
- const [from,setFrom]=useState(''),[through,setThrough]=useState(''),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),[offset,setOffset]=useState(0);
+ const range=manilaRange();
+ const [from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today),[query,setQuery]=useState(''),[selected,setSelected]=useState(''),[offset,setOffset]=useState(0);
  const rows=useRead<Row[]>(c,'erp',query?'historical-sale-costs?'+query+'&limit=50&offset='+offset:'','stock_read');
  const current=rows.current&&rows.data?rows.data:undefined;
  const detail=current?.find(r=>r.saleId===selected);
@@ -51,7 +54,8 @@ function AgingReport(c:Context){
 
 
 function HistoricalProfitability(c:Context){
- const [from,setFrom]=useState(''),[through,setThrough]=useState('');
+ const range=manilaRange();
+ const [from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today);
  const summary=useRead<Row>(c,'erp',from&&through&&from<=through?'historical-profitability?from='+from+'&through='+through:'','stock_read');
  if(!c.grant('erp','stock_read')||!c.grant('sales','report.read'))return null;
  return <Panel title="Historical order margin summary"><p>Complete server-side summary of original bills versus immutable consumption and linked return costs across the inclusive sale business-date window.</p><div className="form-stack form-grid-2"><Input label="Profitability from" type="date" value={from} set={setFrom}/><Input label="Profitability through" type="date" value={through} set={setThrough}/></div>{from&&through&&from>through&&<p role="alert">Start date is after end date.</p>}<Freshness q={summary}/>{summary.current&&summary.data&&<><p role={summary.data.coverageStatus==='complete_period_evidence'?'status':'alert'}>Coverage {str(summary.data.coverageStatus)} · {str(summary.data.completeOrderCount)} complete of {str(summary.data.totalOrderCount)} orders ({str(summary.data.incompleteOrderCount)} incomplete).</p><ExportBar branch={c.branch} reportBase="historical-profitability" query={'from='+encodeURIComponent(from)+'&through='+encodeURIComponent(through)} hasCsv={false} allowPrint/><Table rows={[{measure:'Complete-evidence original bills',amount:summary.data.completeOriginalBillCentavos},{measure:'Complete-evidence consumed cost',amount:summary.data.completeConsumedCostCentavos},{measure:'Complete-evidence returned cost',amount:summary.data.completeReturnedCostCentavos},{measure:'Complete-evidence net inventory cost',amount:summary.data.completeNetInventoryCostCentavos},{measure:'Complete-evidence bill minus inventory cost',amount:summary.data.completeBillMinusInventoryCostCentavos},{measure:'Full-period bill minus inventory cost (unknown if incomplete)',amount:summary.data.fullPeriodBillMinusInventoryCostCentavos}]} cols={[["measure","Historical measure"],["amount","PHP",true]]}/><p>{str(summary.data.limitation)}</p></>}</Panel>;
@@ -59,7 +63,8 @@ function HistoricalProfitability(c:Context){
 
 
 function IncomeStatement(c:Context){
- const [from,setFrom]=useState(''),[through,setThrough]=useState('');
+ const range=manilaRange();
+ const [from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today);
  const valid=!!from&&!!through&&from<=through;
  const report=useRead<Row>(c,'erp',valid?'income-statement?from='+from+'&through='+through:'','journal_read');
  const rows=Array.isArray(report.data?.accounts)?report.data.accounts as Row[]:[];
@@ -69,7 +74,7 @@ function IncomeStatement(c:Context){
 
 
 function FinancialPosition(c:Context){
- const [asOf,setAsOf]=useState('');const report=useRead<Row>(c,'erp',asOf?'financial-position?asOf='+asOf:'','journal_read');
+ const [asOf,setAsOf]=useState(()=>manilaRange().today);const report=useRead<Row>(c,'erp',asOf?'financial-position?asOf='+asOf:'','journal_read');
  const rows=Array.isArray(report.data?.accounts)?report.data.accounts as Row[]:[];
  if(!report.allowed&&!c.grant('erp','journal_read'))return null;
  return <Panel title="Posted financial position"><Input label="Financial position as of" type="date" value={asOf} set={setAsOf}/><Freshness q={report}/><p className="muted">Complete posted branch chart through the selected business date. Accumulated posted income/expenses remain separate from posted equity.</p>{report.current&&report.data&&<><p role={report.data.status==='classification_incomplete'?'alert':'status'}>Status {str(report.data.status)} · unclassified accounts with balances {str(report.data.unclassifiedBalanceAccountCount)}.</p><ExportBar branch={c.branch} reportBase="financial-position" query={'asOf='+encodeURIComponent(asOf)} allowPrint/><Table rows={[{measure:'Classified assets',amount:report.data.classifiedAssetCentavos},{measure:'Classified liabilities',amount:report.data.classifiedLiabilityCentavos},{measure:'Classified posted equity',amount:report.data.classifiedEquityCentavos},{measure:'Classified accumulated posted result',amount:report.data.classifiedAccumulatedResultCentavos},{measure:'Accounting equation difference (unknown when incomplete)',amount:report.data.accountingEquationDifferenceCentavos}]} cols={[["measure","Complete posted measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["group","Statement group"],["active","Active"],["signedDebitBalanceCentavos","Signed debit balance",true]]}/><p>{str(report.data.limitation)}</p></>}</Panel>;
@@ -78,7 +83,8 @@ function FinancialPosition(c:Context){
 
 function GeneralLedger(c:Context&{openJournal:(journal:string)=>void}){
  const accounts=useErpPages(c,'accounts','journal_read',rowId('accountId'));
- const [account,setAccount]=useState(''),[from,setFrom]=useState(''),[through,setThrough]=useState(''),[offset,setOffset]=useState(0);
+ const range=manilaRange();
+ const [account,setAccount]=useState(''),[from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today),[offset,setOffset]=useState(0);
  const report=useRead<Row>(c,'erp',account&&from&&through&&from<=through?'general-ledger?accountId='+encodeURIComponent(account)+'&from='+from+'&through='+through+'&limit=25&offset='+offset:'','journal_read');
  const rows=Array.isArray(report.data?.entries)?report.data.entries as Row[]:[];
  if(!accounts.allowed)return null;
@@ -151,7 +157,8 @@ function PeriodOperatingReport({report}:{report:Row}){
 }
 
 function AuthoritativeReports(c:Context){
- const [from,setFrom]=useState(''),[through,setThrough]=useState(''),[party,setParty]=useState(''),[partySearch,setPartySearch]=useState(''),[kind,setKind]=useState('AR'),[query,setQuery]=useState<{from:string;through:string;party:string;kind:string}|null>(null),[offset,setOffset]=useState(0),[journal,setJournal]=useState('');
+ const range=manilaRange();
+ const [from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today),[party,setParty]=useState(''),[partySearch,setPartySearch]=useState(''),[kind,setKind]=useState('AR'),[query,setQuery]=useState<{from:string;through:string;party:string;kind:string}|null>(null),[offset,setOffset]=useState(0),[journal,setJournal]=useState('');
  const parties=useErpPages(c,'parties','party_read',rowId('partyId'));
  const dates=query?'from='+encodeURIComponent(query.from)+'&through='+encodeURIComponent(query.through):'';
  const balance=useRead<Row>(c,'erp',query?'trial-balance?'+dates:'','journal_read');

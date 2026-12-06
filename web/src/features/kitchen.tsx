@@ -155,7 +155,7 @@ export function Kitchen(c:Context){
                               <span className="kitchen-ref">Ticket #{saleId.slice(0,8).toUpperCase()}</span>
                               <div className="kds-badges">
                                 {stList.map(st=>(
-                                  <span className={'kds-station-badge st-'+st.toLowerCase()} key={st}>{st}</span>
+                                  <span className={'kds-station-badge st-'+st.toLowerCase()} key={st}>{STATION_LABELS[st]??st}</span>
                                 ))}
                                 <span className="pill">{str(r.state)}</span>
                               </div>
@@ -170,7 +170,7 @@ export function Kitchen(c:Context){
                               <li key={i} className="kds-line-item">
                                 <span className="kds-line-qty">{line.quantity}×</span>
                                 <span className="kds-line-desc">{line.description}</span>
-                                {!station&&line.station!=='UNASSIGNED'&&<span className="kds-line-st">{line.station}</span>}
+                                {!station&&line.station!=='UNASSIGNED'&&<span className="kds-line-st">{STATION_LABELS[line.station]??line.station}</span>}
                               </li>
                             ))}
                           </ul>
