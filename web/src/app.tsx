@@ -24,6 +24,73 @@ const routes:{id:Route;name:string;group:string}[]=[
   {id:'login',name:'Sign in',group:'System'},
 ];
 
+const SUBROUTE_META:Record<string,{title:string;summary:string}>={
+  'erp/balances':{title:'Stock balances',summary:'Live on-hand quantities across active storage locations. Restock directly or start guided item setup.'},
+  'erp/counts':{title:'Physical stock counts',summary:'Record blind or cycle inventory counts without blocking counter sales.'},
+  'erp/adjustments':{title:'Waste, transfers & returns',summary:'Log spoilage, move stock between bars, or return unopened goods.'},
+  'erp/lots':{title:'Lots & expiry tracking',summary:'Monitor batch expiration dates and lot-level depletion.'},
+  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive deliveries, and match invoices.'},
+  'erp/batches':{title:'Multi-line purchase batches',summary:'Create, approve, and receive multi-item supplier orders together.'},
+  'erp/replenishment':{title:'Direct buy & reorder policies',summary:'Record direct petty-cash purchases and maintain par-level reorder rules.'},
+  'erp/payables':{title:'Bills & payables',summary:'Review matched supplier invoices and record vendor payments.'},
+  'erp/parties':{title:'Suppliers & customers',summary:'Manage active vendors and approved credit customer accounts.'},
+  'erp/disbursements':{title:'Supplier disbursements',summary:'Request, approve, and release treasury payouts to suppliers.'},
+  'erp/receivables':{title:'Customer receivables',summary:'Originate and track approved customer credit receivables.'},
+  'erp/items':{title:'Ingredients & packaged items',summary:'Master catalog of ingredients (g, ml, each) and packaged stock; active rows feed pickers.'},
+  'erp/locations':{title:'Storage locations',summary:'Configure branch bars, pantries, and storage rooms holding physical stock.'},
+  'erp/units':{title:'Purchasing units',summary:'Define case, pack, and bag conversions into base stock units.'},
+  'erp/activity':{title:'Stock movement ledger',summary:'Audit trail of stock receipts, sales usage, physical counts, and transfers.'},
+  'menu/products':{title:'Menu products',summary:'Manage sellable drinks, pastries, station routing, and live POS availability.'},
+  'menu/pricing':{title:'Price schedules',summary:'Publish branch or sales-channel price overrides.'},
+  'menu/discounts':{title:'Promotional discounts',summary:'Configure scheduled and coupon discounts enforced at POS.'},
+  'menu/recipes':{title:'Published recipes',summary:'Lock exact base-unit ingredient quantities per menu item.'},
+  'menu/bindings':{title:'Recipe bindings',summary:'Bind published recipes to menu variants or switch to packaged mode.'},
+  'menu/modifiers':{title:'Modifiers & add-ons',summary:'Set milk swaps, espresso shots, and add-on pricing and stock deductions.'},
+  'owner/overview':{title:'Dashboard & approvals',summary:'Branch readiness, pending manager reviews, and daily service shortcuts.'},
+  'owner/registers':{title:'Counter registers',summary:'Manage cash drawers and terminal assignments.'},
+  'owner/tables':{title:'Floor tables',summary:'Configure dining tables, seating capacity, and table transfers.'},
+  'owner/reservations':{title:'Table reservations',summary:'Manage dining room reservations and seating status.'},
+  'owner/shifts':{title:'Shift count reviews',summary:'Verify cash variances and approve counted shift closeouts.'},
+  'owner/evidence':{title:'Payment evidence review',summary:'Confirm or reject digital wallet and bank transfer proofs.'},
+  'owner/drawer-ops':{title:'Drawer movement reviews',summary:'Approve or cancel cash-in, drop, and payout requests.'},
+  'owner/expenses':{title:'Cashier expense requests',summary:'Review and approve drawer expense vouchers.'},
+  'owner/reversals':{title:'Full order reversals',summary:'Authorize pre-preparation full tender reversals.'},
+  'owner/settlements':{title:'Merchant settlement batches',summary:'Reconcile digital clearing queues against bank deposit statements.'},
+  'owner/refunds':{title:'Historical refunds',summary:'Process clearing-first refunds for completed orders.'},
+  'owner/tmethods':{title:'Treasury payment methods',summary:'Link disbursement methods to approved cash and bank accounts.'},
+  'owner/accounting':{title:'Accounting, months & payroll',summary:'Initialize bookkeeping, manage accounting periods, balance adjustments, and payroll exports.'},
+  'owner/closed-shifts':{title:'Closed drawer shifts',summary:'Audit closed shift counts, expected cash, and variances.'},
+  'owner/trace':{title:'Stock & journal trace',summary:'Inspect stocked inventory valuation alongside balanced ledger journals.'},
+  'owner/readiness':{title:'Branch readiness',summary:'Check setup prerequisites required before live daily service.'},
+  'owner/policies':{title:'Business & procurement policies',summary:'Configure branch defaults, rounding, and three-way matching rules.'},
+  'reports/trial-balance':{title:'Trial balance',summary:'Debit and credit totals across active general ledger accounts.'},
+  'reports/income':{title:'Income statement',summary:'Revenue, cost of goods sold, and net operating performance.'},
+  'reports/position':{title:'Statement of financial position',summary:'Branch assets, liabilities, and equity at the selected date.'},
+  'reports/ledger':{title:'General ledger',summary:'Account-level journal postings over the selected date range.'},
+  'reports/aging':{title:'AP & AR aging',summary:'Open supplier bills and customer receivables grouped by age.'},
+  'reports/reconciliation':{title:'Close & cash reconciliation',summary:'Compare closed shift drawer counts with posted ledger entries.'},
+  'reports/margins':{title:'Product profitability',summary:'Revenue, recipe COGS, and gross margin across menu items.'},
+  'reports/sale-costs':{title:'Order cost trace',summary:'Trace ingredient consumption and cost postings per completed sale.'},
+  'reports/records':{title:'Receipts & historical records',summary:'Review and reprint historical customer receipts and shift records.'},
+  'fulfillment/deliveries':{title:'Daily deliveries',summary:'Assign riders, dispatch ready orders, and confirm completed deliveries.'},
+  'fulfillment/rates':{title:'Delivery rates',summary:'Configure delivery fee rates frozen onto orders at checkout.'},
+  'fulfillment/bookings':{title:'Reservation calendar',summary:'Schedule room and coffee cart bookings in Asia/Manila time.'},
+  'fulfillment/commitments':{title:'Booking stock commitments',summary:'Reserve stock against confirmed bookings and convert to unpaid sales.'},
+  'fulfillment/deposits':{title:'Booking deposits',summary:'Record unearned liability deposits and apply or refund after cancellation.'},
+  'fulfillment/resources':{title:'Booking resources',summary:'Configure reservable spaces, events, and mobile coffee carts.'},
+};
+
+function screenMeta(route:Route|'unknown',subRoute:string,activeName?:string){
+  const exact=subRoute?SUBROUTE_META[`${route}/${subRoute}`]:undefined;
+  if(exact)return exact;
+  if(route==='erp')return SUBROUTE_META['erp/balances'];
+  if(route==='menu')return SUBROUTE_META['menu/products'];
+  if(route==='owner')return SUBROUTE_META['owner/overview'];
+  if(route==='reports')return SUBROUTE_META['reports/trial-balance'];
+  if(route==='fulfillment')return SUBROUTE_META['fulfillment/deliveries'];
+  return{title:activeName??'Page not found',summary:''};
+}
+
 function readHash():{route:Route|'unknown';subRoute:string}{
   const raw=location.hash.replace(/^#\/?/,'');
   const [head='',...rest]=raw.split('/');
@@ -389,8 +456,31 @@ export function App(){
         </footer>
       </aside>
       <main id="main" ref={mainRef} tabIndex={-1}>
-        <div className="breadcrumb">Cafe ERP / {active?.group??'Workspace'}{active?.name?` / ${active.name}`:''}{subRoute?` / ${subRoute.replace(/[-/]/g,' ')}`:''}</div>
-        {route!=='login'&&<div className="page-title"><h1>{active?.name??'Page not found'}</h1>{session&&branch&&branches.length>1&&<label className="page-branch"><span>Current branch</span><select aria-label="Workspace branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}>{branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}</select></label>}</div>}
+        {(()=>{
+          const meta=screenMeta(route,subRoute,active?.name);
+          const showParentTag=!!active?.name&&meta.title!==active.name;
+          return <>
+            <nav className="breadcrumb" aria-label="Breadcrumb">
+              <span>Cafe ERP</span>
+              <span aria-hidden="true">/</span>
+              <span>{active?.group??'Workspace'}</span>
+              {active?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${route}`}>{active.name}</a>:<span className="breadcrumb-current">{active.name}</span>}</>}
+              {showParentTag&&<><span aria-hidden="true">/</span><span className="breadcrumb-current">{meta.title}</span></>}
+            </nav>
+            {route!=='login'&&(
+              <div className="page-title">
+                <div className="page-title-main">
+                  <div className="page-title-row">
+                    <h1>{meta.title}</h1>
+                    {showParentTag&&<span className="page-module-tag">{active?.name}</span>}
+                  </div>
+                  {meta.summary&&<p className="page-subtitle">{meta.summary}</p>}
+                </div>
+                {session&&branch&&branches.length>1&&<label className="page-branch"><span>Current branch</span><select aria-label="Workspace branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}>{branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}</select></label>}
+              </div>
+            )}
+          </>;
+        })()}
         {session&&error&&<div className="notice" role="alert">{error}</div>}
         {view}
       </main>

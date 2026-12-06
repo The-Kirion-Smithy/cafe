@@ -359,6 +359,7 @@ export function Erp(c:Context){
     <Table
      rows={visibleStocks}
      displayCell={stockCells(items.data,['onHand','reserved','allocated','available'])}
+     rowState={r=>r.isActive===false?'inactive':typeof r.available==='number'&&r.available<=0?'out':'active'}
      cols={[['itemName','Item'],['locationName','Location'],['onHand','On hand'],['reserved','Reserved'],['allocated','Allocated'],['available','Available'],['valueCentavos','Carrying value',true]]}
      action={c.grant('erp','execute')?r=>r.isActive===true?(
       <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setStockId(str(r.selection));setStockQty('');setCost('');setDrawer('direct-receive');}}>Restock</button>

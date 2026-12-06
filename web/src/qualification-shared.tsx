@@ -87,8 +87,15 @@ export function Freshness({q}:{q:{allowed:boolean;idle?:boolean;data:unknown;err
 
 export const registerName=(r:Row)=>typeof r.label==='string'&&r.label.trim()?r.label.trim():typeof r.name==='string'&&r.name.trim()?r.name.trim():'Unnamed register · '+str(r.drawerId).slice(0,8);
 
-export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell,emptyText='Nothing here yet.'}:{rows:Row[];cols:[string,string,boolean?][];action?:(r:Row)=>ReactNode;rowIdentity?:(r:Row)=>string;tableIdentity?:string;displayCell?:(r:Row,k:string)=>string|undefined;emptyText?:string}){
- return rows.length?<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable records"><table data-testid={tableIdentity}><thead><tr>{cols.map(([k,l])=><th scope="col" key={k}>{l}</th>)}{action&&<th scope="col">Actions</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={rowIdentity?rowIdentity(r):i} data-testid={rowIdentity?.(r)}>{cols.map(([k,,m])=><td key={k}>{m?money(r[k]):(displayCell?.(r,k)??str(r[k]))}</td>)}{action&&<td>{action(r)}</td>}</tr>)}</tbody></table></div>:<p className="muted">{emptyText}</p>;
+export type RowVisualState='active'|'inactive'|'low'|'out'|undefined;
+
+export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell,rowState,emptyText='Nothing here yet.'}:{rows:Row[];cols:[string,string,boolean?][];action?:(r:Row)=>ReactNode;rowIdentity?:(r:Row)=>string;tableIdentity?:string;displayCell?:(r:Row,k:string)=>string|undefined;rowState?:(r:Row)=>RowVisualState;emptyText?:string}){
+ const inferState=(r:Row):RowVisualState=>{
+  if(rowState)return rowState(r);
+  if(r.active===false||r.enabled===false||r.isActive===false)return 'inactive';
+  return undefined;
+ };
+ return rows.length?<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable records"><table data-testid={tableIdentity}><thead><tr>{cols.map(([k,l,m])=><th scope="col" key={k} className={m?'col-num':undefined}>{l}</th>)}{action&&<th scope="col">Actions</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={rowIdentity?rowIdentity(r):i} data-testid={rowIdentity?.(r)} data-row-state={inferState(r)}>{cols.map(([k,,m])=><td key={k} className={m?'cell-num':undefined}>{m?money(r[k]):(displayCell?.(r,k)??str(r[k]))}</td>)}{action&&<td>{action(r)}</td>}</tr>)}</tbody></table></div>:<p className="muted">{emptyText}</p>;
 }
 
 export function Input({label,value,set,type='text',inputMode,placeholder,min,max,autoComplete='off'}:{label:string;value:string;set:(s:string)=>void;type?:string;inputMode?:'text'|'decimal'|'numeric';placeholder?:string;min?:string;max?:string;autoComplete?:string}){return <label>{label}<input type={type} inputMode={inputMode} placeholder={placeholder} min={min} max={max} autoComplete={autoComplete} value={value} onChange={e=>set(e.target.value)}/></label>;}
