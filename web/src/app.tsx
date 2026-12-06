@@ -20,7 +20,7 @@ const routes:{id:Route;name:string;group:string}[]=[
   {id:'devices',name:'Terminals & pairing',group:'Administration'},
   {id:'admin',name:'Users & roles',group:'Administration'},
   {id:'setup',name:'Guided setup',group:'Administration'},
-  {id:'status',name:'System status',group:'System'},
+  {id:'status',name:'System diagnostics',group:'System'},
   {id:'login',name:'Sign in',group:'System'},
 ];
 
@@ -335,7 +335,7 @@ export function App(){
           >
             Menu
           </button>
-          <a className="brand" href={session?(pos?'#/pos':'#/owner'):'#/login'}>
+          <a className="brand" href={session&&effective?'#/'+landingRoute(effective):session?'#/owner':'#/login'}>
             <span className="mark" aria-hidden="true">C</span>
             <span>Cafe <b>ERP</b><small>OPERATIONS WORKSPACE</small></span>
           </a>
@@ -382,7 +382,7 @@ export function App(){
         </nav>
         <footer>
           <a href="#/status" className="footer-status" onClick={()=>setNav(false)}>System diagnostics</a>
-          <div>{operationalBuild?(operational?'Operational client · Online only · Delayed updates':'Operational HTTPS required'):'Online only · Offline disabled'}</div>
+          <div>{operationalBuild?(operational?'Online workspace · Server-verified':'Operational HTTPS required'):'Online only · Offline disabled'}</div>
         </footer>
       </aside>
       <main id="main" ref={mainRef} tabIndex={-1}>

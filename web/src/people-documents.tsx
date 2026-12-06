@@ -137,7 +137,7 @@ function People(c:Ctx){
           {(rosters.allowed||canManage)&&(
             <Panel
               title="Shift schedule"
-              action={canManage?<button type="button" className="primary compact-btn" disabled={c.busy||!(employees.rows?.length)} onClick={openNewRoster}>+ Schedule shift</button>:undefined}
+              action={canManage?<div className="action-row"><button type="button" className="primary compact-btn" disabled={c.busy||!(employees.rows?.length)} title={!(employees.rows?.length)?'Add an employee first':undefined} onClick={openNewRoster}>+ Schedule shift</button>{!(employees.rows?.length)&&<span className="hint-text">Add an employee first</span>}</div>:undefined}
             >
               <p className="muted">Asia/Manila time. Upcoming shifts can be edited or cancelled; overlapping shifts are prevented.</p>
               <Register
@@ -414,7 +414,7 @@ export default function PeopleWorkspace(p:Props){
   return (
     <div className="qualification">
       <div className="panel-head" style={{marginBottom:'4px'}}>
-        <span className="muted" style={{fontSize:'13px'}}>{operational?'Live branch records · Online only':'Isolated qualification records'}</span>
+        <span className="muted" style={{fontSize:'13px'}}>{operational?'Live branch workspace · Online only':'Isolated qualification workspace'}</span>
         <button className="secondary compact-btn" type="button" disabled={busy} onClick={()=>{setRev(v=>v+1);setReceipt(null);}}>Refresh data</button>
       </div>
       {operational&&durable.notice}

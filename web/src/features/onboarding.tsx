@@ -97,14 +97,14 @@ export function OnboardingWorkspace(c:Context){
     const coreReady=readiness.data?.configurationReady===true;
     return [
       {id:1,title:'Café modules',done:modulesReady,detail:modulesReady?'POS & Inventory active':'Enable core modules'},
-      {id:2,title:'Staff & roles',done:findCheck('employees')?.ready===true||isAdmin,detail:'Named Cashier, Kitchen & Manager accounts'},
+      {id:2,title:'Staff & roles',done:findCheck('employees')?.ready===true,detail:findCheck('employees')?.ready===true?'Named staff configured':'Add Cashier & Kitchen accounts'},
       {id:3,title:'Register & float',done:regReady&&floatReady,detail:`Register ${regReady?'✓':'pending'} · Opening float ${floatReady?'✓':'pending'}`},
       {id:4,title:'Storage & items',done:locsReady&&itemsReady,detail:`${(locations.data??[]).length} areas · ${(items.data??[]).length} ingredients`},
       {id:5,title:'Opening stock',done:stockReady,detail:`${(stock.data??[]).filter(s=>typeof s.onHand==='number'&&s.onHand>0).length} stocked balances`},
       {id:6,title:'Menu & recipes',done:menuReady,detail:`${(catalog.data??[]).filter(v=>v.enabled===true).length} live items · ${(recipes.data??[]).length} recipes`},
       {id:7,title:'Accounting & launch',done:coaReady&&mapsReady&&periodReady&&coreReady&&stockReady&&floatReady,detail:coreReady?'Ready for first sale':'Books, month & final checks'},
     ];
-  },[salesEnabled,erpEnabled,checks,regAdmin.data,floatPolicies.data,locations.data,items.data,stock.data,catalog.data,recipes.data,readiness.data,isAdmin]);
+  },[salesEnabled,erpEnabled,checks,regAdmin.data,floatPolicies.data,locations.data,items.data,stock.data,catalog.data,recipes.data,readiness.data]);
 
   const completedCount=stepStatus.filter(s=>s.done).length;
   const firstIncomplete=stepStatus.find(s=>!s.done)?.id??7;
@@ -201,7 +201,7 @@ export function OnboardingWorkspace(c:Context){
           {modErr&&<div className="notice" role="alert">{modErr}</div>}
           {modMsg&&<div className="notice" role="status">{modMsg}</div>}
           <div className="rows">
-            {c.effective.features.map(f=>{
+            {c.effective.features.filter(f=>f.available).map(f=>{
               const info=MODULE_INFO[f.feature]??{title:f.feature,detail:'Branch module'};
               const canToggle=isAdmin&&f.available&&f.feature!=='iam'&&(f.feature==='platform'||(qualification&&(f.feature==='sales'||f.feature==='erp'))||(operational&&['sales','erp','people','documents'].includes(f.feature)));
               return (
@@ -211,8 +211,8 @@ export function OnboardingWorkspace(c:Context){
                     <small className="muted">{info.detail}</small>
                   </div>
                   <div className="action-row">
-                    <span className={'pill '+(!f.available?'':f.enabled?'status-delivered':'status-pending')}>
-                      {!f.available?'Unavailable':f.enabled?'Active':'Disabled'}
+                    <span className={'pill '+(f.enabled?'status-delivered':'status-pending')}>
+                      {f.enabled?'Active':'Disabled'}
                     </span>
                     {canToggle&&(
                       <button
@@ -495,15 +495,15 @@ export function OnboardingWorkspace(c:Context){
             <p className="muted">Initialize the built-in café bookkeeping template and open the current month so sales, stock receipts, and shift closes post cleanly.</p>
             {stdAcc.data&&(
               <div className="notice" style={{background:'var(--surface-subtle)',borderColor:'var(--border)',color:'var(--ink)'}}>
-                <strong>Bookkeeping template active</strong>
-                <span>{str(stdAcc.data.activeAccountCount)} accounts · {str(stdAcc.data.approvedPostingMapCount)} posting rules configured</span>
+                <strong>{Number(stdAcc.data.activeAccountCount)>0?'Bookkeeping template active':'Bookkeeping not initialized yet'}</strong>
+                <span>{Number(stdAcc.data.activeAccountCount)>0?`${str(stdAcc.data.activeAccountCount)} accounts · ${str(stdAcc.data.approvedPostingMapCount)} posting rules configured`:'Click "1. Initialize café bookkeeping" below to set up standard café accounts and posting rules.'}</span>
               </div>
             )}
             <div className="form-stack">
               {c.grant('erp','approve_finance')?(
                 <>
                   <div className="action-row">
-                    <Btn disabled={c.busy} onClick={()=>c.run(()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Initial cafe standard CoA and posting rules'}))}>
+                    <Btn disabled={c.busy} onClick={()=>{if(window.confirm('Initialize standard café chart of accounts and posting rules for this branch?'))c.run(()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Initial cafe standard CoA and posting rules'}));}}>
                       1. Initialize café bookkeeping
                     </Btn>
                   </div>

@@ -9,10 +9,10 @@ import type {Context} from '../qualification-shared';
 
 const CATEGORIES=['Espresso & Coffee','Non-Coffee & Tea','Pastries & Bakery','Food & Sandwiches','Beans & Merchandise','Services'];
 const STATIONS=[
-  {id:'BAR',label:'BAR (Espresso / Cold Bar)'},
-  {id:'HOT_KITCHEN',label:'HOT_KITCHEN (Hot Food)'},
-  {id:'PASTRY',label:'PASTRY (Bakery & Cold)'},
-  {id:'EXPO',label:'EXPO (Counter / Pack)'},
+  {id:'BAR',label:'Bar (Espresso / Cold Bar)'},
+  {id:'HOT_KITCHEN',label:'Hot Kitchen (Hot Food)'},
+  {id:'PASTRY',label:'Pastry (Bakery & Cold)'},
+  {id:'EXPO',label:'Expo (Counter / Pack)'},
 ] as const;
 
 type StockStrategyMode='recipe_driven'|'packaged_tracked'|'non_stock_service';
@@ -79,8 +79,8 @@ export function AddProductWizard({
   const [strategy,setStrategy]=useState<StockStrategyMode>('recipe_driven');
   const [prodName,setProdName]=useState('');
   const [category,setCategory]=useState('Espresso & Coffee');
-  const [size,setSize]=useState('16oz Iced');
-  const [pricePhp,setPricePhp]=useState('165.00');
+  const [size,setSize]=useState('');
+  const [pricePhp,setPricePhp]=useState('');
   const [sku,setSku]=useState('');
   const [barcode,setBarcode]=useState('');
   const [station,setStation]=useState('BAR');

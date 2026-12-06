@@ -1092,9 +1092,16 @@ header button, header a { white-space: nowrap; }
 .setup-welcome-copy h2{margin:0 0 4px;font-size:1.1rem}
 .setup-welcome-copy p{margin:0;color:var(--muted);font-size:.94rem;max-width:64ch}
 .setup-welcome-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.primary-link-btn,.secondary-link-btn{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:0 16px;border-radius:10px;font-weight:600;text-decoration:none;font-size:.92rem}
-.primary-link-btn{background:var(--accent);color:#fff}
-.secondary-link-btn{background:var(--surface);color:var(--ink);border:1px solid var(--border)}
+.primary-link-btn,.secondary-link-btn{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 16px;border-radius:10px;font-weight:600;text-decoration:none;font-size:.92rem;gap:6px}
+a.primary-link-btn,.primary-link-btn,a.primary{background:var(--accent);color:#fff!important;border:1px solid var(--accent);text-decoration:none}
+a.primary-link-btn:hover,.primary-link-btn:hover,a.primary:hover{background:#134a39;color:#fff!important}
+a.secondary-link-btn,.secondary-link-btn,a.secondary{background:var(--surface);color:var(--accent);border:1px solid var(--border);text-decoration:none}
+a.secondary-link-btn:hover,.secondary-link-btn:hover,a.secondary:hover{background:var(--accent-soft)}
+.export-bar a{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--accent);font-weight:600;font-size:14px;text-decoration:none}
+.export-bar a:hover{background:var(--accent-soft)}
+.admin-roles-layout{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:960px){.admin-roles-layout{grid-template-columns:1fr}}
+.hint-text{font-size:13px;color:var(--ink-muted);margin:0}
 .owner-snapshot-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
 .snapshot-stat{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--surface)}
 .snapshot-stat span{font-size:.82rem;color:var(--muted)}

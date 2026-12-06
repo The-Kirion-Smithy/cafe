@@ -2,6 +2,7 @@ import {operational} from '../qualification-mode';
 import {useEffect,useRef,useState} from 'react';
 import {reason,ApiError,iam,request,change,withSessionLock,type Admin} from '../iam';
 import {uid,id,type Row} from '../qualification-api';
+import {WorkspaceTabs} from '../ui/Tabs';
 import {useRead,str,Panel,Pick,registerName,Input,Btn,Table,manilaDate} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -10,6 +11,7 @@ export function Devices(c:Context){
   const regs=useRead<{qualificationTerminalId:string|null;registers:Row[]}>(c,'sales','register-admin','register.manage');
   const [admin,setAdmin]=useState<Admin|null>(null),[devices,setDevices]=useState<Row[]|null>(null),[current,setCurrent]=useState<string|null>(null),[loaded,setLoaded]=useState(false),[err,setErr]=useState(''),[info,setInfo]=useState(''),[issued,setIssued]=useState<{deviceId:string;pairingCode:string;expiresAt:string}|null>(null);
   const [actor,setActor]=useState(''),[terminal,setTerminal]=useState(''),[label,setLabel]=useState(''),[pair,setPair]=useState(''),[working,setWorking]=useState(false),[copied,setCopied]=useState(false);
+  const [tab,setTab]=useState(owner?'issue':'pair');
   const lock=useRef(false),live=useRef(true);
   const path='/platform/branches/'+encodeURIComponent(c.branch)+'/devices';
 
@@ -61,36 +63,27 @@ export function Devices(c:Context){
     }catch{/* ignore clipboard permission errors */}
   }
 
-  return (
+  const issueContent=(
     <div className="thermal-stack">
-      <section className="panel" aria-label="How terminal pairing works">
-        <span className="eyebrow">HOW TERMINAL PAIRING WORKS</span>
-        <h2>Connect a counter browser to a branch register</h2>
-        <div className="rows">
-          <div><div><strong>1. Server (Host)</strong><small className="muted">Stores your café menu, orders, stock, and cash records securely.</small></div><span className="pill">Central</span></div>
-          <div><div><strong>2. Counter Browser (Client)</strong><small className="muted">Any tablet or computer browser at your counter — no native install required.</small></div><span className="pill">This device</span></div>
-          <div><div><strong>3. Owner issues a 5-minute pairing code</strong><small className="muted">Pick the named cashier and the counter register below, then share the one-time code privately.</small></div><span className="pill">Owner / Manager</span></div>
-          <div><div><strong>4. Cashier pairs inside Point of Sale</strong><small className="muted">The cashier signs in on the counter browser, enters the code, and can open their shift. Owners viewing reports do not need to pair.</small></div><span className="pill">Cashier</span></div>
-        </div>
-      </section>
-
-      {err&&<div className="notice" role="alert">{err}</div>}
-      {info&&<div className="notice" role="status">{info}</div>}
-
-      <div className="operational-grid">
-        {owner&&(
-          <Panel title="Issue a pairing code (Owner / Manager)">
-            <div className="form-stack">
-              <p className="muted">Generate a one-time 5-minute code for a specific staff member and counter register.</p>
-              {terminals.length===0&&(
-                <div className="notice">
-                  <strong>No active counter register found</strong>
-                  <span>Create a counter register first in <a href="#/setup">Guided setup</a> or <a href="#/owner">Dashboard &amp; approvals</a>.</span>
-                </div>
-              )}
+      <Panel title="Issue a 5-minute pairing code (Branch Owner)">
+        <p className="muted">Only a <strong>Branch Owner</strong> can issue a pairing code. Share the one-time code privately with your cashier so they can pair the counter browser inside Point of Sale. Owners viewing reports do not need to pair.</p>
+        {terminals.length===0?(
+          <div className="notice" style={{marginTop:'12px'}}>
+            <strong>Create a counter register first</strong>
+            <span>No active counter register exists for this branch yet. Create one in Guided setup, then return here to issue a pairing code.</span>
+            <div className="action-row" style={{marginTop:'8px'}}>
+              <a className="primary-link-btn" href="#/setup">Open Guided setup →</a>
+              <a className="secondary-link-btn" href="#/owner">Open Registers</a>
+            </div>
+          </div>
+        ):(
+          <div className="form-stack">
+            <div className="form-stack form-grid-2" style={{marginTop:0}}>
               <Pick label="Staff member (cashier)" rows={members} field="actorId" display={r=>str(r.displayName)+' (@'+str(r.username)+')'} value={actor} set={setActor}/>
               <Pick label="Counter register" rows={terminals} field="terminalId" display={r=>registerName(r)} value={terminal} set={setTerminal}/>
-              <Input label="Device name (e.g. Front Counter iPad)" value={label} set={setLabel} placeholder="Front Counter iPad"/>
+            </div>
+            <Input label="Device name (e.g. Front Counter iPad)" value={label} set={setLabel} placeholder="Front Counter iPad" autoComplete="off"/>
+            <div className="action-row">
               <Btn
                 disabled={working||!actor||!terminal||!label.trim()||!!issued}
                 onClick={()=>void act(async()=>{
@@ -101,81 +94,118 @@ export function Devices(c:Context){
               >
                 Issue 5-minute pairing code
               </Btn>
-              {issued&&(
-                <div className="notice" role="status">
-                  <strong>One-time pairing code ready</strong>
-                  <label>Pairing code
-                    <input aria-label="Issued pairing credential" readOnly value={issued.deviceId+'.'+issued.pairingCode}/>
-                  </label>
-                  <span>Expires {issued.expiresAt}. Share privately with the cashier to enter on the counter browser.</span>
-                  <div className="action-row" style={{marginTop:'6px'}}>
-                    <button type="button" className="primary compact-btn" onClick={()=>void copyCode()}>{copied?'Copied!':'Copy code'}</button>
-                    <button type="button" className="secondary compact-btn" onClick={()=>setIssued(null)}>Done / hide code</button>
-                  </div>
-                </div>
-              )}
+              {(!actor||!terminal||!label.trim())&&!issued&&<span className="hint-text">Select a staff member, counter register, and device name to issue a code.</span>}
             </div>
-          </Panel>
-        )}
-
-        {canPair&&(
-          <Panel title="Pair this counter browser (Cashier)">
-            <div className="form-stack">
+            {issued&&(
               <div className="notice" role="status">
-                <strong>{!loaded?'Checking browser status…':current?'This browser is paired':'This browser is not paired yet'}</strong>
-                <span>{!loaded?'Verifying terminal custody with the server…':current?`Connected to ${pairedRegister?registerName(pairedRegister):'authorized branch register'}. Ready for Point of Sale.`:'Ask your branch owner or manager for a 5-minute pairing code, then paste it below.'}</span>
+                <strong>One-time pairing code ready</strong>
+                <label>Pairing code
+                  <input aria-label="Issued pairing credential" readOnly value={issued.deviceId+'.'+issued.pairingCode}/>
+                </label>
+                <span>Expires {manilaDate(issued.expiresAt)}. Give this privately to the cashier to paste on the counter browser.</span>
+                <div className="action-row" style={{marginTop:'6px'}}>
+                  <button type="button" className="primary compact-btn" onClick={()=>void copyCode()}>{copied?'Copied!':'Copy code'}</button>
+                  <button type="button" className="secondary compact-btn" onClick={()=>setIssued(null)}>Done / hide code</button>
+                </div>
               </div>
-              <label>Owner-issued pairing code
-                <input aria-label="Pairing credential" type="password" autoComplete="off" value={pair} onChange={e=>setPair(e.target.value)} placeholder="Paste pairing code here…"/>
-              </label>
-              <div className="action-row">
+            )}
+          </div>
+        )}
+      </Panel>
+
+      <Panel title="Paired & issued devices">
+        {devices?(
+          devices.length>0?(
+            <Table
+              rows={devices.map(r=>({...r,pairedLabel:r.pairedAt?manilaDate(r.pairedAt):'Waiting for cashier',revokedLabel:r.revokedAt?manilaDate(r.revokedAt):'Active'}))}
+              cols={[['label','Device name'],['pairedLabel','Paired'],['revokedLabel','Status']]}
+              action={r=>!r.revokedAt?(
                 <Btn
-                  disabled={working||(operational&&c.busy)||!pair.trim()}
+                  disabled={working}
                   onClick={()=>{
-                    const token=pair.trim();setPair('');
-                    void act(async()=>{
-                      const match=/^([a-f0-9-]{36})\.([a-f0-9]{64})$/i.exec(token);
-                      if(!match)throw Error('Paste the complete pairing code issued by your owner or manager.');
-                      await change<void>(path+'/pair','POST',{deviceId:id(match[1]),code:match[2]});
-                      const result=await request<{terminalId:string}>(path+'/current');
-                      setCurrent(id(result.terminalId));
-                      setInfo('Browser paired! You can now open Point of Sale.');
-                    });
+                    if(window.confirm('Revoke this device? The cashier will need a new pairing code to use this browser.'))
+                      void act(async()=>{await change<void>(path+'/'+id(r.deviceId)+'/revoke','POST',{});setIssued(null);setInfo('Device revoked.');});
                   }}
                 >
-                  Pair this browser
+                  Revoke
                 </Btn>
-                <button type="button" className="secondary" disabled={working} onClick={()=>void act(async()=>{})}>Refresh status</button>
-                {current&&<a className="primary" href="#/pos">Open Point of Sale →</a>}
-              </div>
-            </div>
-          </Panel>
-        )}
-      </div>
+              ):null}
+            />
+          ):<p className="muted">No counter devices issued yet.</p>
+        ):<p className="muted">Loading devices…</p>}
+      </Panel>
+    </div>
+  );
 
-      {owner&&(
-        <Panel title="Paired & issued devices">
-          {devices?(
-            devices.length>0?(
-              <Table
-                rows={devices.map(r=>({...r,pairedLabel:r.pairedAt?manilaDate(r.pairedAt):'Waiting for cashier',revokedLabel:r.revokedAt?manilaDate(r.revokedAt):'Active'}))}
-                cols={[['label','Device name'],['pairedLabel','Paired'],['revokedLabel','Status']]}
-                action={r=>!r.revokedAt?(
-                  <Btn
-                    disabled={working}
-                    onClick={()=>{
-                      if(window.confirm('Revoke this device? The cashier will need a new pairing code to use this browser.'))
-                        void act(async()=>{await change<void>(path+'/'+id(r.deviceId)+'/revoke','POST',{});setIssued(null);setInfo('Device revoked.');});
-                    }}
-                  >
-                    Revoke
-                  </Btn>
-                ):null}
-              />
-            ):<p className="muted">No devices have been issued yet. Issue a pairing code above when setting up a counter browser.</p>
-          ):<p className="muted">Loading device records…</p>}
-        </Panel>
-      )}
+  const pairContent=(
+    <Panel title="Pair this counter browser (Cashier)">
+      <div className="form-stack">
+        <div className="notice" role="status">
+          <strong>{!loaded?'Checking browser status…':current?'This browser is paired':'This browser is not paired yet'}</strong>
+          <span>{!loaded?'Verifying terminal connection…':current?`Connected to ${pairedRegister?registerName(pairedRegister):'authorized branch register'}. Ready for Point of Sale.`:'Ask your Branch Owner to issue a 5-minute pairing code for your account and counter register, then paste it below.'}</span>
+        </div>
+        <label>Owner-issued pairing code
+          <input
+            aria-label="Pairing credential"
+            name="cafe_one_time_pairing_code"
+            type="text"
+            autoComplete="off"
+            spellCheck={false}
+            data-lpignore="true"
+            value={pair}
+            onChange={e=>setPair(e.target.value)}
+            placeholder="Paste 5-minute pairing code here…"
+          />
+        </label>
+        <div className="action-row">
+          <Btn
+            disabled={working||(operational&&c.busy)||!pair.trim()}
+            onClick={()=>{
+              const token=pair.trim();setPair('');
+              void act(async()=>{
+                const match=/^([a-f0-9-]{36})\.([a-f0-9]{64})$/i.exec(token);
+                if(!match)throw Error('Paste the complete pairing code issued by your Branch Owner.');
+                await change<void>(path+'/pair','POST',{deviceId:id(match[1]),code:match[2]});
+                const result=await request<{terminalId:string}>(path+'/current');
+                setCurrent(id(result.terminalId));
+                setInfo('Browser paired! You can now open Point of Sale.');
+              });
+            }}
+          >
+            Pair this browser
+          </Btn>
+          <button type="button" className="secondary" disabled={working} onClick={()=>void act(async()=>{})}>Refresh status</button>
+          {current&&<a className="primary-link-btn" href="#/pos">Open Point of Sale →</a>}
+        </div>
+      </div>
+    </Panel>
+  );
+
+  const tabs=[
+    ...(owner?[{id:'issue',label:'Issue pairing code (Owner)',badge:devices?.filter(d=>!d.revokedAt).length||undefined,content:issueContent}]:[]),
+    ...(canPair?[{id:'pair',label:'Pair this browser (Cashier)',badge:current?'Paired':undefined,content:pairContent}]:[]),
+  ];
+
+  return (
+    <div className="thermal-stack">
+      <details className="panel" style={{padding:'12px 16px'}}>
+        <summary style={{cursor:'pointer',fontWeight:600}}>How terminal pairing works (Host · Browser · Register)</summary>
+        <div className="rows" style={{marginTop:'10px'}}>
+          <div><div><strong>1. Café server (Host)</strong><small className="muted">Stores menu, orders, stock, and cash records centrally.</small></div><span className="pill">Host</span></div>
+          <div><div><strong>2. Counter browser (Client)</strong><small className="muted">Any tablet or computer browser at your counter — no native install required.</small></div><span className="pill">Client</span></div>
+          <div><div><strong>3. Branch Owner issues a 5-minute code</strong><small className="muted">Selects the named cashier and counter register under &ldquo;Issue pairing code&rdquo;.</small></div><span className="pill">Owner</span></div>
+          <div><div><strong>4. Cashier pairs on the counter browser</strong><small className="muted">Signs in on the counter device, pastes the code, and opens their shift. Owners viewing reports do not need to pair.</small></div><span className="pill">Cashier</span></div>
+        </div>
+      </details>
+
+      {err&&<div className="notice" role="alert">{err}</div>}
+      {info&&<div className="notice" role="status">{info}</div>}
+
+      {tabs.length>1?(
+        <WorkspaceTabs label="Terminal pairing sections" idPrefix="devices" tabs={tabs} activeId={tab} onSelect={setTab}/>
+      ):tabs.length===1?(
+        tabs[0].content
+      ):<Panel title="Terminals & pairing"><p className="muted">Requires Branch Owner or device pairing access.</p></Panel>}
     </div>
   );
 }

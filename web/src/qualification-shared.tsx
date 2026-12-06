@@ -64,21 +64,33 @@ export function useErpPages(c:Context,path:string,grant:string,identity:(r:Row)=
 export const rowId=(field:string)=>(r:Row)=>id(r[field]);
 
 export function MoreRecords({label,q,busy=false}:{label:string;q:ReturnType<typeof useErpPages>;busy?:boolean}){
- if(!q.allowed)return null;
- return <div className="panel-head"><span>{label}: {q.data?q.data.length+' loaded'+(q.more?' · more may be available':' · end of returned list'):q.error?'unavailable':'loading'}</span>{q.error&&<span role="alert">{q.error}</span>}{q.more&&<button type="button" className="secondary" disabled={busy} onClick={q.loadMore}>Load more {label.toLowerCase()}</button>}</div>;
+ if(!q.allowed||(!q.more&&!q.error))return null;
+ return <div className="panel-head">{q.error?<span role="alert" className="muted">{label}: {q.error}</span>:<span className="muted">{label}: {q.data?.length??0} loaded</span>}{q.more&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={q.loadMore}>Load more {label.toLowerCase()}</button>}</div>;
 }
 
-export function Loading({q}:{q:{allowed:boolean;data:unknown;error:string}}){return <p className="muted" role={q.error?'alert':undefined}>{!q.allowed?'Permission unavailable.':q.error?'Unavailable — '+q.error+' No current records may be used.':'Loading authoritative data…'}</p>;}
+export function Loading({q}:{q:{allowed:boolean;data:unknown;error:string}}){
+ if(!q.allowed)return <p className="muted">Not enabled for your current role.</p>;
+ if(q.error){
+  const pairedHint=/terminal|device|custody|access denied/i.test(q.error)?' If this is a counter screen, pair this browser in Terminals & pairing first.':'';
+  return <p className="muted" role="alert">{q.error}{pairedHint}</p>;
+ }
+ return <p className="muted">Loading…</p>;
+}
 
-export function Freshness({q}:{q:{allowed:boolean;idle?:boolean;data:unknown;error:string;observed:number|null}}){return <p className="data-state" role={q.error?'alert':undefined}>{q.idle?'Select dates or parameters to run.':!q.allowed?'Access unavailable':q.error?'Unavailable — refresh before action':q.data===undefined?'Refreshing authoritative data…':q.observed?'Server read confirmed · '+new Date(q.observed).toLocaleTimeString('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'Awaiting server confirmation'}</p>;}
+export function Freshness({q}:{q:{allowed:boolean;idle?:boolean;data:unknown;error:string;observed:number|null}}){
+ if(!q.allowed)return null;
+ if(q.error)return <p className="data-state" role="alert">{q.error}</p>;
+ if(q.idle)return <p className="muted" style={{fontSize:'13px'}}>Choose a date range above to view this report.</p>;
+ return null;
+}
 
 export const registerName=(r:Row)=>typeof r.label==='string'&&r.label.trim()?r.label.trim():typeof r.name==='string'&&r.name.trim()?r.name.trim():'Unnamed register · '+str(r.drawerId).slice(0,8);
 
-export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell}:{rows:Row[];cols:[string,string,boolean?][];action?:(r:Row)=>ReactNode;rowIdentity?:(r:Row)=>string;tableIdentity?:string;displayCell?:(r:Row,k:string)=>string|undefined}){
- return rows.length?<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable records"><table data-testid={tableIdentity}><thead><tr>{cols.map(([k,l])=><th scope="col" key={k}>{l}</th>)}{action&&<th scope="col">Actions</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={rowIdentity?rowIdentity(r):i} data-testid={rowIdentity?.(r)}>{cols.map(([k,,m])=><td key={k}>{m?money(r[k]):(displayCell?.(r,k)??str(r[k]))}</td>)}{action&&<td>{action(r)}</td>}</tr>)}</tbody></table></div>:<p className="muted">No records returned.</p>;
+export function Table({rows,cols,action,rowIdentity,tableIdentity,displayCell,emptyText='Nothing here yet.'}:{rows:Row[];cols:[string,string,boolean?][];action?:(r:Row)=>ReactNode;rowIdentity?:(r:Row)=>string;tableIdentity?:string;displayCell?:(r:Row,k:string)=>string|undefined;emptyText?:string}){
+ return rows.length?<div className="table-scroll" tabIndex={0} role="region" aria-label="Scrollable records"><table data-testid={tableIdentity}><thead><tr>{cols.map(([k,l])=><th scope="col" key={k}>{l}</th>)}{action&&<th scope="col">Actions</th>}</tr></thead><tbody>{rows.map((r,i)=><tr key={rowIdentity?rowIdentity(r):i} data-testid={rowIdentity?.(r)}>{cols.map(([k,,m])=><td key={k}>{m?money(r[k]):(displayCell?.(r,k)??str(r[k]))}</td>)}{action&&<td>{action(r)}</td>}</tr>)}</tbody></table></div>:<p className="muted">{emptyText}</p>;
 }
 
-export function Input({label,value,set,type='text',inputMode,placeholder,min,max}:{label:string;value:string;set:(s:string)=>void;type?:string;inputMode?:'text'|'decimal'|'numeric';placeholder?:string;min?:string;max?:string}){return <label>{label}<input type={type} inputMode={inputMode} placeholder={placeholder} min={min} max={max} value={value} onChange={e=>set(e.target.value)}/></label>;}
+export function Input({label,value,set,type='text',inputMode,placeholder,min,max,autoComplete='off'}:{label:string;value:string;set:(s:string)=>void;type?:string;inputMode?:'text'|'decimal'|'numeric';placeholder?:string;min?:string;max?:string;autoComplete?:string}){return <label>{label}<input type={type} inputMode={inputMode} placeholder={placeholder} min={min} max={max} autoComplete={autoComplete} value={value} onChange={e=>set(e.target.value)}/></label>;}
 
 export function Btn({children,onClick,disabled=false,className}:{children:ReactNode;onClick:()=>void;disabled?:boolean;className?:string}){return <button type="button" className={className??'primary'} disabled={disabled} onClick={onClick}>{children}</button>;}
 

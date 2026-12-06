@@ -15,16 +15,75 @@ const MODULE_LABELS:Record<string,{title:string;detail:string}>={
   iam:{title:'Users & Roles',detail:'Named staff accounts & branch access control (always on)'},
 };
 
+const ACTION_LABELS:Record<string,string>={
+  'outbox.read':'View platform event log',
+  'device.pair':'Pair counter browser to a register',
+  'employee.read':'View employee directory & schedules',
+  'employee.manage':'Add/edit employees & shift schedules',
+  'attendance.self':'Clock in & clock out',
+  'attendance.manage':'View branch attendance log',
+  'attendance.approve':'Approve attendance corrections',
+  'incident.read':'View confidential incidents',
+  'incident.write':'Record confidential incidents',
+  'read':'View internal documents',
+  'issue':'Issue internal documents',
+  'reprint':'Generate document copies',
+  'void':'Void internal document copies',
+  'shift.read':'View counter shifts & registers',
+  'open':'Open a cashier shift',
+  'close':'Close a cashier shift',
+  'count':'Submit blind cash count',
+  'menu.read':'View sellable menu',
+  'orders.read':'View branch orders',
+  'confirm-cart':'Create & confirm counter orders',
+  'cash-exchange':'Collect cash & give change',
+  'tender-record':'Record GCash / card / bank tenders',
+  'kitchen.read':'View Kitchen Board',
+  'kitchen-ack':'Accept kitchen tickets',
+  'prepare':'Start order preparation',
+  'ready':'Mark orders ready for handoff',
+  'register.manage':'Create & manage counter registers',
+  'recipe.manage':'Link menu items to recipes',
+  'report.read':'View sales & shift reports',
+  'approve-close':'Approve shift cash variance',
+  'approve-cash-operation':'Approve drawer cash movements & float',
+  'evidence-resolve':'Confirm or reject GCash/card evidence',
+  'stock_read':'View stock balances & movements',
+  'stock_setup':'Manage storage areas & ingredients',
+  'stock_manage':'Request counts, waste & transfers',
+  'catalog_read':'View menu catalog & recipes',
+  'catalog_write':'Create & edit menu items & recipes',
+  'procurement_read':'View purchase requests & orders',
+  'purchase_request':'Create purchase requests',
+  'approve_purchase':'Approve purchase requests',
+  'purchase_order':'Issue purchase orders',
+  'purchase_receive':'Receive supplier deliveries',
+  'party_read':'View suppliers & customers',
+  'party_write':'Manage suppliers & customers',
+  'finance_read':'View AP/AR & financial summaries',
+  'journal_read':'View financial statements & general ledger',
+  'approve_finance':'Approve financial & accounting actions',
+  'settle_document':'Record supplier & customer settlements',
+  'ap_invoice':'Match supplier invoices',
+  'ar_originate':'Request customer credit receivables',
+  'execute':'Receive direct stock',
+};
+
+function humanAction(action:string):string{
+  if(ACTION_LABELS[action])return ACTION_LABELS[action];
+  return action.replace(/[._-]+/g,' ').replace(/^\w/,ch=>ch.toUpperCase());
+}
+
 const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager',{label:string;desc:string;match:(p:Permission)=>boolean}>={
   Cashier:{
     label:'Cashier',
     desc:'Point of Sale, shift open/close, order payment, and terminal pairing',
-    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='sales'&&['shift.read','open','close','menu.read','orders.read','confirm-cart','cash-exchange','tender-record','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'].includes(p.action)),
+    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='sales'&&['shift.read','open','close','count','menu.read','orders.read','confirm-cart','cash-exchange','tender-record','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'].includes(p.action)),
   },
   Kitchen:{
     label:'Barista / Kitchen',
-    desc:'Kitchen Board — view station tickets, start preparation, and mark orders ready',
-    match:(p)=>p.feature==='sales'&&['kitchen.read','prepare','ready'].includes(p.action),
+    desc:'Kitchen Board — view station tickets, accept, start preparation, and mark orders ready',
+    match:(p)=>p.feature==='sales'&&['kitchen.read','kitchen-ack','prepare','ready'].includes(p.action),
   },
   Manager:{
     label:'Shift Manager',
@@ -105,6 +164,8 @@ export function Administration({actor,branch,refresh,onError}:Props){
     title:MODULE_LABELS[feature]?.title??feature,
     items:catalog.filter(p=>p.feature===feature),
   }));
+  const availableFeatures=(data?.features??[]).filter(f=>f.available);
+  const unavailableFeatures=(data?.features??[]).filter(f=>!f.available);
 
   return (
     <div className="thermal-stack">
@@ -183,13 +244,13 @@ export function Administration({actor,branch,refresh,onError}:Props){
               {
                 id:'modules',
                 label:'Café modules',
-                badge:data.features.filter(f=>f.enabled&&f.available).length,
+                badge:availableFeatures.filter(f=>f.enabled).length,
                 content:(
                   <section className="panel">
                     <h2>Active café modules</h2>
                     <p className="muted">Turn modules on or off for this branch. Enabling a module makes its workspace available to staff whose role includes access.</p>
                     <div className="rows">
-                      {data.features.map(f=>{
+                      {availableFeatures.map(f=>{
                         const info=MODULE_LABELS[f.feature]??{title:f.feature,detail:'Branch module'};
                         const canToggle=!busy&&f.available&&f.feature!=='iam'&&(f.feature==='platform'||(qualification&&(f.feature==='sales'||f.feature==='erp'))||(operational&&['sales','erp','people','documents'].includes(f.feature)));
                         return (
@@ -209,14 +270,20 @@ export function Administration({actor,branch,refresh,onError}:Props){
                                   if(window.confirm((enabled?'Enable ':'Disable ')+info.title+' for this branch?'))void mutate(()=>iam.feature(branch,f.feature,enabled));
                                 }}
                               />
-                              <span className={'pill '+(!f.available?'':f.enabled?'status-delivered':'status-pending')}>
-                                {!f.available?'Unavailable':f.enabled?'Active':'Disabled'}
+                              <span className={'pill '+(f.enabled?'status-delivered':'status-pending')}>
+                                {f.enabled?'Active':'Disabled'}
                               </span>
                             </label>
                           </div>
                         );
                       })}
                     </div>
+                    {unavailableFeatures.length>0&&(
+                      <details style={{marginTop:'14px'}}>
+                        <summary className="muted" style={{cursor:'pointer',fontSize:'13px'}}>Not included in this deployment ({unavailableFeatures.length})</summary>
+                        <p className="muted" style={{marginTop:'6px',fontSize:'13px'}}>Unavailable capabilities: {unavailableFeatures.map(f=>f.feature).join(', ')}.</p>
+                      </details>
+                    )}
                   </section>
                 ),
               },
@@ -225,19 +292,19 @@ export function Administration({actor,branch,refresh,onError}:Props){
                 label:'Roles & permissions',
                 badge:data.roles.length,
                 content:(
-                  <div className="operational-grid">
+                  <div className="admin-roles-layout">
                     <section className="panel">
                       <div className="panel-head">
                         <div>
                           <h2>Branch roles</h2>
-                          <p className="muted">Start from a standard café role preset or edit an existing role.</p>
+                          <p className="muted">Pick a standard café preset or edit an existing role.</p>
                         </div>
-                        <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>edit(null)}>New blank role</button>
+                        <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>edit(null)}>New blank</button>
                       </div>
                       <div className="action-row" style={{marginBottom:'12px'}}>
                         {(['Cashier','Kitchen','Manager'] as const).map(k=>(
                           <button key={k} type="button" className="secondary compact-btn" disabled={busy} onClick={()=>applyPreset(k)}>
-                            + {ROLE_PRESETS[k].label} preset
+                            + {ROLE_PRESETS[k].label}
                           </button>
                         ))}
                       </div>
@@ -248,9 +315,9 @@ export function Administration({actor,branch,refresh,onError}:Props){
                           <div key={r.roleId}>
                             <span>
                               <strong>{r.name}</strong>
-                              <small className="muted">{r.permissions.length} permission{r.permissions.length===1?'':'s'}</small>
+                              <small className="muted">{`${r.permissions.length} ${r.permissions.length===1?'permission':'permissions'}`}</small>
                             </span>
-                            <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>edit(r)}>Edit {r.name}</button>
+                            <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>edit(r)}>Edit</button>
                           </div>
                         ))}
                       </div>
@@ -259,28 +326,35 @@ export function Administration({actor,branch,refresh,onError}:Props){
                     <section className="panel">
                       <form onSubmit={saveRole} className="form-stack">
                         <h3>{role?`Edit role · ${role.name}`:'Create role'}</h3>
-                        <label>Role name<input required maxLength={100} value={name} onChange={e=>setName(e.target.value)} disabled={busy} placeholder="e.g. Cashier"/></label>
-                        {groupedCatalog.map(g=>(
-                          <details key={g.feature} open={g.items.some(p=>grants.some(x=>x.feature===p.feature&&x.action===p.action))}>
-                            <summary style={{cursor:'pointer',fontWeight:600,padding:'6px 0'}}>{g.title} ({g.items.filter(p=>grants.some(x=>x.feature===p.feature&&x.action===p.action)).length}/{g.items.length})</summary>
-                            <div className="matrix" style={{marginTop:'6px'}}>
-                              {g.items.map(p=>(
-                                <label key={p.feature+'/'+p.action}>
-                                  <span>{p.action==='outbox.read'?'Read committed outbox':p.action}</span>
-                                  <span>
-                                    <input
-                                      type="checkbox"
-                                      checked={grants.some(x=>x.feature===p.feature&&x.action===p.action)}
-                                      onChange={e=>setGrants(prev=>e.target.checked?[...prev,p]:prev.filter(x=>x.feature!==p.feature||x.action!==p.action))}
-                                      disabled={busy}
-                                    />
-                                  </span>
-                                </label>
-                              ))}
-                            </div>
-                          </details>
-                        ))}
-                        <button type="submit" className="primary" disabled={busy||!name.trim()}>{role?'Save role changes':'Create role'}</button>
+                        <label>Role name<input required maxLength={100} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} disabled={busy} placeholder="e.g. Cashier"/></label>
+                        <p className="muted" style={{margin:0}}>Selected permissions: <strong>{grants.length}</strong>. Expand any module below to customize individual capabilities.</p>
+                        {groupedCatalog.map(g=>{
+                          const selectedCount=g.items.filter(p=>grants.some(x=>x.feature===p.feature&&x.action===p.action)).length;
+                          return (
+                            <details key={g.feature}>
+                              <summary style={{cursor:'pointer',fontWeight:600,padding:'6px 0'}}>{`${g.title} (${selectedCount}/${g.items.length})`}</summary>
+                              <div className="matrix" style={{marginTop:'6px'}}>
+                                {g.items.map(p=>(
+                                  <label key={p.feature+'/'+p.action}>
+                                    <span>{humanAction(p.action)}</span>
+                                    <span>
+                                      <input
+                                        type="checkbox"
+                                        checked={grants.some(x=>x.feature===p.feature&&x.action===p.action)}
+                                        onChange={e=>setGrants(prev=>e.target.checked?[...prev,p]:prev.filter(x=>x.feature!==p.feature||x.action!==p.action))}
+                                        disabled={busy}
+                                      />
+                                    </span>
+                                  </label>
+                                ))}
+                              </div>
+                            </details>
+                          );
+                        })}
+                        <div className="action-row">
+                          <button type="submit" className="primary" disabled={busy||!name.trim()}>{role?'Save role changes':'Create role'}</button>
+                          {!name.trim()&&<span className="hint-text">Enter a role name or choose a preset on the left.</span>}
+                        </div>
                       </form>
                     </section>
                   </div>
@@ -291,7 +365,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
 
           <Dialog open={addUserOpen} onClose={()=>setAddUserOpen(false)} title="Add named staff member" subtitle="They will sign in at this same website with their own username and password" variant="drawer-right">
             <form onSubmit={createUser} className="form-stack">
-              <label>Full name (shown on receipts &amp; shifts)<input required maxLength={100} value={display} onChange={e=>setDisplay(e.target.value)} disabled={busy} placeholder="e.g. Maria Santos"/></label>
+              <label>Full name (shown on receipts &amp; shifts)<input required maxLength={100} autoComplete="off" value={display} onChange={e=>setDisplay(e.target.value)} disabled={busy} placeholder="e.g. Maria Santos"/></label>
               <label>Username (lowercase, no spaces)<input required pattern="[a-z0-9][a-z0-9._\-]{2,63}" autoComplete="off" value={username} onChange={e=>setUsername(e.target.value)} disabled={busy} placeholder="e.g. maria.cashier"/></label>
               <label>Branch role
                 <select aria-label="Role" required value={userRole} onChange={e=>setUserRole(e.target.value)} disabled={busy}>
