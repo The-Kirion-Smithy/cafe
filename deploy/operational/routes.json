@@ -3580,6 +3580,14 @@
       "scope": "named"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/electronic-confirm",
+      "admitted": true,
+      "feature": "sales",
+      "action": "electronic-confirm",
+      "scope": "paired-terminal"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/evidence-queue",
       "admitted": true,
@@ -3778,6 +3786,14 @@
       "feature": "sales",
       "action": "orders.read",
       "scope": "paired-terminal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/void-candidates",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve_void",
+      "scope": "named"
     },
     {
       "method": "POST",

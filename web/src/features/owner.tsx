@@ -325,14 +325,14 @@ export function Owner(c:Context){
  const selectedReview=review.data?.find(r=>str(r.shiftId)===selectedReviewShiftId)??null;
  const financeCandidates=useRead<Row[]>(c,'erp','mixed-reversal-candidates','approve_finance',true);
  const financeCustody=financeCandidates.data!==undefined;
- const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
+ const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),voidCandidates=useRead<Row[]>(c,'sales','void-candidates','approve_void',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
  async function verifyMovement(row:Row,action:'approve'|'cancel'){if(movementLock.current||c.busy)return;movementLock.current=true;setMovementChecking(true);setMovementError('');try{const snapshot=await read<Row[]>(c.branch,'sales','drawer-review');const latest=snapshot.find(x=>x.shiftId===row.shiftId);if(!latest||latest.shiftVersion!==row.shiftVersion||JSON.stringify(latest.pendingOperation)!==JSON.stringify(row.pendingOperation)){setMovementError('Drawer custody changed. Review the refreshed shift version and submit again. No approval or cancellation was sent.');c.refresh();return;}if(action==='approve'){if(movementKind==='Expense'&&!financeCustody)throw Error('Expense accounting unavailable. Refresh finance authority.');void c.run(()=>sales('approve-cash-operation',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:uid(),kind:movementKind,amountCentavos:cents(movementAmount),approvalId:uid(),reason:drawerReason.trim()}),{title:'Approve drawer movement',critical:true,confirmTitle:`Approve ${movementLabel(movementKind)} of ${movementAmount} PHP?`,confirmBody:`Applies to ${str(row.cashierName)}'s open drawer.`,confirmLabel:'Approve movement',onSuccess:()=>{setMovementAmount('');setDrawerReason('');}});}else{const pending=row.pendingOperation as Row;void c.run(()=>sales('drawer-operation-cancel',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:id(pending.operationId),reason:drawerReason.trim()}),{title:'Cancel pending drawer movement',critical:true,confirmTitle:'Cancel pending drawer movement?',confirmBody:'Cancel only after independently verifying no cash was moved.',confirmLabel:'Cancel movement',confirmTone:'danger',onSuccess:()=>setDrawerReason('')});}}catch(e){setMovementError(reason(e));c.onError(e);}finally{movementLock.current=false;setMovementChecking(false);}}
  const readiness=useRead<Row>(c,'erp',qualification&&c.grant('erp','stock_read')?'setup-readiness':'','stock_read');
  const readinessChecks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
  const completedChecks=readinessChecks.filter(ch=>ch.ready===true).length;
  const incompleteChecks=readinessChecks.filter(ch=>ch.ready!==true);
  const drawerOpsCount=drawerReview.data?.filter(r=>!!r.pendingOperation).length??0;
- const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+drawerOpsCount;
+ const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(voidCandidates.data?.length??0)+drawerOpsCount;
  const navCategories:SubnavCategory[]=[
   {id:'ops',label:'Operations',items:[
    {id:'overview',label:'Business overview'},
@@ -342,6 +342,7 @@ export function Owner(c:Context){
   ]},
   {id:'approvals',label:'Approvals & custody',badge:approvalBadge||undefined,items:[
    ...(review.allowed?[{id:'shifts',label:'Shift count reviews',badge:review.data?.length||undefined}]:[]),
+   ...(voidCandidates.allowed?[{id:'voids',label:'Order cancellations',badge:voidCandidates.data?.length||undefined}]:[]),
    ...(evidence.allowed?[{id:'evidence',label:'Payment evidence',badge:evidence.data?.length||undefined}]:[]),
    ...(drawerReview.allowed?[{id:'drawer-ops',label:'Drawer movements',badge:drawerOpsCount||undefined}]:[]),
    ...(qualification?[{id:'expenses',label:'Expense requests'}]:[]),
@@ -415,7 +416,7 @@ export function Owner(c:Context){
        <h3>Approvals, finance &amp; setup</h3>
        <p className="muted">Shift reviews, treasury payouts, reports, staff, and counter terminals.</p>
        <div className="rows">
-        <div><div><strong>Pending approvals</strong><small className="muted">{approvalBadge>0?`${approvalBadge} ${approvalBadge===1?'item':'items'} waiting for manager review`:'All shift counts, payment evidence, and drawer movements are clear.'}</small></div><a className={approvalBadge>0?'primary-link-btn':'secondary-link-btn'} href={`#/owner/${review.data?.length?'shifts':evidence.data?.length?'evidence':drawerOpsCount?'drawer-ops':'shifts'}`}>{approvalBadge>0?`Review (${approvalBadge})`:'View queue'}</a></div>
+        <div><div><strong>Pending approvals</strong><small className="muted">{approvalBadge>0?`${approvalBadge} ${approvalBadge===1?'item':'items'} waiting for manager review`:'All shift counts, cancellations, evidence, and drawer movements are clear.'}</small></div><a className={approvalBadge>0?'primary-link-btn':'secondary-link-btn'} href={`#/owner/${review.data?.length?'shifts':voidCandidates.data?.length?'voids':evidence.data?.length?'evidence':drawerOpsCount?'drawer-ops':'shifts'}`}>{approvalBadge>0?`Review (${approvalBadge})`:'View queue'}</a></div>
         {(c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<div><div><strong>Financial Reports</strong><small className="muted">Sales, cash reconciliation &amp; ledger exports</small></div><a className="secondary-link-btn" href="#/reports">Open</a></div>}
         {c.grant('iam','admin')&&<div><div><strong>Staff &amp; roles</strong><small className="muted">Named cashiers, baristas, and shift managers</small></div><a className="secondary-link-btn" href="#/admin">Manage</a></div>}
         {(c.grant('iam','admin')||c.grant('platform','device.pair')||regs.allowed)&&<div><div><strong>Terminals &amp; pairing</strong><small className="muted">{regs.data?`${regs.data.registers.filter(r=>r.enabled===true).length} active ${regs.data.registers.filter(r=>r.enabled===true).length===1?'register':'registers'} · pairing & printers`:'Pair counter browsers & thermal printers'}</small></div><a className="secondary-link-btn" href="#/devices">Open</a></div>}
@@ -426,6 +427,32 @@ export function Owner(c:Context){
    )}
    {activeDest==='shifts'&&review.allowed&&(
     <Panel title="Shift count review"><Freshness q={review}/>{review.data?review.data.length>0?<><p className="muted">Select a counted shift below to verify variance and record your approval reason before confirming.</p><Table rows={review.data.map(r=>({...r,shiftLabel:'Shift #'+str(r.shiftId).slice(0,6).toUpperCase()}))} cols={[['shiftLabel','Shift'],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true]]} action={r=><button type="button" className={selectedReviewShiftId===str(r.shiftId)?'primary compact-btn':'secondary compact-btn'} onClick={()=>{setSelectedReviewShiftId(str(r.shiftId));setWhy('');}}>{selectedReviewShiftId===str(r.shiftId)?'Reviewing':'Review shift'}</button>}/>{selectedReview&&<div className="review-confirm-box" role="region" aria-label="Confirm shift variance approval"><h3>Selected shift variance review</h3><dl className="report-detail"><div><dt>Shift</dt><dd>Shift #{str(selectedReview.shiftId).slice(0,6).toUpperCase()}</dd></div><div><dt>Cashier</dt><dd>{typeof selectedReview.cashierName==='string'&&selectedReview.cashierName.trim()?selectedReview.cashierName:'Not projected in close queue'}</dd></div><div><dt>Register</dt><dd>{typeof selectedReview.registerLabel==='string'&&selectedReview.registerLabel.trim()?selectedReview.registerLabel:'Not projected in close queue'}</dd></div><div><dt>Expected cash</dt><dd>{money(selectedReview.expectedCentavos)}</dd></div><div><dt>Counted cash</dt><dd>{money(selectedReview.actualCentavos)}</dd></div><div><dt>Variance</dt><dd><strong>{money(selectedReview.varianceCentavos)}</strong></dd></div></dl><div className="form-stack"><Input label="Approval reason for this shift" value={why} set={setWhy}/><div className="action-row"><Btn disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')} onClick={()=>{const target=selectedReview;void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{title:'Approve shift count & close shift',critical:true,confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift #${str(target.shiftId).slice(0,6).toUpperCase()}?`,confirmBody:'Closes the shift and posts any cash over/short variance to the ledger.',confirmLabel:'Approve & close shift',onSuccess:()=>{setSelectedReviewShiftId('');setWhy('');}});}}>Approve difference ({money(selectedReview.varianceCentavos)})</Btn><button type="button" className="secondary" onClick={()=>{setSelectedReviewShiftId('');setWhy('');}}>Cancel</button></div></div></div>}</>:<EmptyState title="No shift counts pending" message="Counted shifts awaiting variance approval appear here."/>:<Loading q={review}/>}</Panel>
+   )}
+   {activeDest==='voids'&&voidCandidates.allowed&&(
+    <Panel title="Unpaid active order cancellations">
+     <Freshness q={voidCandidates}/>
+     <p className="muted">Approve cancellation only for eligible unpaid pre-preparation orders. Once approved, the cashier completes cancellation in Point of Sale to release reserved inventory exactly once. Paid cash or mixed orders require separate refund/reversal controls.</p>
+     {voidCandidates.data?voidCandidates.data.length>0?(
+      <>
+       <div className="form-stack"><Input label="Cancellation approval reason" value={why} set={setWhy} placeholder="e.g. Customer cancelled order before payment"/></div>
+       <Table
+        rows={voidCandidates.data.map(r=>({...r,orderLabel:'#'+str(r.saleId).slice(0,6).toUpperCase()+' · '+str(r.description)+' × '+str(r.quantity),statusLabel:'Unpaid · v'+str(r.saleVersion)}))}
+        cols={[['orderLabel','Order'],['cashierName','Cashier'],['totalCentavos','Total',true],['statusLabel','Status']]}
+        action={r=>(
+         <Btn
+          disabled={c.busy||!why.trim()||!c.grant('sales','approve_void')}
+          onClick={()=>void c.run(
+           ()=>sales('approve_void',{saleId:id(r.saleId),saleVersion:version(r.saleVersion),exchangeId:'00000000-0000-0000-0000-000000000000',approvalId:uid(),reason:why.trim()}),
+           {title:'Approve unpaid order cancellation',critical:true,confirmTitle:`Approve cancellation of order #${str(r.saleId).slice(0,6).toUpperCase()} (${money(r.totalCentavos)})?`,confirmBody:'Authorizes the cashier to cancel this unpaid order and release reserved stock once.',confirmLabel:'Approve cancellation',confirmTone:'danger',onSuccess:()=>setWhy('')}
+          )}
+         >
+          Approve cancellation
+         </Btn>
+        )}
+       />
+      </>
+     ):<EmptyState title="No unpaid orders waiting" message="Active unpaid orders from open cashier shifts appear here when needing cancellation approval."/>:<Loading q={voidCandidates}/>}
+    </Panel>
    )}
    {activeDest==='evidence'&&evidence.allowed&&(
     <Panel title="Payment evidence review">{evidence.data?evidence.data.length>0?<><div className="form-stack"><Input label="Evidence review reason" value={reviewReason} set={setReviewReason}/></div><Table rows={evidence.data} cols={[['channel','Channel'],['evidenceReference','Evidence'],['amountCentavos','Amount',true]]} action={r=><div className="action-row">{[true,false].map(confirm=><Btn key={String(confirm)} disabled={c.busy||!reviewReason.trim()} onClick={()=>void c.run(()=>sales('evidence-resolve',{saleId:id(r.saleId),saleVersion:version(r.saleVersion),tenderId:id(r.tenderId),confirm,reason:reviewReason.trim()}),{title:confirm?'Confirm payment evidence':'Reject payment evidence',critical:true,confirmTitle:confirm?`Confirm ${money(r.amountCentavos)} (${str(r.channel)}) evidence?`:`Reject ${money(r.amountCentavos)} (${str(r.channel)}) evidence?`,confirmBody:confirm?'Confirm only after independent verification of actual payment evidence in your bank/e-wallet app.':'Reject only after verifying no payment or duplicate evidence.',confirmLabel:confirm?'Confirm evidence':'Reject evidence',confirmTone:confirm?'primary':'danger',onSuccess:()=>setReviewReason('')})}>{confirm?'Confirm evidence':'Reject evidence'}</Btn>)}</div>}/></>:<EmptyState title="No payment evidence pending" message="Digital tender verifications appear here."/>:<Loading q={evidence}/>}</Panel>

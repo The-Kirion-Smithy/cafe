@@ -107,11 +107,33 @@ test('formatTransactionOutcome returns plain-language confirmations with no raw 
   );
   assert.equal(cashDone.title, 'Payment completed');
   assert.doesNotMatch(cashDone.message, UUID_RE);
+
+  const elecFull = formatTransactionOutcome(
+    {module:'sales',path:'electronic-confirm',method:'POST',body:{}},
+    {result:{state:'Confirmed',fullyPaid:true,remainingCentavos:0},replayed:false}
+  );
+  assert.equal(elecFull.title, 'Payment completed');
+  assert.doesNotMatch(elecFull.message, UUID_RE);
+
+  const elecPartial = formatTransactionOutcome(
+    {module:'sales',path:'electronic-confirm',method:'POST',body:{}},
+    {result:{state:'Confirmed',fullyPaid:false,remainingCentavos:7000},replayed:false}
+  );
+  assert.equal(elecPartial.title, 'Electronic tender recorded');
+  assert.match(elecPartial.message, /70\.00/);
+
+  const voided = formatTransactionOutcome(
+    {module:'sales',path:'void-unpaid',method:'POST',body:{}},
+    {result:{state:'Voided'},replayed:false}
+  );
+  assert.equal(voided.title, 'Order cancelled');
 });
 
-test('Cashier role preset matches real IamPolicy payment grants (cash-intent, cash-complete, evidence-submit, fulfill)', async () => {
+test('Cashier role preset matches real IamPolicy payment grants (cash-intent, cash-complete, electronic-confirm, void-unpaid, fulfill) without manager approvals', async () => {
   const fs = await import('node:fs/promises');
   const adminSrc = await fs.readFile('src/admin.tsx', 'utf8');
-  assert.match(adminSrc, /CASHIER_SALES_ACTIONS.*cash-intent.*cash-complete.*evidence-submit.*fulfill/);
+  assert.match(adminSrc, /CASHIER_SALES_ACTIONS.*cash-intent.*cash-complete.*electronic-confirm.*fulfill.*void-unpaid/);
+  const cashierLine = adminSrc.split(/\r?\n/).find(l => l.includes('CASHIER_SALES_ACTIONS=')) ?? '';
+  assert.doesNotMatch(cashierLine, /evidence-resolve|approve_void|approve-close/);
   assert.doesNotMatch(adminSrc, /cash-exchange|tender-record/);
 });

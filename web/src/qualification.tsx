@@ -77,7 +77,7 @@ export default function Qualification(p:Props){
     setError(reason(e));
     if(refusal){
      setPending(null);
-     if(e instanceof ApiError&&e.status===409){setConflict(true);setError('Conflict: server refused this version. Review refreshed records and try again.');}
+     if(e instanceof ApiError&&e.status===409){setConflict(true);if(!e.message||e.message.startsWith('Conflict.'))setError('Conflict: server refused this version. Review refreshed records and try again.');}
      refresh();p.onError(e);
     }else{
      setPending(op);

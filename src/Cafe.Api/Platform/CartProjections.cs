@@ -22,7 +22,7 @@ public static class CartProjections
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await OperatorProjections.Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.kind,t.state,t.channel,t.applied_centavos AS "amountCentavos"
+    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",t.tender_id AS "tenderId",t.kind,t.state,t.channel,t.applied_centavos AS "amountCentavos",t.received_centavos AS "receivedCentavos",t.evidence_reference AS "evidenceReference",t.confirmer_id AS "confirmerId"
     FROM sales_tender t JOIN sales_order o USING(branch_id,sale_id) JOIN sales_shift s USING(branch_id,shift_id)
     WHERE t.branch_id={branchId} AND s.state='Open' AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} ORDER BY t.tender_id LIMIT 200) q
     """,t);
@@ -37,22 +37,38 @@ public static class CartProjections
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    var raw=await w.Db.Database.SqlQuery<string>($"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT a.approval_id AS "approvalId",a.shift_id AS "shiftId",a.action,c.shift_version AS "shiftVersion",c.reason,c.operation_id AS "operationId",c.kind,c.amount_centavos AS "amountCentavos",a.expires_at AS "expiresAt",a.approved_session_id AS "managerSessionId"
-    FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sales_shift s USING(branch_id,shift_id)
+    (SELECT a.approval_id AS "approvalId",a.shift_id AS "shiftId",a.sale_id AS "saleId",a.action,c.shift_version AS "shiftVersion",c.shift_version AS "saleVersion",c.reason,c.operation_id AS "operationId",c.kind,c.amount_centavos AS "amountCentavos",a.expires_at AS "expiresAt",a.approved_session_id AS "managerSessionId"
+    FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sales_shift s USING(branch_id,shift_id) LEFT JOIN sales_order o ON o.branch_id=a.branch_id AND o.sale_id=a.sale_id
     WHERE a.branch_id={branchId} AND a.requested_by={w.Scope.ActorId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value}
-    AND a.consumed_at IS NULL AND a.expires_at>now() AND s.version=c.shift_version
-    AND ((a.action='close' AND s.state='Counted') OR (a.action='cash-operation' AND s.state='Open'))
+    AND a.consumed_at IS NULL AND a.expires_at>now()
+    AND ((a.action='close' AND s.state='Counted' AND s.version=c.shift_version) OR (a.action='cash-operation' AND s.state='Open' AND s.version=c.shift_version) OR (a.action='void' AND s.state='Open' AND o.state='Confirmed' AND o.version=c.shift_version))
     ORDER BY a.expires_at DESC LIMIT 100) q
     """).SingleAsync(t);
    var result=new List<Dictionary<string,JsonElement>>();
    foreach(var row in JsonSerializer.Deserialize<List<Dictionary<string,JsonElement>>>(raw)??[])
    {
-    var action=row["action"].GetString()=="close"?"approve-close":"approve-cash-operation";
+    var action=row["action"].GetString() switch {"close"=>"approve-close","void"=>"approve_void",_=>"approve-cash-operation"};
     if(await a.RequireAsync(row["managerSessionId"].GetGuid(),branchId,"sales",action,t) is null)continue;
     row.Remove("managerSessionId");result.Add(row);
    }
    return Results.Json(result);
   },ct));
+
+  s.MapGet("/void-candidates",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"approve_void",(w,t)=>OperatorProjections.Query(w,$"""
+   SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+   (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",o.shift_id AS "shiftId",s.cashier_id AS "cashierId",u."DisplayName" AS "cashierName",
+   o.bill_snapshot->>'description' AS description,(o.bill_snapshot->>'quantity')::int AS quantity,(o.bill_snapshot->>'total')::bigint AS "totalCentavos",
+   coalesce((SELECT sum(t.applied_centavos) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed'),0) AS "paidCentavos",
+   coalesce((SELECT count(*)::int FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed' AND t.kind='Cash'),0) AS "cashTenderCount",
+   o.confirmed_at AS "confirmedAt"
+   FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id) JOIN named_users u ON u."Id"=s.cashier_id
+   WHERE o.branch_id={branchId} AND s.state='Open' AND o.state='Confirmed' AND s.cashier_id<>{w.Scope.ActorId}
+   AND NOT EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Pending')
+   AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
+   AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=0
+   AND NOT EXISTS(SELECT 1 FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) WHERE a.branch_id=o.branch_id AND a.sale_id=o.sale_id AND a.action='void' AND a.consumed_at IS NULL AND a.expires_at>now() AND c.shift_version=o.version)
+   ORDER BY o.confirmed_at DESC,o.sale_id LIMIT 100) q
+   """,t),ct));
 
   s.MapGet("/drawer-operations",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();

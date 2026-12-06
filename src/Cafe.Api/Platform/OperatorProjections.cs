@@ -60,10 +60,14 @@ public static class OperatorProjections
     (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
     (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,(o.bill_snapshot->>'total')::bigint AS "totalCentavos",
     coalesce((SELECT sum(t.applied_centavos) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed'),0) AS "paidCentavos",
+    o.confirmed_at AS "confirmedAt",
+    (SELECT max(ob."OccurredAt") FROM outbox ob WHERE ob."BranchId"=o.branch_id AND ob."Type"='sales.ready' AND ob."Payload" LIKE '%'||o.sale_id::text||'%') AS "readyAt",
+    (SELECT max(ob."OccurredAt") FROM outbox ob WHERE ob."BranchId"=o.branch_id AND ob."Type"='sales.fulfill' AND ob."Payload" LIKE '%'||o.sale_id::text||'%') AS "fulfilledAt",
+    (SELECT jsonb_build_object('sequenceNumber',p.sequence_number,'printId',p.print_id,'sha256',p.sha256,'isReprint',p.is_reprint,'createdAt',p.created_at) FROM sales_ticket_print_log p WHERE p.branch_id=o.branch_id AND p.sale_id=o.sale_id AND p.document_kind='CustomerReceipt' ORDER BY p.is_reprint ASC,p.sequence_number ASC LIMIT 1) AS "receipt",
     (SELECT jsonb_build_object('exchangeId',e.exchange_id,'kind',e.kind,'receivedCentavos',e.received_centavos,'changeCentavos',e.change_centavos,'appliedCentavos',e.applied_centavos) FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending') AS "pendingExchange"
     FROM sales_order o JOIN sales_shift s USING(branch_id,shift_id)
     WHERE o.branch_id={branchId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} AND s.state<>'Closed'
-    ORDER BY o.sale_id LIMIT 200) q
+    ORDER BY o.confirmed_at NULLS LAST,o.sale_id LIMIT 200) q
     """,t);
   },ct));
 

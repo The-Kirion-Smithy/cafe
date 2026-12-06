@@ -129,6 +129,7 @@ public static class QualificationRoutes
  {
 #if CAFE_SALES_CART
   Sale<ConfirmCart>(s,"confirm-cart",(x,a,r,c,t)=>x.ConfirmCartAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  Sale<ConfirmElectronic>(s,"electronic-confirm",(x,a,r,c,t)=>x.ConfirmElectronicAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<SubmitEvidence>(s,"evidence-submit",(x,a,r,c,t)=>x.SubmitEvidenceAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
 #endif
@@ -176,6 +177,7 @@ public static class QualificationRoutes
 #endif
    var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
    if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);
+   if(body.Command is ApproveVoid voidApproval)capture.Pending=new(voidApproval.ApprovalId,voidApproval.SaleId,voidApproval.SaleVersion,voidApproval.Reason);
 #if CAFE_SALES_CART
    if(body.Command is ApproveDrawerOperation drawer)capture.Pending=new(drawer.ApprovalId,drawer.ShiftId,drawer.ShiftVersion,drawer.Reason,drawer.OperationId,drawer.Kind,drawer.AmountCentavos);
 #endif

@@ -6,12 +6,25 @@ import {WorkspaceTabs} from '../ui/Tabs';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {closingDispositionGuidance} from '../closing-disposition-guidance';
 import {ReceiptPreviewModal} from '../ui/ReceiptPreviewModal';
-import { movementLabel, Table, str, useRead, Panel, Freshness, Input, Btn, Loading, useErpPages, rowId, useModifierSelection, registerName, Pick, MoreRecords, ModifierFields, CashierExpenseRequests } from '../qualification-shared';
+import { movementLabel, Table, str, useRead, Panel, Freshness, Input, Btn, Loading, useErpPages, rowId, useModifierSelection, registerName, Pick, MoreRecords, ModifierFields, CashierExpenseRequests, EmptyState } from '../qualification-shared';
 import type { ModifierPick, Context } from '../qualification-shared';
 
 const movementCell=(r:Row,k:string)=>k==='kind'?movementLabel(r.kind):undefined;
 
 function tryCents(value:string):number|null{if(!value.trim())return null;try{return cents(value);}catch{return null;}}
+
+function fmtTime(v:unknown):string{
+ if(typeof v!=='string'||!v)return '—';
+ const d=new Date(v);
+ if(Number.isNaN(d.getTime()))return '—';
+ return new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(d);
+}
+
+function receiptReference(order:Row|undefined):string|undefined{
+ const r=order?.receipt as Row|null|undefined;
+ if(!r||typeof r.sequenceNumber!=='number')return undefined;
+ return 'RCP-'+String(r.sequenceNumber).padStart(6,'0');
+}
 
 export function restore(k:string):unknown{try{return JSON.parse(sessionStorage.getItem(k)??'null');}catch{return null;}}
 
@@ -20,6 +33,10 @@ export function store(k:string,value:unknown){try{if(value===null)sessionStorage
 function validCart(v:unknown):v is CartSelection{try{const x=v as CartSelection;id(x.variantId);id(x.revision);return typeof x.description==='string'&&Number.isSafeInteger(x.quantity)&&x.quantity>0&&x.quantity<=10000&&(x.unitCentavos===null||Number.isSafeInteger(x.unitCentavos));}catch{return false;}}
 
 type CartSelection={variantId:string;revision:string;description:string;quantity:number;unitCentavos:number|null;modifierRevisionId?:string;modifiers?:ModifierPick[]};
+
+function isOrderPaid(order:Row|undefined|null):boolean{
+ return !!order&&typeof order.totalCentavos==='number'&&Number.isSafeInteger(order.totalCentavos)&&order.paidCentavos===order.totalCentavos;
+}
 
 function refundLines(command:Row):Row[]{if(!Array.isArray(command.lines)||command.lines.length<1||command.lines.length>100)throw Error('Missing authoritative tender evidence');return command.lines as Row[];}
 
@@ -43,6 +60,8 @@ export function Cashier(c:Context){
  const openingPolicies=useRead<Row[]>(c,'erp',qualification?'opening-float-policies':'','shift.read',true,'sales');
  const closingPolicies=useRead<Row[]>(c,'erp',qualification?'closing-disposition-policies':'','shift.read',true,'sales');
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
+ const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
+
  const [cart,setCart]=useState<CartSelection[]>(()=>{const value=restore(c.scope+'/cart');return Array.isArray(value)?value.filter(validCart).slice(0,100):[];});
  const [cartError,setCartError]=useState('');
  const submittedCart=useRef<string|null>(typeof restore(c.scope+'/cart-sale')==='string'?restore(c.scope+'/cart-sale') as string:null);
@@ -51,7 +70,6 @@ export function Cashier(c:Context){
  const canCart=c.grant('sales','confirm-cart');
  const labels=useErpPages(c,qualification?'menu-labels':'','menu.read',rowId('variantId'),false,'sales');
  const [menuCategory,setMenuCategory]=useState(''),[scan,setScan]=useState('');
- const [railMode,setRailMode]=useState<'cart'|'order'>('cart');
  const [payMethod,setPayMethod]=useState<'cash'|'clearing'>('cash');
  const [parkOpen,setParkOpen]=useState(false),[parkCh,setParkCh]=useState('DineIn'),[parkTable,setParkTable]=useState(''),[parkNotes,setParkNotes]=useState('');
 
@@ -61,8 +79,10 @@ export function Cashier(c:Context){
  const menuName=(r:Row)=>{const label=menuLabel(r);return label?str(label.productName)+' — '+str(label.size):str(r.description);};
  const menuMatches=(r:Row)=>{const label=menuLabel(r);return (!menuCategory||label?.category===menuCategory)&&[r.description,label?.productName,label?.category,label?.size,label?.sku,label?.barcode].some(x=>typeof x==='string'&&x.toLowerCase().includes(search.toLowerCase()));};
 
- const canCashIntent=c.grant('sales','cash-intent'),canCashComplete=c.grant('sales','cash-complete'),canCashPay=canCashIntent&&canCashComplete;
- const canClearingPay=c.grant('sales','evidence-submit');
+ const canCashIntent=c.grant('sales','cash-intent'),canCashComplete=c.grant('sales','cash-complete');
+ const canElectronicPay=c.grant('sales','electronic-confirm');
+ const canLegacyEvidence=c.grant('sales','evidence-submit');
+ const canVoidUnpaid=c.grant('sales','void-unpaid');
  const tenders=useRead<Row[]>(c,'sales',canCart?'tenders':'','orders.read',true);
  const drawerOps=useRead<Row[]>(c,'sales',c.grant('sales','drawer-operation-complete')?'drawer-operations':'','shift.read',true);
  const approvals=useRead<Row[]>(c,'sales',canCart?'approvals':'','shift.read',true);
@@ -70,16 +90,27 @@ export function Cashier(c:Context){
  const refundPending=useRead<Row[]>(c,'sales','mixed-reversal-pending','mixed-reversal-complete',true);
  const deliveryRates=useRead<Row[]>(c,'sales','delivery-rates','delivery-rates.read',true);
  const deliveryStatus=useRead<Row[]>(c,'sales','delivery-status','orders.read',true);
+
  const [deliveryRate,setDeliveryRate]=useState(''),[recipient,setRecipient]=useState(''),[contact,setContact]=useState(''),[address,setAddress]=useState('');
- const [channel,setChannel]=useState('GCASH'),[evidence,setEvidence]=useState(''),[tenderAmount,setTenderAmount]=useState('');
+ const [channel,setChannel]=useState('GCASH'),[evidence,setEvidence]=useState(''),[tenderAmount,setTenderAmount]=useState(''),[electronicVerified,setElectronicVerified]=useState(false);
+ const [cancelOpen,setCancelOpen]=useState(false);
 
  const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
  const [saleId,setSaleId]=useState(''),[received,setReceived]=useState(''),[count,setCount]=useState(''),[approval,setApproval]=useState(''),[why,setWhy]=useState('');
+ const [receiptWizardSaleId,setReceiptWizardSaleId]=useState<string>(()=>{const v=restore(c.scope+'/receipt-wizard');return typeof v==='string'?v:'';});
+ const [wizardPreviewOpen,setWizardPreviewOpen]=useState(false);
+ const [historyPreview,setHistoryPreview]=useState<{order:Row;reprintCopy:number}|null>(null);
+ const payingOrderIdRef=useRef<string>('');
+
+ const seenReadyRef=useRef<Set<string>>(new Set());
+ const [readyAlerts,setReadyAlerts]=useState<{saleId:string;description:string;readyAt:unknown}[]>([]);
 
  const modifierSelection=useModifierSelection(c,variant);
  const modifierChoices=modifierSelection.choices;
  const selectedModifiers=modifierSelection.selected;
+
+ useEffect(()=>{store(c.scope+'/receipt-wizard',receiptWizardSaleId||null);},[c.scope,receiptWizardSaleId]);
 
  useEffect(()=>{
   if(!submittedCart.current)return;
@@ -87,36 +118,65 @@ export function Cashier(c:Context){
   const readyInList=orders.data?.some(r=>r.saleId===target);
   if(c.last?.result.saleId===target||readyInList){
    setSaleId(target);
-   setRailMode('order');
+   payingOrderIdRef.current=target;
    if(readyInList){
     submittedCart.current=null;
     store(c.scope+'/cart-sale',null);
    }
    setCart([]);setCartError('');setRecipient('');setContact('');setAddress('');setDeliveryRate('');
-   setPayMethod('cash');setReceived('');setTenderAmount('');
+   setPayMethod('cash');setReceived('');setTenderAmount('');setElectronicVerified(false);setCancelOpen(false);
   }
  },[c.last,orders.data,c.scope]);
 
  useEffect(()=>{if(!drawer&&registers.data?.length===1)setDrawer(id(registers.data[0].drawerId));},[drawer,registers.data]);
 
- // Auto-select pending cash/refund exchange order and surface Active Order pane immediately (required for operator recovery!)
+ // Auto-select pending cash/refund exchange for recovery, or trigger Receipt Wizard when actively paid order settles.
  useEffect(()=>{
   const list=orders.data??[];
-  if(!list.length)return;
   const pendingRow=list.find(r=>!!r.pendingExchange);
   if(pendingRow){
-   setSaleId(id(pendingRow.saleId));
-   setRailMode('order');
+   const pid=id(pendingRow.saleId);
+   setSaleId(pid);
+   payingOrderIdRef.current=pid;
    return;
   }
-  if(submittedCart.current)return;
-  if(!saleId||!list.some(r=>r.saleId===saleId)){
-   const revList=[...list].reverse();
-   const unpaid=revList.find(r=>typeof r.totalCentavos==='number'&&r.paidCentavos!==r.totalCentavos&&r.state==='Confirmed');
-   const ready=revList.find(r=>r.state==='Ready');
-   setSaleId(id((unpaid??ready??revList[0]).saleId));
+  if(receiptWizardSaleId){
+   const wiz=list.find(r=>r.saleId===receiptWizardSaleId);
+   if(list.length&&(!wiz||wiz.state==='Voided')){
+    setReceiptWizardSaleId('');
+   }
+   return;
   }
- },[orders.data,saleId]);
+  if(payingOrderIdRef.current){
+   const tracked=list.find(r=>r.saleId===payingOrderIdRef.current);
+   if(tracked&&isOrderPaid(tracked)){
+    setReceiptWizardSaleId(payingOrderIdRef.current);
+    payingOrderIdRef.current='';
+    return;
+   }
+  }
+  if(saleId&&!list.some(r=>r.saleId===saleId)&&!submittedCart.current){
+   setSaleId('');
+  }
+ },[orders.data,saleId,receiptWizardSaleId]);
+
+ // Deduplicated, non-disruptive Ready order notifications when kitchen marks an order Ready.
+ useEffect(()=>{
+  const list=orders.data??[];
+  const delIds=new Set((deliveryStatus.data??[]).map(d=>str(d.saleId)));
+  const currentReady=list.filter(r=>r.state==='Ready'&&isOrderPaid(r)&&!delIds.has(str(r.saleId)));
+  const currentReadyIds=new Set(currentReady.map(r=>str(r.saleId)));
+  setReadyAlerts(prev=>prev.filter(a=>currentReadyIds.has(a.saleId)));
+  const fresh:typeof readyAlerts=[];
+  for(const r of currentReady){
+   const sid=str(r.saleId);
+   if(!seenReadyRef.current.has(sid)){
+    seenReadyRef.current.add(sid);
+    fresh.push({saleId:sid,description:str(r.description),readyAt:r.readyAt});
+   }
+  }
+  if(fresh.length>0)setReadyAlerts(prev=>[...prev,...fresh]);
+ },[orders.data,deliveryStatus.data]);
 
  const s=shift.data;
  const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','menu.read',false,'sales');
@@ -126,7 +186,14 @@ export function Cashier(c:Context){
  const openingPolicy=openingPolicies.data?.find(r=>r.drawerId===drawer);
  const closingPolicy=closingPolicies.data?.find(r=>r.drawerId===s?.drawerId);
  const item=menu.data?.find(r=>r.variantId===variant);
- const order=orders.data?.find(r=>r.saleId===saleId);
+
+ const deliveryOrderIds=new Set((deliveryStatus.data??[]).map(r=>str(r.saleId)));
+ const unpaidOrders=useMemo(()=>(orders.data??[]).filter(r=>r.state==='Confirmed'&&!isOrderPaid(r)),[orders.data]);
+ const readyCounterOrders=useMemo(()=>(orders.data??[]).filter(r=>r.state==='Ready'&&isOrderPaid(r)&&!deliveryOrderIds.has(str(r.saleId))),[orders.data,deliveryStatus.data]);
+ const historyOrders=useMemo(()=>(orders.data??[]).filter(r=>isOrderPaid(r)||r.state==='Voided').slice().reverse(),[orders.data]);
+
+ const order=unpaidOrders.find(r=>r.saleId===saleId)??(saleId?orders.data?.find(r=>r.saleId===saleId&&!isOrderPaid(r)):undefined);
+ const wizardOrder=receiptWizardSaleId?orders.data?.find(r=>r.saleId===receiptWizardSaleId&&isOrderPaid(r)):undefined;
  const pending=order?.pendingExchange as Row|null|undefined;
  const dailyHandovers=(closingDailyExpenses.data??[]).filter(r=>r.shiftId===s?.shiftId);
  const closeApprovals=(approvals.data??[]).filter(r=>r.action==='close'&&r.shiftId===s?.shiftId&&r.shiftVersion===s?.version);
@@ -141,12 +208,16 @@ export function Cashier(c:Context){
  function refundCommand(row:Row,complete:boolean){command(complete?'mixed-reversal-complete':'mixed-reversal-intent',()=>{const reversal=row.command as Row;refundTotals(reversal);if(reversal.approvalId!==row.approvalId||reversal.saleId!==row.saleId)throw Error('Refund identity mismatch. Refresh first.');if(complete&&row.shiftVersion!==s?.version)throw Error('Custody changed. Refresh before recovery.');return{custody:custody(),reversal};});}
 
  const selectedDelivery=deliveryStatus.data?.find(r=>r.saleId===order?.saleId);
- const paid=order&&typeof order.totalCentavos==='number'&&Number.isSafeInteger(order.totalCentavos)&&order.paidCentavos===order.totalCentavos;
  const ownTenders=(tenders.data??[]).filter(t=>t.saleId===order?.saleId);
  const evidencePending=ownTenders.some(t=>t.state==='Pending');
  const remaining=order&&typeof order.totalCentavos==='number'&&Number.isSafeInteger(order.totalCentavos)&&typeof order.paidCentavos==='number'&&Number.isSafeInteger(order.paidCentavos)&&order.totalCentavos>=order.paidCentavos?order.totalCentavos-order.paidCentavos:null;
 
- // Pre-fill clearing amount when switching to clearing mode on an unpaid order
+ const wizardTenders=(tenders.data??[]).filter(t=>t.saleId===wizardOrder?.saleId&&t.state==='Confirmed');
+ const wizardReceived=wizardTenders.reduce((acc,t)=>acc+(typeof t.receivedCentavos==='number'?t.receivedCentavos:typeof t.amountCentavos==='number'?t.amountCentavos:0),0);
+ const wizardApplied=wizardTenders.reduce((acc,t)=>acc+(typeof t.amountCentavos==='number'?t.amountCentavos:0),0);
+ const wizardChange=Math.max(0,wizardReceived-wizardApplied);
+
+ // Pre-fill electronic tender amount cleanly when remaining changes
  useEffect(()=>{
   if(remaining!==null&&remaining>0&&!tenderAmount){
    setTenderAmount((remaining/100).toFixed(2));
@@ -155,6 +226,7 @@ export function Cashier(c:Context){
 
  // Quick tap-to-add for touch POS tiles
  function tapProduct(r:Row){
+  if(wizardOrder||order){setCartError('Complete or pause the current checkout before starting a new cart.');return;}
   const vid=id(r.variantId);
   setVariant(vid);
   setQty('1');
@@ -165,13 +237,11 @@ export function Cashier(c:Context){
   const prior=cart.find(x=>x.variantId===vid);
   if(prior&&prior.revision!==rev){
    setCartError('Catalog revision changed for '+menuName(r)+'. Remove the old line and re-add.');
-   setRailMode('cart');
    return;
   }
   const nextQty=(prior?.quantity??0)+1;
   if(nextQty>avail||nextQty>10000){
    setCartError('Maximum available quantity ('+avail+') reached for '+menuName(r)+'.');
-   setRailMode('cart');
    return;
   }
   if(!prior&&cart.length>=100){
@@ -188,7 +258,6 @@ export function Cashier(c:Context){
   };
   setCart(x=>prior?x.map(v=>v.variantId===vid?line:v):[...x,line]);
   setCartError('');
-  setRailMode('cart');
  }
 
  function applySelectedWithModifiers(){
@@ -212,7 +281,6 @@ export function Cashier(c:Context){
    };
    setCart(x=>prior?x.map(v=>v.variantId===variantId?line:v):[...x,line]);
    setCartError('');
-   setRailMode('cart');
   }catch(e){setCartError(e instanceof Error?e.message:'Unable to update item');}
  }
 
@@ -247,6 +315,19 @@ export function Cashier(c:Context){
   }catch(e){setCartError(reason(e));}
  }
 
+ function finishReceiptWizard(){
+  setWizardPreviewOpen(false);
+  setReceiptWizardSaleId('');
+  store(c.scope+'/receipt-wizard',null);
+  payingOrderIdRef.current='';
+  setSaleId('');
+  setReceived('');
+  setTenderAmount('');
+  setEvidence('');
+  setElectronicVerified(false);
+  setCancelOpen(false);
+ }
+
  const categories=useMemo(()=>{
   const counts=new Map<string,number>();
   for(const r of menu.data??[]){
@@ -276,7 +357,7 @@ export function Cashier(c:Context){
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);
  const totalCartQty=cart.reduce((sum,l)=>sum+l.quantity,0);
- const floatCents=tryCents(float),countCents=tryCents(count),receivedCents=tryCents(received);
+ const floatCents=tryCents(float),countCents=tryCents(count),receivedCents=tryCents(received),electronicCents=tryCents(tenderAmount);
  const changePreview=receivedCents!==null&&remaining!==null&&receivedCents>=remaining?receivedCents-remaining:null;
  const cashMissingGrants=[
   !canCashIntent?'Start cash payment (sales:cash-intent)':null,
@@ -285,6 +366,7 @@ export function Cashier(c:Context){
  const cashBlockReason=
   c.submitting?'Submitting request to server…':
   c.busy?'Actions paused while resolving the pending request or version conflict above.':
+  !shift.current||!orders.current?'Syncing updated shift custody and order state…':
   shift.error?`${shift.error} Pair this counter browser in Terminals & pairing and refresh.`:
   !s?'No open shift on this register. Open your shift in Shift & Blind Count first.':
   s.state!=='Open'?`Shift is ${str(s.state)}. Payments can only be recorded while Open.`:
@@ -292,25 +374,29 @@ export function Cashier(c:Context){
   (canCart&&tenders.error)?`Unable to load shift tenders (${tenders.error}). Verify terminal pairing and click Refresh data.`:
   (canCart&&!tenders.data)?'Syncing shift tenders…':
   pendingMixed?'Complete the pending mixed-payment reversal in Expenses & Reversals before taking new payment.':
-  evidencePending?'An electronic payment proof is awaiting supervisor confirmation in Owner -> Payment evidence.':
+  evidencePending?'An electronic payment proof is awaiting manager review in Owner → Payment evidence.':
   receivedCents===null?'Enter the cash received amount (or tap Exact / quick cash chip above).':
-  (remaining!==null&&receivedCents<remaining)?`Cash must cover the full remaining balance (${money(remaining)}). For split payments, submit GCash / Maya / Card / Bank first.`:
+  (remaining!==null&&receivedCents<remaining)?`Cash must cover the full remaining balance (${money(remaining)}). For split payments, record GCash / Maya / Card / Bank first.`:
   '';
  const clearingBlockReason=
   c.submitting?'Submitting request to server…':
   c.busy?'Actions paused while resolving the pending request or version conflict above.':
+  !shift.current||!orders.current?'Syncing updated shift custody and order state…':
   shift.error?`${shift.error} Pair this counter browser in Terminals & pairing and refresh.`:
   !s?'No open shift on this register. Open your shift in Shift & Blind Count first.':
   s.state!=='Open'?`Shift is ${str(s.state)}. Tenders require an Open shift.`:
-  !canClearingPay?'Split / electronic tender disabled: Cashier role lacks "Record GCash / Maya / Card / Bank tenders" (sales:evidence-submit). Ask an owner/admin to enable it in Users & roles.':
+  !canElectronicPay?'Electronic payment disabled: Cashier role lacks "Verify & complete GCash / Maya / Card / Bank payments" (sales:electronic-confirm) in Users & roles.':
   !tenders.data?(tenders.error?`Unable to load shift tenders (${tenders.error}).`:'Syncing shift tenders…'):
   pendingMixed?'Complete the pending mixed-payment reversal first.':
-  evidencePending?'One electronic payment verification is already pending manager review for this order.':
+  evidencePending?'One legacy electronic proof is awaiting manager review on this order.':
   (remaining===null||remaining<=0)?'No unpaid balance remains on this order.':
-  !evidence.trim()?'Enter the customer’s GCash, Maya, Card, or Bank reference / trace number.':
+  (electronicCents===null||electronicCents<=0||electronicCents>remaining)?`Enter a valid amount up to ${money(remaining)}.`:
+  !evidence.trim()?'Enter the unique merchant transaction / trace reference shown on your GCash, Maya, Card, or Bank receipt.':
+  !electronicVerified?'Confirm that you checked the actual merchant payment receipt / e-wallet confirmation above.':
   '';
  const completeCashBlockReason=
   c.busy?'Waiting on current server operation or conflict recovery.':
+  !shift.current||!orders.current?'Syncing updated shift custody and order version…':
   s?.state!=='Open'?'Shift must be Open to complete cash collection.':
   !canCashComplete?'Role lacks "Confirm cash received & complete payment" (sales:cash-complete). Update role permissions in Users & roles.':
   '';
@@ -321,8 +407,15 @@ export function Cashier(c:Context){
  const activeRegister=s?registers.data?.find(r=>r.drawerId===s.drawerId):undefined;
  const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):'Register '+str(s.drawerId).slice(0,8)):'';
  const shiftGuidance=!s?'Open a shift with your verified opening float to begin taking orders.':s.state==='Open'?'Active shift — take orders or submit your blind cash count when closing.':s.state==='Counted'?'Blind count recorded — close the drawer now (manager approval is required if the server detects a variance).':'Shift state: '+str(s.state);
- const openOrdersCount=(orders.data??[]).filter(r=>r.state!=='Fulfilled'&&r.state!=='Voided').length;
- const hasActiveModifiers=qualification&&!!variant&&!!modifierChoices.data?.revisionId;
+
+ const [denoms,setDenoms]=useState<Record<number,number>>({1000:0,500:0,200:0,100:0,50:0,20:0,10:0,5:0,1:0});
+ function updateDenom(bill:number,qtyVal:string){
+  const n=Math.max(0,Math.min(10000,Math.floor(Number(qtyVal)||0)));
+  const next={...denoms,[bill]:n};
+  setDenoms(next);
+  const sum=Object.entries(next).reduce((acc,[k,v])=>acc+Number(k)*v,0);
+  setCount(sum>0?sum.toFixed(2):'');
+ }
 
  const shiftLifecycle=(
   <ol className="shift-steps" aria-label="Shift lifecycle">
@@ -335,130 +428,308 @@ export function Cashier(c:Context){
  );
 
  const shiftPanel=<Panel title="Counter shift & cash drawer"><Freshness q={shift}/>{s===undefined?<Loading q={shift}/>:s?<div className="scope-summary"><strong>{activeRegisterLabel} · {str(s.state)}</strong><p>Business date {str(s.businessDate)}</p><p className="muted">{shiftGuidance}</p><small>Blind count: expected cash stays hidden until close.</small></div>:registers.data&&registers.data.length===0?<div className="notice"><strong>No counter register configured yet</strong><span>Ask your branch owner to create a counter register and set its opening cash float in <a href="#/setup">Guided setup</a>, then pair this browser in <a href="#/devices">Terminals &amp; pairing</a>.</span></div>:<div className="form-stack"><p className="muted">No open shift on this register yet. Count your opening cash float to begin taking orders.</p>{registers.data?<Pick label="Counter register" rows={registers.data} field="drawerId" display={registerName} value={drawer} set={setDrawer}/>:<Loading q={registers}/>}<Input label="Opening cash counted (PHP)" value={float} set={setFloat} inputMode="decimal" placeholder="2000.00"/>{qualification&&<><Freshness q={openingPolicies}/>{openingPolicy?.enabled===true?<p>Approved fixed float: <strong>{money(openingPolicy.amountCentavos)}</strong>. Count and confirm this exact amount before opening.</p>:<p role="alert">No active opening float policy for this register. Ask your branch owner to set it in Guided setup.</p>}<Input label="Opening count note / reference" value={openingEvidence} set={setOpeningEvidence} placeholder="e.g. Morning counter float count"/></>}{float.trim()&&(floatCents===null?<small className="field-error" role="alert">Enter a valid PHP amount (for example 2000.00).</small>:<small className="muted">Opening float to submit: <strong>{money(floatCents)}</strong></small>)}<Btn disabled={c.busy||!reg||floatCents===null||!c.grant('sales','open')||(qualification&&(!openingPolicy||openingPolicy.enabled!==true||floatCents!==openingPolicy.amountCentavos||!openingEvidence.trim()))} onClick={()=>command('open',()=>({shiftId:uid(),drawerId:id(reg?.drawerId),terminalId:id(reg?.terminalId),openingCentavos:cents(float),...(qualification?{funding:{policyRevisionId:id(openingPolicy?.revisionId),countedCentavos:cents(float),evidenceReference:openingEvidence.trim()}}:{})}))}>Open shift</Btn></div>}</Panel>;
-
  const dispositionGuidance=qualification&&s&&closingPolicy?.enabled===true?<Panel title="Required closing disposition"><p>{closingDispositionGuidance(str(closingPolicy.mode),money(closingPolicy.retainedFloatCentavos))} Every applied drop requires independent recipient acknowledgment.</p></Panel>:null;
-
- const [denoms,setDenoms]=useState<Record<number,number>>({1000:0,500:0,200:0,100:0,50:0,20:0,10:0,5:0,1:0});
- function updateDenom(bill:number,qtyVal:string){
-  const n=Math.max(0,Math.min(10000,Math.floor(Number(qtyVal)||0)));
-  const next={...denoms,[bill]:n};
-  setDenoms(next);
-  const sum=Object.entries(next).reduce((acc,[k,v])=>acc+Number(k)*v,0);
-  setCount(sum>0?sum.toFixed(2):'');
- }
-
  const blindCountPanel=<Panel title="Blind count and close">{s?.state==='Open'?<div className="form-stack"><details><summary><strong>Philippine Peso denomination helper (optional · expected cash stays private)</strong></summary><div className="denom-grid">{[1000,500,200,100,50,20,10,5,1].map(bill=><label className="denom-cell" key={bill}><span>₱{bill}</span><input aria-label={`Count of PHP ${bill}`} type="number" min={0} max={10000} value={denoms[bill]||0} onChange={e=>updateDenom(bill,e.target.value)}/></label>)}</div></details><Input label="Actual counted cash (PHP)" value={count} set={setCount} inputMode="decimal" placeholder="0.00"/>{count.trim()&&(countCents===null?<small className="field-error" role="alert">Enter a valid counted PHP amount (for example 5420.50).</small>:<small className="muted">Count to submit: <strong>{money(countCents)}</strong> (expected cash stays private).</small>)}<Btn disabled={c.busy||pendingMixed||countCents===null||!c.grant('sales','count')} onClick={()=>{if(countCents!==null&&window.confirm(`Submit blind cash count of ${money(countCents)}? Server will reject unresolved obligations.`))command('count',()=>({custody:custody(),actualCentavos:cents(count)}));}}>Submit blind count</Btn></div>:s?.state==='Counted'?<div className="form-stack"><p>Count submitted. Any difference requires current independent approval; expected cash remains private.</p>{qualification&&<><Freshness q={closingDailyExpenses}/><p>Outstanding scheduled daily expenses will be carried to the next shift under their original request identity.</p><Table rows={dailyHandovers} cols={[["description","Daily obligation"],["amountCentavos","Amount",true],["requestId","Original request"]]}/></>}{canCart?(approvals.data?<><label>Manager approval<select aria-label="Manager approval" value={closeApproval?id(closeApproval.approvalId):''} onChange={e=>setApproval(e.target.value)}><option value="">No approval selected (exact count only)</option>{closeApprovals.map(r=><option key={id(r.approvalId)} value={id(r.approvalId)}>{str(r.reason)} · {str(r.expiresAt)}</option>)}</select></label>{closeApproval?<p>Approved close reason: {str(closeApproval.reason)}</p>:<Input label="Close reason" value={why} set={setWhy}/>}</>:<Loading q={approvals}/>):<Input label="Close reason" value={why} set={setWhy}/>}<Btn disabled={c.busy||(canCart&&!approvals.data)||(!closeApproval&&!why.trim())||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)} onClick={()=>command('close',closeBody)}>Close drawer</Btn></div>:<p>Open a shift to count.</p>}</Panel>;
 
  const visibleMenu=(menu.data??[]).filter(menuMatches);
+ const hasActiveModifiers=qualification&&!!variant&&!!modifierChoices.data?.revisionId;
 
  const catalogPanel=(
   <section className="panel" aria-label="Touch menu catalog">
    <div className="panel-head" style={{marginBottom:'8px'}}>
-    <div>
-     <h2>Menu</h2>
-     <Freshness q={menu}/>
-    </div>
+    <div><h2>Menu</h2><Freshness q={menu}/></div>
     {qualification&&labels.more&&<MoreRecords label="Labels" q={labels} busy={c.busy}/>}
    </div>
-
    <div className="pos-toolbar">
-    <label>Search menu
-     <input aria-label="Search menu" type="search" placeholder="Search drinks, pastries, SKU…" value={search} onChange={e=>setSearch(e.target.value)}/>
-    </label>
-    {qualification&&<>
-     <label>Barcode
-      <input aria-label="Scan or enter barcode" placeholder="Scan or enter code" value={scan} onChange={e=>setScan(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();selectBarcode();}}}/>
-     </label>
-     <button type="button" className="secondary compact-btn" disabled={c.busy||!labels.current||!scan.trim()} onClick={selectBarcode}>Scan</button>
-    </>}
+    <label>Search menu<input aria-label="Search menu" type="search" placeholder="Search drinks, pastries, SKU…" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    {qualification&&<><label>Barcode<input aria-label="Scan or enter barcode" placeholder="Scan or enter code" value={scan} onChange={e=>setScan(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();selectBarcode();}}}/></label><button type="button" className="secondary compact-btn" disabled={c.busy||!labels.current||!scan.trim()} onClick={selectBarcode}>Scan</button></>}
    </div>
-
    {qualification&&categories.length>0&&(
     <div className="pos-cat-bar" role="group" aria-label="Menu categories" style={{marginTop:'10px'}}>
-     <button type="button" className={'pos-cat-pill'+(!menuCategory?' active':'')} aria-pressed={!menuCategory} onClick={()=>setMenuCategory('')}>
-      <span>All</span><span className="pos-cat-count">{(menu.data??[]).length}</span>
-     </button>
-     {categories.map(([cat,cnt])=>(
-      <button key={cat} type="button" className={'pos-cat-pill'+(menuCategory===cat?' active':'')} aria-pressed={menuCategory===cat} onClick={()=>setMenuCategory(cat)}>
-       <span>{cat}</span><span className="pos-cat-count">{cnt}</span>
-      </button>
-     ))}
+     <button type="button" className={'pos-cat-pill'+(!menuCategory?' active':'')} aria-pressed={!menuCategory} onClick={()=>setMenuCategory('')}><span>All</span><span className="pos-cat-count">{(menu.data??[]).length}</span></button>
+     {categories.map(([cat,cnt])=><button key={cat} type="button" className={'pos-cat-pill'+(menuCategory===cat?' active':'')} aria-pressed={menuCategory===cat} onClick={()=>setMenuCategory(cat)}><span>{cat}</span><span className="pos-cat-count">{cnt}</span></button>)}
     </div>
    )}
-
-   {s?.state!=='Open'&&(
-    <div className="notice compact-notice" style={{marginTop:'10px',marginBottom:'6px'}}>
-     <strong>Shift required to sell</strong>
-     <span>Open your cashier shift before adding items or confirming orders.</span>
+   {s?.state!=='Open'&&<div className="notice compact-notice" style={{marginTop:'10px',marginBottom:'6px'}}><strong>Shift required to sell</strong><span>Open your cashier shift before adding items or confirming orders.</span></div>}
+   {menu.data?(visibleMenu.length>0?(
+    <div className="product-grid">
+     {visibleMenu.map(r=>{
+      const vid=str(r.variantId),inCart=cart.find(x=>x.variantId===vid)?.quantity??0,avail=typeof r.availableQuantity==='number'&&Number.isFinite(r.availableQuantity)?r.availableQuantity:null,soldOut=avail===null||avail<1,low=avail!==null&&avail>=1&&avail<=5,lbl=menuLabel(r);
+      return (
+       <button type="button" key={vid} className={'product'+(vid===variant?' selected':'')+(inCart>0?' in-cart':'')} onClick={()=>tapProduct(r)} disabled={c.busy||soldOut}>
+        <div className="product-top"><span className="product-cat">{lbl?.category?str(lbl.category):'Menu'}</span>{inCart>0&&<span className="product-cart-badge">{inCart}</span>}</div>
+        <div><div className="product-title">{menuTitle(r)}</div>{menuSize(r)&&<div className="product-size">{menuSize(r)}</div>}</div>
+        <div className="product-foot"><span className="product-price">{money(r.unitCentavos)}</span><span className={'product-avail'+(soldOut?' out':low?' low':'')}>{avail===null?'Unavailable':avail>=1?`${avail} avail`:'Sold out'}</span></div>
+       </button>
+      );
+     })}
     </div>
-   )}
-
-   {menu.data?(
-    visibleMenu.length>0?(
-     <div className="product-grid">
-      {visibleMenu.map(r=>{
-       const vid=str(r.variantId);
-       const inCart=cart.find(x=>x.variantId===vid)?.quantity??0;
-       const avail=typeof r.availableQuantity==='number'&&Number.isFinite(r.availableQuantity)?r.availableQuantity:null;
-       const soldOut=avail===null||avail<1;
-       const low=avail!==null&&avail>=1&&avail<=5;
-       const lbl=menuLabel(r);
-       return (
-        <button
-         type="button"
-         key={vid}
-         className={'product'+(vid===variant?' selected':'')+(inCart>0?' in-cart':'')}
-         onClick={()=>tapProduct(r)}
-         disabled={c.busy||soldOut}
-        >
-         <div className="product-top">
-          <span className="product-cat">{lbl?.category?str(lbl.category):'Menu'}</span>
-          {inCart>0&&<span className="product-cart-badge">{inCart}</span>}
-         </div>
-         <div>
-          <div className="product-title">{menuTitle(r)}</div>
-          {menuSize(r)&&<div className="product-size">{menuSize(r)}</div>}
-         </div>
-         <div className="product-foot">
-          <span className="product-price">{money(r.unitCentavos)}</span>
-          <span className={'product-avail'+(soldOut?' out':low?' low':'')}>
-           {avail===null?'Unavailable':avail>=1?`${avail} avail`:'Sold out'}
-          </span>
-         </div>
-        </button>
-       );
-      })}
-     </div>
-    ):(
-     <p className="muted" style={{marginTop:'14px'}}>No menu items match the current search or category filter.</p>
-    )
-   ):<Loading q={menu}/>}
-
+   ):<p className="muted" style={{marginTop:'14px'}}>No menu items match the current search or category filter.</p>):<Loading q={menu}/>}
    {hasActiveModifiers&&item&&(
     <div className="review-confirm-box" style={{marginTop:'14px'}}>
      <h3>Customize {menuName(item)}</h3>
      <ModifierFields selection={modifierSelection}/>
-     <div className="action-row" style={{marginTop:'10px'}}>
-      <Input label="Quantity" value={qty} set={setQty}/>
-      <Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={applySelectedWithModifiers}>Apply options to cart</Btn>
-     </div>
+     <div className="action-row" style={{marginTop:'10px'}}><Input label="Quantity" value={qty} set={setQty}/><Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={applySelectedWithModifiers}>Apply options to cart</Btn></div>
     </div>
    )}
-
    {!canCart&&item&&(
     <div className="review-confirm-box" style={{marginTop:'14px'}}>
      <h3>{menuName(item)} · {money(item.unitCentavos)}</h3>
-     <div className="action-row">
-      <Input label="Quantity" value={qty} set={setQty}/>
-      <Btn disabled={c.busy||s?.state!=='Open'||typeof item.availableQuantity!=='number'||item.availableQuantity<1||!c.grant('sales','confirm')} onClick={()=>command('confirm',()=>{const n=quantity(qty);if(!Number.isSafeInteger(n)||typeof item?.availableQuantity!=='number'||n>item.availableQuantity)throw new Error('Select a whole quantity within availability.');return{custody:custody(),saleId:uid(),variantId:id(item?.variantId),revision:id(item?.revisionId),quantity:n};})}>Confirm order</Btn>
-     </div>
+     <div className="action-row"><Input label="Quantity" value={qty} set={setQty}/><Btn disabled={c.busy||s?.state!=='Open'||typeof item.availableQuantity!=='number'||item.availableQuantity<1||!c.grant('sales','confirm')} onClick={()=>command('confirm',()=>{const n=quantity(qty);if(!Number.isSafeInteger(n)||typeof item?.availableQuantity!=='number'||n>item.availableQuantity)throw new Error('Select a whole quantity within availability.');return{custody:custody(),saleId:uid(),variantId:id(item?.variantId),revision:id(item?.revisionId),quantity:n};})}>Confirm order</Btn></div>
     </div>
    )}
   </section>
  );
 
+ const receiptWizardSection=wizardOrder&&(
+  <div className="form-stack" role="region" aria-label="Payment successful receipt wizard" style={{marginTop:0}}>
+   <div className="notice" role="status" style={{borderLeft:'4px solid var(--accent)',background:'var(--accent-soft, #eef7f3)'}}>
+    <strong>PAYMENT SUCCESSFUL</strong>
+    <span>Order #{str(wizardOrder.saleId).slice(0,6).toUpperCase()} sent to Kitchen Board. Serve the next customer anytime.</span>
+   </div>
+   <div className="scope-summary" style={{marginBottom:0}}>
+    <div className="panel-head" style={{marginBottom:'6px'}}>
+     <strong>Order #{str(wizardOrder.saleId).slice(0,6).toUpperCase()}</strong>
+     <span className="pill status-delivered">{receiptReference(wizardOrder)??'Authoritative receipt saved'}</span>
+    </div>
+    {Array.isArray(wizardOrder.lines)&&(
+     <ul style={{margin:'4px 0 8px',paddingLeft:'18px',fontSize:'13.5px'}}>
+      {(wizardOrder.lines as Row[]).map((line,i)=><li key={i}>{str(line.description)} × {str(line.quantity)}</li>)}
+     </ul>
+    )}
+    <div className="pos-total-box" style={{marginBottom:'6px'}}>
+     <span>Total paid</span>
+     <strong>{money(wizardOrder.totalCentavos)}</strong>
+    </div>
+    {wizardTenders.length>0&&(
+     <div style={{fontSize:'13px',display:'grid',gap:'3px',marginBottom:'6px'}}>
+      {wizardTenders.map((t,idx)=>(
+       <div key={String(t.tenderId??idx)} style={{display:'flex',justifyContent:'space-between'}}>
+        <span>{t.kind==='Cash'?'Cash tender':(typeof t.channel==='string'&&t.channel?t.channel:'Electronic')}{typeof t.evidenceReference==='string'&&t.evidenceReference?` (${t.evidenceReference})`:''}</span>
+        <strong className="mono-num">{money(t.amountCentavos)}</strong>
+       </div>
+      ))}
+      <div style={{display:'flex',justifyContent:'space-between',borderTop:'1px solid var(--border)',paddingTop:'4px'}}>
+       <span>Amount received</span>
+       <span className="mono-num">{money(wizardReceived>0?wizardReceived:wizardOrder.paidCentavos)}</span>
+      </div>
+      {wizardChange>0&&(
+       <div style={{display:'flex',justifyContent:'space-between'}}>
+        <strong>Change due</strong>
+        <strong className="mono-num">{money(wizardChange)}</strong>
+       </div>
+      )}
+     </div>
+    )}
+    <small className="muted">Internal Non-Fiscal Acknowledgment · Optional paper copy</small>
+   </div>
+   <div className="action-row">
+    <button type="button" className="primary" style={{flex:1}} onClick={()=>setWizardPreviewOpen(true)}>Print Receipt</button>
+    <button type="button" className="secondary" style={{flex:1}} onClick={finishReceiptWizard}>No, Continue</button>
+   </div>
+   <ReceiptPreviewModal
+    open={wizardPreviewOpen}
+    onClose={()=>setWizardPreviewOpen(false)}
+    order={wizardOrder}
+    tenders={wizardTenders}
+    receiptRef={receiptReference(wizardOrder)}
+    isReprint={false}
+    busy={c.busy}
+    onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(wizardOrder.saleId),reason:'Customer receipt print'})):undefined}
+   />
+  </div>
+ );
+
+ const activeVoidApproval=order?approvals.data?.find(a=>a.action==='void'&&a.saleId===order.saleId&&a.saleVersion===order.version):undefined;
+ const activeOrderPaidCentavos=order&&typeof order.paidCentavos==='number'?order.paidCentavos:0;
+ const canCancelUnpaid=!!order&&order.state==='Confirmed'&&activeOrderPaidCentavos===0&&!pending&&!evidencePending;
+
+ const activeCheckoutSection=order&&(
+  <div className="form-stack" style={{marginTop:0}}>
+   <div className="panel-head" style={{marginBottom:0}}>
+    <strong>Checkout · #{str(order.saleId).slice(0,6).toUpperCase()}</strong>
+    <button type="button" className="secondary compact-btn" disabled={c.busy||!!pending} onClick={()=>{payingOrderIdRef.current='';setSaleId('');setReceived('');setTenderAmount('');setElectronicVerified(false);setCancelOpen(false);}}>
+     ← New customer
+    </button>
+   </div>
+   <div className="scope-summary" style={{marginBottom:0}}>
+    <div className="panel-head" style={{marginBottom:'6px'}}>
+     <strong>{str(order.description)} × {str(order.quantity)}</strong>
+     <div className="action-row">
+      <span className="muted" style={{fontSize:'12px'}}>Rev v{str(order.version)}</span>
+      <span className="pill">{activeOrderPaidCentavos>0?'Partially paid':'Unpaid'}</span>
+     </div>
+    </div>
+    {Array.isArray(order.lines)&&(
+     <ul style={{margin:'4px 0 8px',paddingLeft:'18px',fontSize:'13.5px'}}>
+      {(order.lines as Row[]).map((line,i)=><li key={i}>{str(line.description)} × {str(line.quantity)}</li>)}
+     </ul>
+    )}
+    <div className="pos-total-box" style={{marginBottom:'6px'}}>
+     <span>Total {money(order.totalCentavos)} · Paid {money(order.paidCentavos)}</span>
+     <strong>{remaining!==null&&remaining>0?money(remaining)+' due':'Paid'}</strong>
+    </div>
+    {selectedDelivery&&<p className="muted">Delivery: {str(selectedDelivery.state)} · Frozen fee {money(selectedDelivery.feeCentavos)}</p>}
+   </div>
+
+   {pending?(
+    <div className="notice recovery-banner" style={{marginBottom:0}}>
+     <strong>{pending.kind==='Refund'?'Refund in progress — verify payout before continuing':'Step 2 of 2: Confirm physical cash counted & complete payment'}</strong>
+     <span>Cash received {money(pending.receivedCentavos)} · Change due {money(pending.changeCentavos)} · Applied {money(pending.appliedCentavos)}</span>
+     <Btn
+      className="primary pos-full-btn"
+      disabled={!!completeCashBlockReason||pending.kind!=='Cash'}
+      onClick={()=>{payingOrderIdRef.current=id(order.saleId);void command('cash-complete',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),exchangeId:id(pending.exchangeId)}),{
+       title:'Payment completed',
+       critical:false,
+       onSuccess:()=>{
+        const settledId=id(order.saleId);
+        setReceived('');setTenderAmount('');setElectronicVerified(false);
+        setReceiptWizardSaleId(settledId);
+        payingOrderIdRef.current='';
+       },
+      });}}
+     >
+      Confirm cash received ({money(pending.appliedCentavos)})
+     </Btn>
+     {completeCashBlockReason&&<small className="field-error" role="status">{completeCashBlockReason}</small>}
+    </div>
+   ):(
+    <div className="form-stack" style={{marginTop:0}}>
+     <div className="tender-mode-tabs" role="group" aria-label="Payment method">
+      <button type="button" className={payMethod==='cash'?'active':''} onClick={()=>setPayMethod('cash')}>Cash tender</button>
+      <button type="button" className={payMethod==='clearing'?'active':''} onClick={()=>{setPayMethod('clearing');if(remaining&&remaining>0)setTenderAmount((remaining/100).toFixed(2));}}>
+       GCash / Maya / Bank{!canElectronicPay?' (Restricted)':''}
+      </button>
+     </div>
+
+     {payMethod==='cash'?(
+      <div className="form-stack" style={{marginTop:0}}>
+       {remaining!==null&&remaining>0&&(
+        <div className="quick-tender-row" role="group" aria-label="Quick cash amounts">
+         <button type="button" className="quick-tender-chip" onClick={()=>setReceived((remaining/100).toFixed(2))}>Exact ({money(remaining)})</button>
+         {[10000,20000,50000,100000].filter(v=>v>=remaining).map(v=>(
+          <button key={v} type="button" className="quick-tender-chip" onClick={()=>setReceived((v/100).toFixed(2))}>{money(v)}</button>
+         ))}
+        </div>
+       )}
+       <Input label="Cash received (PHP)" value={received} set={setReceived} inputMode="decimal" placeholder="0.00"/>
+       {changePreview!==null&&<p style={{margin:0}}>Change due preview: <strong>{money(changePreview)}</strong></p>}
+       <Btn
+        className="primary pos-full-btn"
+        disabled={!!cashBlockReason}
+        onClick={()=>command('cash-intent',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),exchangeId:uid(),receivedCentavos:cents(received)}),{title:'Cash collection started',onSuccess:()=>{setReceived('');}})}
+       >
+        Record cash payment{remaining?` (${money(remaining)} due)`:''}
+       </Btn>
+       {cashBlockReason&&(
+        <div className="notice compact-notice" role="status" style={{marginBottom:0}}>
+         <strong>Why cash payment is disabled</strong>
+         <span>{cashBlockReason}</span>
+        </div>
+       )}
+      </div>
+     ):(
+      <div className="form-stack" style={{marginTop:0}}>
+       <p className="muted" style={{margin:0}}><strong>Cashier-verified electronic payment:</strong> Check the customer’s payment in your merchant GCash, Maya, Card, or Bank app first, then record channel, reference, and amount (full or split before cash).</p>
+       <label>Payment channel<select aria-label="Payment channel" value={channel} onChange={e=>setChannel(e.target.value)} disabled={!canElectronicPay}>{['GCASH','MAYA','CARD','BANK'].map(x=><option key={x}>{x}</option>)}</select></label>
+       <Input label="Merchant transaction / trace reference" value={evidence} set={setEvidence} placeholder="e.g. GCASH-9981234"/>
+       <Input label="Amount received (PHP)" value={tenderAmount} set={setTenderAmount} inputMode="decimal"/>
+       <label>
+        <input type="checkbox" checked={electronicVerified} disabled={!canElectronicPay||c.busy} onChange={e=>setElectronicVerified(e.target.checked)}/>
+        <span>I verified this payment on the merchant receipt / e-wallet app (not bank auto-verification).</span>
+       </label>
+       <Btn
+        className="primary pos-full-btn"
+        disabled={!!clearingBlockReason}
+        onClick={()=>{payingOrderIdRef.current=id(order.saleId);void command('electronic-confirm',()=>{const amount=cents(tenderAmount);if(amount<=0||remaining===null||amount>remaining)throw Error('Amount must be within remaining balance.');return{custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),tenderId:uid(),channel,evidenceReference:evidence.trim(),amountCentavos:amount,verifiedMerchantEvidence:electronicVerified};},{
+         title:'Electronic payment recorded',
+         onSuccess:(receipt)=>{
+          setEvidence('');setTenderAmount('');setElectronicVerified(false);
+          if(receipt.result?.fullyPaid===true){
+           setReceiptWizardSaleId(id(order.saleId));
+           payingOrderIdRef.current='';
+          }
+         },
+        });}}
+       >
+        {electronicCents!==null&&remaining!==null&&electronicCents>0&&electronicCents<remaining?`Record partial electronic (${money(electronicCents)})`:'Complete electronic payment'}
+       </Btn>
+       {clearingBlockReason&&(
+        <div className="notice compact-notice" role="status" style={{marginBottom:0}}>
+         <strong>Why electronic payment is disabled</strong>
+         <span>{clearingBlockReason}</span>
+        </div>
+       )}
+      </div>
+     )}
+    </div>
+   )}
+
+   {ownTenders.length>0&&(
+    <Table rows={ownTenders} cols={[['kind','Tender'],['channel','Channel'],['state','State'],['amountCentavos','Amount',true]]}/>
+   )}
+
+   <div style={{paddingTop:'6px',borderTop:'1px solid var(--border)'}}>
+    <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>setCancelOpen(v=>!v)}>
+     {cancelOpen?'Hide order cancellation':'Cancel order'}
+    </button>
+    {cancelOpen&&(
+     <div className="notice compact-notice" style={{marginTop:'8px',marginBottom:0}}>
+      {!canCancelUnpaid?(
+       <>
+        <strong>Unpaid order cancellation unavailable</strong>
+        <span>
+         {activeOrderPaidCentavos>0
+          ?'Payment is already recorded on this order. Use manager-approved mixed reversal / cash refund in Expenses & Reversals rather than unpaid cancellation.'
+          :evidencePending
+           ?'Pending manual clearing evidence exists; resolve it before cancelling.'
+           :'Pending cash exchange recovery must be completed or cancelled before voiding.'}
+        </span>
+       </>
+      ):activeVoidApproval?(
+       <>
+        <strong>Manager cancellation approved · {str(activeVoidApproval.reason)}</strong>
+        <span>Cancelling releases reserved inventory once and records an immutable void in sales history.</span>
+        <Btn
+         className="danger compact-btn"
+         disabled={c.busy||!canVoidUnpaid}
+         onClick={()=>command('void-unpaid',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),approvalId:id(activeVoidApproval.approvalId),reason:str(activeVoidApproval.reason)}),{
+          title:'Confirm cancel unpaid order',
+          critical:true,
+          confirmTitle:`Cancel unpaid order #${str(order.saleId).slice(0,6).toUpperCase()}?`,
+          confirmBody:`Reason: ${str(activeVoidApproval.reason)}. This marks the order Voided and releases its reserved stock.`,
+          confirmLabel:'Cancel unpaid order',
+          confirmTone:'danger',
+          onSuccess:()=>{setSaleId('');payingOrderIdRef.current='';setCancelOpen(false);},
+         })}
+        >
+         Confirm cancel unpaid order
+        </Btn>
+        {!canVoidUnpaid&&<small className="field-error">Cashier role lacks &quot;Void unpaid order&quot; (sales:void-unpaid) permission.</small>}
+       </>
+      ):(
+       <>
+        <strong>Manager approval required to cancel unpaid order</strong>
+        <span>Ask a manager or owner to approve cancellation for order <strong>#{str(order.saleId).slice(0,6).toUpperCase()}</strong> in <strong>Owner → Order cancellations</strong>, then click Confirm cancel unpaid order here to release reserved stock once.</span>
+       </>
+      )}
+     </div>
+    )}
+   </div>
+  </div>
+ );
+
  const cartSection=(
   <div className="form-stack" style={{marginTop:0}}>
+   <div className="panel-head" style={{marginBottom:0}}>
+    <strong>Current customer cart</strong>
+    {unpaidOrders.length>0&&(
+     <button type="button" className="secondary compact-btn" onClick={()=>setPosTab('open-orders')}>
+      {unpaidOrders.length} unpaid in Open &amp; Parked
+     </button>
+    )}
+   </div>
    {cartError&&<p role="alert" className="field-error">{cartError}</p>}
    {cart.length===0?(
     <p className="muted">Tap any available menu item on the left to start an order.</p>
@@ -473,26 +744,16 @@ export function Cashier(c:Context){
         </div>
         <div className="qty-stepper">
          <button type="button" aria-label={'Decrease '+line.description} disabled={c.busy} onClick={()=>stepCartQty(line.variantId,-1)}>−</button>
-         <input
-          aria-label={'Quantity for '+line.description}
-          type="number"
-          min={1}
-          max={10000}
-          disabled={c.busy}
-          value={line.quantity}
-          onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>0&&n<=10000)setCart(x=>x.map(v=>v.variantId===line.variantId?{...v,quantity:n}:v));}}
-         />
+         <input aria-label={'Quantity for '+line.description} type="number" min={1} max={10000} disabled={c.busy} value={line.quantity} onChange={e=>{const n=Number(e.target.value);if(Number.isSafeInteger(n)&&n>0&&n<=10000)setCart(x=>x.map(v=>v.variantId===line.variantId?{...v,quantity:n}:v));}}/>
          <button type="button" aria-label={'Increase '+line.description} disabled={c.busy} onClick={()=>stepCartQty(line.variantId,1)}>+</button>
         </div>
        </div>
       ))}
      </div>
-
      <div className="pos-total-box">
       <span>Estimated total ({totalCartQty} {totalCartQty===1?'item':'items'})</span>
       <strong>{money(estimate)}</strong>
      </div>
-
      {activeDiscounts.length>0&&canCart&&(
       <label>Discount (optional)
        <select aria-label="Apply discount rule" value={selectedDiscount} onChange={e=>setSelectedDiscount(e.target.value)}>
@@ -533,16 +794,10 @@ export function Cashier(c:Context){
      >
       Confirm order{estimate?` · ${money(estimate)}`:''}
      </Btn>
-
      <div className="action-row">
-      {qualification&&canCart&&(
-       <button type="button" className="secondary compact-btn" style={{flex:1}} disabled={c.busy} onClick={()=>setParkOpen(v=>!v)}>
-        {parkOpen?'Hide park':'Park order'}
-       </button>
-      )}
+      {qualification&&canCart&&<button type="button" className="secondary compact-btn" style={{flex:1}} disabled={c.busy} onClick={()=>setParkOpen(v=>!v)}>{parkOpen?'Hide park':'Park order'}</button>}
       <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setCart([]);setCartError('');}}>Clear</button>
      </div>
-
      {parkOpen&&qualification&&canCart&&(
       <div className="review-confirm-box" style={{marginTop:'4px'}}>
        <h3>Park draft (no stock reserved)</h3>
@@ -554,7 +809,6 @@ export function Cashier(c:Context){
        </div>
       </div>
      )}
-
      {c.grant('sales','confirm-delivery')&&(
       <details className="form-stack">
        <summary><strong>Delivery checkout (optional)</strong></summary>
@@ -572,164 +826,173 @@ export function Cashier(c:Context){
   </div>
  );
 
- const orderSection=orders.data?(
-  <div className="form-stack" style={{marginTop:0}}>
-   {orders.data.length===0?(
-    <p className="muted">No orders recorded in this shift yet.</p>
-   ):(
-    <>
-     <div className="pos-order-chips" role="group" aria-label="Recent shift orders">
-      {orders.data.slice(-8).reverse().map(r=>{
-       const sid=str(r.saleId);
-       const active=sid===saleId;
-       return (
-        <button key={sid} type="button" className={'pos-order-chip'+(active?' active':'')} onClick={()=>{setSaleId(sid);setReceived('');setTenderAmount('');}}>
-         #{sid.slice(0,6).toUpperCase()} · {str(r.state)} · {money(r.totalCentavos)}
-        </button>
-       );
-      })}
-     </div>
-     <Pick label="Order" rows={orders.data} field="saleId" display={r=>'#'+str(r.saleId).slice(0,6).toUpperCase()+' · '+str(r.description)+' · '+str(r.state)+' · '+money(r.totalCentavos)} value={saleId} set={v=>{setSaleId(v);setReceived('');setTenderAmount('');}}/>
-
-     {order&&(
-      <>
-       <div className="scope-summary" style={{marginBottom:0}}>
-        <div className="panel-head" style={{marginBottom:'6px'}}>
-         <strong>{str(order.description)} × {str(order.quantity)}</strong>
-         <div className="action-row">
-          <span className="muted" style={{fontSize:'12px'}}>Rev v{str(order.version)}</span>
-          <span className={'pill '+(order.state==='Fulfilled'?'status-delivered':order.state==='Ready'?'status-pending':'')}>{str(order.state)}</span>
-         </div>
-        </div>
-        {Array.isArray(order.lines)&&(
-         <ul style={{margin:'4px 0 8px',paddingLeft:'18px',fontSize:'13.5px'}}>
-          {(order.lines as Row[]).map((line,i)=><li key={i}>{str(line.description)} × {str(line.quantity)}</li>)}
-         </ul>
-        )}
-        <div className="pos-total-box" style={{marginBottom:'6px'}}>
-         <span>Total {money(order.totalCentavos)} · Paid {money(order.paidCentavos)}</span>
-         <strong>{remaining!==null&&remaining>0?money(remaining)+' due':'Paid'}</strong>
-        </div>
-        {selectedDelivery&&<p className="muted">Delivery: {str(selectedDelivery.state)} · Frozen fee {money(selectedDelivery.feeCentavos)}</p>}
-       </div>
-
-       {pending?(
-        <div className="notice recovery-banner" style={{marginBottom:0}}>
-         <strong>{pending.kind==='Refund'?'Refund in progress — verify payout before continuing':'Step 2 of 2: Confirm physical cash counted & hand kitchen ticket'}</strong>
-         <span>Cash received {money(pending.receivedCentavos)} · Change due {money(pending.changeCentavos)} · Applied {money(pending.appliedCentavos)}</span>
-         <Btn
-          className="primary pos-full-btn"
-          disabled={c.busy||s?.state!=='Open'||pending.kind!=='Cash'||!canCashComplete}
-          onClick={()=>command('cash-complete',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),exchangeId:id(pending.exchangeId)}),{title:'Payment completed',critical:true,onSuccess:()=>{setReceived('');setTenderAmount('');}})}
-         >
-          Confirm cash received ({money(pending.appliedCentavos)})
-         </Btn>
-         {completeCashBlockReason&&<small className="field-error" role="status">{completeCashBlockReason}</small>}
-        </div>
-       ):!paid&&order.state==='Confirmed'?(
-        <div className="form-stack" style={{marginTop:0}}>
-         <div className="tender-mode-tabs" role="group" aria-label="Payment method">
-          <button type="button" className={payMethod==='cash'?'active':''} onClick={()=>setPayMethod('cash')}>Cash tender</button>
-          <button type="button" className={payMethod==='clearing'?'active':''} onClick={()=>{setPayMethod('clearing');if(remaining&&remaining>0)setTenderAmount((remaining/100).toFixed(2));}}>
-           GCash / Maya / Bank{!canClearingPay?' (Restricted)':''}
-          </button>
-         </div>
-
-         {payMethod==='cash'?(
-          <div className="form-stack" style={{marginTop:0}}>
-           {remaining!==null&&remaining>0&&(
-            <div className="quick-tender-row" role="group" aria-label="Quick cash amounts">
-             <button type="button" className="quick-tender-chip" onClick={()=>setReceived((remaining/100).toFixed(2))}>Exact ({money(remaining)})</button>
-             {[10000,20000,50000,100000].filter(v=>v>=remaining).map(v=>(
-              <button key={v} type="button" className="quick-tender-chip" onClick={()=>setReceived((v/100).toFixed(2))}>{money(v)}</button>
-             ))}
-            </div>
-           )}
-           <Input label="Cash received (PHP)" value={received} set={setReceived} inputMode="decimal" placeholder="0.00"/>
-           {changePreview!==null&&<p style={{margin:0}}>Change due preview: <strong>{money(changePreview)}</strong></p>}
-           <Btn
-            className="primary pos-full-btn"
-            disabled={!!cashBlockReason}
-            onClick={()=>command('cash-intent',()=>({custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),exchangeId:uid(),receivedCentavos:cents(received)}),{title:'Cash collection started',onSuccess:()=>{setReceived('');}})}
-           >
-            Record cash payment{remaining?` (${money(remaining)} due)`:''}
-           </Btn>
-           {cashBlockReason&&(
-            <div className="notice compact-notice" role="status" style={{marginBottom:0}}>
-             <strong>Why cash payment is disabled</strong>
-             <span>{cashBlockReason}</span>
-            </div>
-           )}
-          </div>
-         ):(
-          <div className="form-stack" style={{marginTop:0}}>
-           <p className="muted" style={{margin:0}}><strong>Split &amp; electronic tender:</strong> Submit a partial or full GCash / Maya / Card / Bank amount first. After a manager approves it in Approvals, collect any remaining balance in Cash.</p>
-           <label>Payment channel<select aria-label="Payment channel" value={channel} onChange={e=>setChannel(e.target.value)} disabled={!canClearingPay}>{['GCASH','MAYA','CARD','BANK'].map(x=><option key={x}>{x}</option>)}</select></label>
-           <Input label="Evidence reference" value={evidence} set={setEvidence} placeholder="e.g. GCASH-9981234"/>
-           <Input label="Clearing amount (PHP)" value={tenderAmount} set={setTenderAmount} inputMode="decimal"/>
-           <Btn
-            className="primary pos-full-btn"
-            disabled={!!clearingBlockReason}
-            onClick={()=>command('evidence-submit',()=>{const amount=cents(tenderAmount);if(amount<=0||remaining===null||amount>remaining)throw Error('Amount must be within remaining balance.');return{custody:custody(),saleId:id(order.saleId),saleVersion:version(order.version),tenderId:uid(),channel,evidenceReference:evidence.trim(),amountCentavos:amount};},{title:'Electronic tender submitted',onSuccess:()=>{setEvidence('');setTenderAmount('');}})}
-           >
-            Submit evidence for review
-           </Btn>
-           {clearingBlockReason&&(
-            <div className="notice compact-notice" role="status" style={{marginBottom:0}}>
-             <strong>Why electronic / split submission is disabled</strong>
-             <span>{clearingBlockReason}</span>
-            </div>
-           )}
-          </div>
-         )}
-        </div>
-       ):null}
-
-       {canCart&&ownTenders.length>0&&(
-        <Table rows={ownTenders} cols={[['kind','Tender'],['channel','Channel'],['state','State'],['amountCentavos','Amount',true]]}/>
-       )}
-
-       {order.state==='Ready'&&paid&&selectedDelivery&&<p>Delivery order — assigned delivery workflow required.</p>}
-       {order.state==='Ready'&&paid&&!deliveryStatus.data&&<p role="alert">Delivery status unavailable. Refresh before handoff.</p>}
-       {order.state==='Ready'&&paid&&deliveryStatus.data&&!selectedDelivery&&(
-        <>
-         <Btn className="primary pos-full-btn" disabled={c.busy||!c.grant('sales','fulfill')} onClick={()=>command('fulfill',()=>({saleId:id(order.saleId),version:version(order.version)}),{title:'Order handed off'})}>
-          Confirm handoff
-         </Btn>
-         {handoffBlockReason&&<small className="field-error" role="status">{handoffBlockReason}</small>}
-        </>
-       )}
-
-       <OrderPrintControls c={c} order={order}/>
-      </>
-     )}
-    </>
-   )}
-  </div>
- ):<Loading q={orders}/>;
-
  const rightRail=(
   <div className="pos-right-rail">
-   <section className="pos-rail-panel" aria-label="Order cart and checkout">
-    <div className="pos-rail-switch" role="group" aria-label="Checkout view">
-     <button type="button" className={railMode==='cart'?'active':''} onClick={()=>setRailMode('cart')}>
-      Current cart {totalCartQty>0?`(${totalCartQty})`:''}
-     </button>
-     <button type="button" className={railMode==='order'?'active':''} onClick={()=>setRailMode('order')}>
-      Active orders {openOrdersCount>0?`(${openOrdersCount})`:''}
-     </button>
-    </div>
-    {railMode==='cart'?cartSection:orderSection}
+   <section className="pos-rail-panel" aria-label="Single customer checkout">
+    {receiptWizardSection??(receiptWizardSaleId?<div className="notice" role="status"><strong>PAYMENT SUCCESSFUL</strong><span>Loading authoritative receipt summary…</span></div>:(activeCheckoutSection??cartSection))}
    </section>
+  </div>
+ );
+
+ const handoffPanel=(
+  <Panel title="Ready for handoff">
+   <Freshness q={orders}/>
+   <p className="muted">Paid orders marked <strong>Ready</strong> by Kitchen Board appear here. Confirm handoff once physically handed to the customer.</p>
+   {handoffBlockReason&&(
+    <div className="notice compact-notice" role="status" style={{marginBottom:'10px'}}>
+     <strong>Handoff permission notice</strong>
+     <span>{handoffBlockReason}</span>
+    </div>
+   )}
+   {orders.data?readyCounterOrders.length>0?(
+    <Table
+     rows={readyCounterOrders.map(r=>({
+      ...r,
+      orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
+      itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
+      payBadge:`Paid ${money(r.paidCentavos)}`,
+      prepState:str(r.state),
+      readyAtFmt:fmtTime(r.readyAt),
+     }))}
+     cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState','Kitchen status'],['readyAtFmt','Ready time']]}
+     action={r=>(
+      <Btn
+       className="primary compact-btn"
+       disabled={c.busy||!c.grant('sales','fulfill')}
+       onClick={()=>command('fulfill',()=>({saleId:id(r.saleId),version:version(r.version)}),{title:'Order handed off'})}
+      >
+       Confirm handoff
+      </Btn>
+     )}
+    />
+   ):<EmptyState title="No orders waiting for handoff" message="Orders marked Ready by Kitchen Board appear here automatically."/>:<Loading q={orders}/>}
+  </Panel>
+ );
+
+ const openAndParkedPanel=(
+  <div className="thermal-stack">
+   <Panel title="Unpaid & pending customer orders">
+    <Freshness q={orders}/>
+    <p className="muted">Unpaid or paused customer orders remain recoverable here without blocking new checkouts.</p>
+    {orders.data?unpaidOrders.length>0?(
+     <Table
+      rows={unpaidOrders.map(r=>{
+       const rem=typeof r.totalCentavos==='number'&&typeof r.paidCentavos==='number'?r.totalCentavos-r.paidCentavos:r.totalCentavos;
+       const appr=approvals.data?.find(a=>a.action==='void'&&a.saleId===r.saleId&&a.saleVersion===r.version);
+       return{
+        ...r,
+        orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
+        itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
+        remCentavos:rem,
+        voidState:r.paidCentavos!==0?'Paid/Partial':appr?'Cancel approved':r.pendingExchange?'Recovery pending':'Needs manager approval to cancel',
+       };
+      })}
+      cols={[['orderNum','Order'],['itemsSummary','Items'],['totalCentavos','Total',true],['remCentavos','Balance due',true],['voidState','Status']]}
+      action={r=>{
+       const appr=approvals.data?.find(a=>a.action==='void'&&a.saleId===r.saleId&&a.saleVersion===r.version);
+       return(
+        <div className="action-row">
+         <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{const sid=id(r.saleId);setSaleId(sid);payingOrderIdRef.current=sid;setCancelOpen(false);setPosTab('sell');}}>
+          Resume checkout
+         </button>
+         {appr&&r.paidCentavos===0&&!r.pendingExchange&&(
+          <Btn
+           className="danger compact-btn"
+           disabled={c.busy||!canVoidUnpaid}
+           onClick={()=>command('void-unpaid',()=>({custody:custody(),saleId:id(r.saleId),saleVersion:version(r.version),approvalId:id(appr.approvalId),reason:str(appr.reason)}),{title:'Order cancelled',critical:true,confirmTitle:`Cancel unpaid order #${str(r.saleId).slice(0,6).toUpperCase()}?`,confirmBody:`Reason: ${str(appr.reason)}. Releases reserved inventory once.`,confirmLabel:'Cancel unpaid order',confirmTone:'danger'})}
+          >
+           Confirm cancel unpaid
+          </Btn>
+         )}
+        </div>
+       );
+      }}
+     />
+    ):<EmptyState title="No unpaid orders open" message="All confirmed orders in this shift are either paid, handed off, or cancelled."/>:<Loading q={orders}/>}
+   </Panel>
+   <OrderDraftsPanel c={c} cart={cart} setCart={setCart} menu={menu.data} onResumed={()=>{setSaleId('');setReceiptWizardSaleId('');setPosTab('sell');}}/>
+  </div>
+ );
+
+ const historyPanel=(
+  <div className="thermal-stack">
+   <Panel title="Shift sales history & authorized receipt reprints">
+    <Freshness q={orders}/>
+    <p className="muted">Completed, preparing, ready, fulfilled, and voided orders in the current shift. Original receipts are generated automatically on payment; reprints are audited and labeled REPRINT.</p>
+    {orders.data?historyOrders.length>0?(
+     <Table
+      rows={historyOrders.map(r=>{
+       const orderTenders=(tenders.data??[]).filter(t=>t.saleId===r.saleId&&t.state==='Confirmed');
+       const tenderLabel=orderTenders.length?orderTenders.map(t=>t.kind==='Cash'?`Cash ${money(t.amountCentavos)}`:`${str(t.channel)} ${money(t.amountCentavos)}`).join(' + '):'—';
+       return{
+        ...r,
+        orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
+        itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
+        tenderLabel,
+        rcptRef:receiptReference(r)??(r.state==='Voided'?'Voided':'Recorded'),
+       };
+      })}
+      cols={[['orderNum','Order'],['itemsSummary','Items'],['totalCentavos','Total',true],['tenderLabel','Payments'],['state','Lifecycle'],['rcptRef','Receipt']]}
+      action={r=>isOrderPaid(r)?(
+       <button
+        type="button"
+        className="secondary compact-btn"
+        disabled={c.busy}
+        onClick={async()=>{
+         const res=await c.run(()=>erp('order-document-render',{printId:uid(),saleId:id(r.saleId),documentKind:'CustomerReceipt',reason:'Cashier sales history reprint'}));
+         if(res){
+          const copy=typeof res.result?.sequenceNumber==='number'?res.result.sequenceNumber:1;
+          setHistoryPreview({order:r,reprintCopy:copy});
+         }
+        }}
+       >
+        Reprint Receipt
+       </button>
+      ):null}
+     />
+    ):<EmptyState title="No completed or voided orders yet" message="Paid and voided transactions appear here once completed."/>:<Loading q={orders}/>}
+   </Panel>
+   {historyPreview&&(
+    <ReceiptPreviewModal
+     open={!!historyPreview}
+     onClose={()=>setHistoryPreview(null)}
+     order={historyPreview.order}
+     tenders={(tenders.data??[]).filter(t=>t.saleId===historyPreview.order.saleId&&t.state==='Confirmed')}
+     receiptRef={receiptReference(historyPreview.order)}
+     isReprint={true}
+     reprintCopy={historyPreview.reprintCopy}
+     busy={c.busy}
+     onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(historyPreview.order.saleId),reason:'History reprint copy'})):undefined}
+    />
+   )}
   </div>
  );
 
  const exceptionsPanel=<div className="thermal-stack"><div className="operational-grid">{drawerOps.allowed&&<Panel title="Drawer movement and recovery"><Freshness q={drawerOps}/><p className="muted">Complete any pending cash movement before starting another. Only manager-approved movements can be initiated.</p>{drawerOps.data?<><h3>Cash movement history</h3><Table rows={drawerOps.data.map(r=>({...r,shiftLabel:s&&r.shiftId===s.shiftId?'Current shift':'Other shift'}))} displayCell={movementCell} cols={[['kind','Movement'],['amountCentavos','Amount',true],['reason','Reason'],['shiftLabel','Shift'],['state','State'],['journalId','Posted journal']]} action={r=>r.state==='Pending'?<Btn disabled={c.busy||s?.state!=='Open'||r.shiftId!==s?.shiftId||r.shiftVersion!==s?.version} onClick={()=>{if(window.confirm(operational?'Attest the original cash movement already occurred exactly once. Do not repeat the movement.':'Attest the existing synthetic movement only, without repeating cash handling?'))command('drawer-operation-complete',()=>({custody:custody(),operationId:id(r.operationId)}));}}>Complete existing movement</Btn>:null}/>{approvals.data?<><h3>Approved drawer movements</h3><Freshness q={approvals}/><Table rows={movementApprovals} displayCell={movementCell} cols={[['kind','Movement'],['amountCentavos','Amount',true],['reason','Approved reason'],['expiresAt','Expires']]} action={r=><Btn disabled={c.busy||s?.state!=='Open'||!c.grant('sales','drawer-operation-intent')||drawerOps.data?.some(d=>d.state==='Pending')} onClick={()=>{if(window.confirm(operational?'Record the exact approved movement intent before physical cash handling. Do not move cash twice.':'Record this exact approved synthetic movement intent? Do not move cash twice.'))command('drawer-operation-intent',()=>({custody:custody(),operationId:id(r.operationId),kind:str(r.kind),amountCentavos:version(r.amountCentavos),approvalId:id(r.approvalId),reason:str(r.reason)}));}}>Begin approved movement</Btn>}/></>:<Loading q={approvals}/>}</>:<Loading q={drawerOps}/>}</Panel>}{(refundApprovals.allowed||refundPending.allowed)&&<Panel title="Approved reversal and recovery"><p className="muted">Start or complete manager-approved order reversals here.</p>{refundPending.allowed&&<><h3>Pending reversals</h3>{refundPending.data?refundPending.data.length?refundPending.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><Btn disabled={c.busy||s?.state!=='Open'||row.shiftVersion!==s?.version} onClick={()=>{if(window.confirm(operational?'Confirm ALL original-channel effects already occurred exactly once. Do not repeat payout.':'Synthetic qualification only: confirm ALL original-channel effects already occurred exactly once. Do not repeat payout.'))refundCommand(row,true);}}>Complete existing full reversal</Btn></div>):<p className="muted">No pending reversals.</p>:<Loading q={refundPending}/>}</>}{refundApprovals.allowed&&<><h3>Approved reversals</h3>{refundApprovals.data?refundApprovals.data.length?refundApprovals.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><span>Approval expires {str(row.expiresAt)}</span><Btn disabled={c.busy||pendingMixed||s?.state!=='Open'||!refundPending.data} onClick={()=>{if(window.confirm(operational?'Record the approved full reversal intent before any physical or provider refund. Do not repeat any refund.':'Persist exact refund intent before any external payout. No actual cash or provider transaction in this synthetic workspace.'))refundCommand(row,false);}}>Begin approved full reversal</Btn></div>):<p className="muted">No approved reversals waiting.</p>:<Loading q={refundApprovals}/>}</>}</Panel>}</div>{qualification&&<CashierExpenseRequests {...c} mode="cashier"/>}</div>;
 
+ const shiftTabContent=(
+  <div className="thermal-stack">
+   {shiftLifecycle}
+   {dispositionGuidance}
+   {!s&&(
+    <ShiftCloseThermalPanel branch={c.branch} effective={c.effective} rev={c.rev} last={c.last} busy={c.busy} run={c.run} onError={c.onError} compact/>
+   )}
+   <div className="operational-grid">{shiftPanel}{blindCountPanel}</div>
+   {qualification&&<ShiftObligationHandoverPanel c={c} shift={s}/>}
+   {s&&(
+    <ShiftCloseThermalPanel branch={c.branch} effective={c.effective} terminalId={s.terminalId?String(s.terminalId):undefined} rev={c.rev} last={c.last} busy={c.busy} run={c.run} onError={c.onError} compact/>
+   )}
+  </div>
+ );
+
+ const openAndParkedBadge=(unpaidOrders.length+(parkedDrafts.data?.length??0))||undefined;
+
  const posTabs=[
   {id:'sell',label:'Sell & Tender',badge:totalCartQty||undefined,content:<div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>},
-  {id:'drafts',label:'Parked Orders',content:<OrderDraftsPanel c={c} cart={cart} setCart={setCart} menu={menu.data} onResumed={()=>{setRailMode('cart');setPosTab('sell');}}/>},
-  {id:'shift',label:'Shift & Blind Count',badge:s?str(s.state):'Closed',content:<div className="thermal-stack">{shiftLifecycle}{dispositionGuidance}<div className="operational-grid">{shiftPanel}{blindCountPanel}</div>{qualification&&<ShiftObligationHandoverPanel c={c} shift={s}/>}</div>},
+  {id:'handoff',label:'Ready for Handoff',badge:readyCounterOrders.length||undefined,content:handoffPanel},
+  {id:'open-orders',label:'Open & Parked',badge:openAndParkedBadge,content:openAndParkedPanel},
+  {id:'history',label:'Sales History',badge:historyOrders.length||undefined,content:historyPanel},
+  {id:'shift',label:'Shift & Blind Count',badge:s?str(s.state):'Closed',content:shiftTabContent},
   {id:'exceptions',label:'Expenses & Reversals',badge:(movementApprovals.length+(refundPending.data?.length??0))||undefined,content:exceptionsPanel},
  ];
 
@@ -764,6 +1027,20 @@ export function Cashier(c:Context){
      )}
     </section>
    )}
+   {readyAlerts.length>0&&(
+    <div className="notice" role="status" aria-live="polite" style={{borderLeft:'4px solid #15803d',background:'#f0fdf4'}}>
+     <div className="panel-head" style={{marginBottom:0}}>
+      <div>
+       <strong>Order Ready for handoff: {readyAlerts.map(a=>`#${a.saleId.slice(0,6).toUpperCase()}`).join(', ')}</strong>
+       <div className="muted" style={{fontSize:'13px'}}>{readyAlerts.map(a=>`${a.description} (${fmtTime(a.readyAt)})`).join(' · ')}</div>
+      </div>
+      <div className="action-row">
+       <button type="button" className="primary compact-btn" onClick={()=>setPosTab('handoff')}>Go to Handoff</button>
+       <button type="button" className="secondary compact-btn" onClick={()=>setReadyAlerts([])}>Dismiss</button>
+      </div>
+     </div>
+    </div>
+   )}
    <div className={'pos-shift-bar'+(!s?' closed':'')}>
     <div>
      <strong>Shift: {s?`${activeRegisterLabel} · ${str(s.state)} (${str(s.businessDate)})`:'No open shift'}</strong>
@@ -784,35 +1061,4 @@ function ShiftObligationHandoverPanel({c,shift}:{c:Context;shift:Row|null|undefi
  if(!qualification||!c.grant('sales','shift.read'))return null;
  const choices=kind==='ParkedDraft'?(drafts.data??[]).map(d=>({id:id(d.draftId),label:`${str(d.channel)} · ${str(d.tableLabel||'No table')} · ${str(d.notes||'Parked draft')}`})):(tables.data??[]).filter(t=>t.status==='Occupied').map(t=>({id:id(t.tableId),label:`${str(t.label)} (${str(t.seats)} seats · Occupied)`}));
  return <Panel title="Shift obligation handover"><p className="muted">Hand over active parked drafts or occupied tables cleanly to a successor shift with immutable cashier lineage and duplicate fencing.</p><Freshness q={handovers}/>{shift&&(shift.state==='Open'||shift.state==='Counted')&&c.grant('sales','close')&&<div className="form-stack"><div className="action-row"><label>Obligation kind<select value={kind} onChange={e=>{setKind(e.target.value as 'ParkedDraft'|'TableOccupancy');setRefId('');}}><option value="ParkedDraft">Active parked draft</option><option value="TableOccupancy">Occupied cafe table</option></select></label><label>Select active obligation<select value={refId} onChange={e=>setRefId(e.target.value)}><option value="">Choose obligation…</option>{choices.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label></div><Input label="Handover notes" value={notes} set={setNotes}/><Btn disabled={c.busy||!refId||!notes.trim()} onClick={()=>c.run(()=>erp('shift-obligation-handover',{handoverId:uid(),originShiftId:id(shift.shiftId),obligationKind:kind,obligationRefId:id(refId),notes:notes.trim()}))}>Record shift obligation handover</Btn></div>}{handovers.data?<Table rows={handovers.data} cols={[['obligationKind','Kind'],['originBusinessDate','Origin date'],['state','State'],['notes','Notes']]} action={shift&&shift.state==='Open'&&c.grant('sales','confirm-cart')?r=>r.state==='PendingAssumption'&&r.originShiftId!==shift.shiftId?<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('shift-obligation-assume',{handoverId:id(r.handoverId),successorShiftId:id(shift.shiftId),notes:'Assumed by active successor shift'}))}>Assume obligation</Btn>:null:undefined}/>:<Loading q={handovers}/>}</Panel>;
-}
-
-function OrderPrintControls({c,order}:{c:Context;order:Row}){
- const saleId=id(order.saleId);
- const prints=useRead<Row[]>(c,'erp',qualification&&saleId?'order-prints?saleId='+encodeURIComponent(saleId)+'&limit=20&offset=0':'','orders.read',false,'sales');
- const [why,setWhy]=useState('Counter issue'),[previewOpen,setPreviewOpen]=useState(false);
- if(!qualification||!saleId||!c.grant('sales','orders.read'))return null;
- const lastDoc=c.last?.result&&c.last.result.saleId===saleId&&c.last.result.mediaType==='text/html'&&typeof c.last.result.base64==='string'?c.last.result:null;
- function downloadRendered(doc:Row){const bin=atob(String(doc.base64));const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);const url=URL.createObjectURL(new Blob([bytes],{type:'text/html'}));const a=document.createElement('a');a.href=url;a.download=String(doc.documentKind).toLowerCase()+'-'+String(doc.sequenceNumber)+'.html';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
- return (
-  <div className="form-stack" style={{marginTop:'6px',paddingTop:'8px',borderTop:'1px solid var(--border)'}}>
-   <div className="action-row">
-    <button type="button" className="secondary compact-btn" style={{flex:1}} onClick={()=>setPreviewOpen(true)}>Preview 58mm / 80mm receipt</button>
-    <Btn className="secondary compact-btn" disabled={c.busy||!why.trim()} onClick={()=>c.run(()=>erp('order-document-render',{printId:uid(),saleId:id(saleId),documentKind:'CustomerReceipt',reason:why.trim()}))}>HTML receipt</Btn>
-   </div>
-   <details className="form-stack">
-    <summary className="muted" style={{fontSize:'13px',cursor:'pointer'}}>Thermal queue, kitchen ticket &amp; print log ({(prints.data??[]).length})</summary>
-    <Input label="Print / reprint reason" value={why} set={setWhy}/>
-    <div className="action-row">
-     <Btn className="secondary compact-btn" disabled={c.busy||!why.trim()} onClick={()=>c.run(()=>erp('order-document-render',{printId:uid(),saleId:id(saleId),documentKind:'KitchenTicket',reason:why.trim()}))}>HTML kitchen ticket</Btn>
-     {c.grant('sales','confirm-cart')&&<>
-      <Btn className="secondary compact-btn" disabled={c.busy||!why.trim()} onClick={()=>c.run(()=>erp('customer-receipt-print',{jobId:uid(),saleId:id(saleId),reason:why.trim()}))}>Queue thermal receipt</Btn>
-      <Btn className="secondary compact-btn" disabled={c.busy||!why.trim()} onClick={()=>c.run(()=>erp('kitchen-ticket-print',{jobId:uid(),saleId:id(saleId),reason:why.trim()}))}>Queue kitchen ticket</Btn>
-     </>}
-    </div>
-    {lastDoc&&<div className="notice"><strong>{str(lastDoc.documentKind)} #{str(lastDoc.sequenceNumber)} {lastDoc.isReprint?'(REPRINT)':'(ORIGINAL)'}</strong><span>SHA-256 {str(lastDoc.sha256).slice(0,16)}…</span><button type="button" className="secondary compact-btn" onClick={()=>downloadRendered(lastDoc)}>Download HTML copy</button></div>}
-    {prints.data&&prints.data.length>0&&<Table rows={prints.data} cols={[['documentKind','Document'],['sequenceNumber','Seq #'],['isReprint','Reprint'],['reason','Reason']]}/>}
-   </details>
-   <ReceiptPreviewModal open={previewOpen} onClose={()=>setPreviewOpen(false)} order={order} busy={c.busy} onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(saleId),reason:why.trim()||'Preview thermal print'})):undefined}/>
-  </div>
- );
 }

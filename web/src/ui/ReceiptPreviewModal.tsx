@@ -7,7 +7,11 @@ export interface ReceiptPreviewProps {
   open: boolean;
   onClose: () => void;
   order: Row | null;
+  tenders?: Row[];
   branchName?: string;
+  receiptRef?: string;
+  isReprint?: boolean;
+  reprintCopy?: number;
   onQueueThermal?: (kind: 'CustomerReceipt' | 'KitchenTicket') => void;
   busy?: boolean;
 }
@@ -20,25 +24,43 @@ export function ReceiptPreviewModal({
   open,
   onClose,
   order,
+  tenders = [],
   branchName = 'Café Yza',
+  receiptRef,
+  isReprint = false,
+  reprintCopy,
   onQueueThermal,
   busy = false,
 }: ReceiptPreviewProps) {
   const [widthMm, setWidthMm] = useState<'58' | '80'>('80');
   const [mode, setMode] = useState<'receipt' | 'kitchen'>('receipt');
+  const [printNote, setPrintNote] = useState('');
   if (!order) return null;
 
   const lines = Array.isArray(order.lines)
     ? (order.lines as Row[])
     : [{ description: order.description, quantity: order.quantity, unitCentavos: order.totalCentavos }];
   const orderRef = str(order.saleId).slice(0, 8).toUpperCase();
+  const confirmedTenders = tenders.filter(t => t.state === 'Confirmed');
+  const totalReceived = confirmedTenders.reduce((acc, t) => acc + (typeof t.receivedCentavos === 'number' ? t.receivedCentavos : typeof t.amountCentavos === 'number' ? t.amountCentavos : 0), 0);
+  const totalApplied = confirmedTenders.reduce((acc, t) => acc + (typeof t.amountCentavos === 'number' ? t.amountCentavos : 0), 0);
+  const changeCentavos = Math.max(0, totalReceived - totalApplied);
+
+  function triggerPrint() {
+    try {
+      setPrintNote('');
+      window.print();
+    } catch {
+      setPrintNote('Browser print could not start. Payment and receipt record remain saved; use Retry print or save as PDF.');
+    }
+  }
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title={mode === 'receipt' ? 'Thermal Receipt Preview' : 'Kitchen Ticket Preview'}
-      subtitle="Internal operational copy · Non-VAT / Non-Fiscal"
+      title={mode === 'receipt' ? (isReprint ? 'Receipt Reprint Preview' : 'Customer Receipt Preview') : 'Kitchen Ticket Preview'}
+      subtitle={`Internal operational copy · Non-VAT / Non-Fiscal${isReprint ? ` · REPRINT${reprintCopy ? ` #${reprintCopy}` : ''}` : ' · ORIGINAL'}`}
       variant="modal"
       size="md"
       footer={
@@ -46,15 +68,15 @@ export function ReceiptPreviewModal({
           {onQueueThermal && (
             <button
               type="button"
-              className="primary"
+              className="secondary"
               disabled={busy}
               onClick={() => onQueueThermal(mode === 'receipt' ? 'CustomerReceipt' : 'KitchenTicket')}
             >
-              Queue native {mode === 'receipt' ? 'receipt' : 'kitchen ticket'}
+              Queue thermal {mode === 'receipt' ? 'receipt' : 'kitchen ticket'}
             </button>
           )}
-          <button type="button" className="secondary" onClick={() => window.print()}>
-            Browser print ({widthMm}mm)
+          <button type="button" className="primary" onClick={triggerPrint}>
+            Print / Save PDF ({widthMm}mm)
           </button>
           <button type="button" className="secondary" onClick={onClose}>
             Close
@@ -77,10 +99,18 @@ export function ReceiptPreviewModal({
         </button>
       </div>
 
-      <div className={`thermal-preview thermal-preview-${widthMm}`}>
+      {printNote && (
+        <div className="notice compact-notice" role="alert" style={{ marginBottom: 10 }}>
+          <span>{printNote}</span>
+        </div>
+      )}
+
+      <div className={`thermal-preview thermal-preview-${widthMm} printable-receipt`}>
         <div className="thermal-center">
           <strong>{branchName}</strong>
           <div>{mode === 'receipt' ? 'INTERNAL OPERATIONAL RECEIPT' : 'KITCHEN PREPARATION TICKET'}</div>
+          <div>{isReprint ? `REPRINT${reprintCopy ? ` #${reprintCopy}` : ''}` : 'ORIGINAL'}</div>
+          {receiptRef && mode === 'receipt' && <div>REF: {receiptRef}</div>}
           <div>ORDER #{orderRef} · {str(order.state)}</div>
         </div>
         <hr />
@@ -97,6 +127,21 @@ export function ReceiptPreviewModal({
             <hr />
             <div className="thermal-line"><strong>TOTAL</strong><strong className="mono-num">{money(order.totalCentavos)}</strong></div>
             <div className="thermal-line"><span>PAID</span><span className="mono-num">{money(order.paidCentavos)}</span></div>
+            {confirmedTenders.map((t, idx) => (
+              <div key={String(t.tenderId ?? idx)} className="thermal-line">
+                <span>
+                  {t.kind === 'Cash' ? 'Cash' : (typeof t.channel === 'string' && t.channel ? t.channel : 'Electronic')}
+                  {typeof t.evidenceReference === 'string' && t.evidenceReference ? ` (${t.evidenceReference})` : ''}
+                </span>
+                <span className="mono-num">{money(t.amountCentavos)}</span>
+              </div>
+            ))}
+            {totalReceived > 0 && (
+              <div className="thermal-line"><span>RECEIVED</span><span className="mono-num">{money(totalReceived)}</span></div>
+            )}
+            {changeCentavos > 0 && (
+              <div className="thermal-line"><strong>CHANGE</strong><strong className="mono-num">{money(changeCentavos)}</strong></div>
+            )}
             <hr />
             <div className="thermal-center thermal-disclaimer">
               NON-VAT · INTERNAL OPERATIONAL RECEIPT ONLY.<br />

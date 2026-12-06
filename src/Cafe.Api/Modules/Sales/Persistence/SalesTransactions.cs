@@ -26,6 +26,7 @@ public sealed record CartLine(Guid VariantId,Guid Revision,int Quantity)
 }
 public sealed record ConfirmCart(Custody Custody,Guid SaleId,IReadOnlyList<CartLine> Lines);
 public sealed record SubmitEvidence(Custody Custody,Guid SaleId,long SaleVersion,Guid TenderId,string Channel,string EvidenceReference,long AmountCentavos);
+public sealed record ConfirmElectronic(Custody Custody,Guid SaleId,long SaleVersion,Guid TenderId,string Channel,string EvidenceReference,long AmountCentavos,bool VerifiedMerchantEvidence);
 public sealed record ResolveEvidence(Guid SaleId,long SaleVersion,Guid TenderId,bool Confirm,string Reason);
 public sealed record TenderView(Guid SaleId,long Version,Guid TenderId,string State,long PaidCentavos,long RemainingCentavos,bool FullyPaid);
 public sealed record ApproveDrawerOperation(Guid ShiftId,long ShiftVersion,Guid OperationId,string Kind,long AmountCentavos,Guid ApprovalId,string Reason);
@@ -313,8 +314,36 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         var outbox=w.Db.Outbox.Local.Single(x=>x.BranchId==s.Branch&&x.Type=="sales.kitchen-ticket"&&x.Payload==payload);
         await w.Db.SaveChangesAsync(t);
         await s.Change("INSERT INTO sales_ticket(branch_id,sale_id,outbox_id) VALUES(@b,@sale,@outbox)",("sale",o.Id),("outbox",outbox.Id));
+        var hasPrintLog=await s.One("SELECT to_regclass('public.sales_ticket_print_log') IS NOT NULL",x=>x.GetBoolean(0));
+        if(hasPrintLog&&!await s.One("SELECT EXISTS(SELECT 1 FROM sales_ticket_print_log WHERE branch_id=@b AND sale_id=@sale AND document_kind='CustomerReceipt')",x=>x.GetBoolean(0),("sale",o.Id)))
+        {
+            var nextSeq=await s.One("SELECT COALESCE(max(sequence_number),0)+1 FROM sales_ticket_print_log WHERE branch_id=@b AND document_kind='CustomerReceipt'",x=>x.GetInt64(0));
+            var tenders=await s.Read("SELECT kind,COALESCE(channel,''),applied_centavos,received_centavos,COALESCE(evidence_reference,'') FROM sales_tender WHERE branch_id=@b AND sale_id=@sale AND state='Confirmed' ORDER BY tender_id",
+                x=>new{kind=x.GetString(0),channel=x.GetString(1),appliedCentavos=x.GetInt64(2),receivedCentavos=x.GetInt64(3),reference=x.GetString(4)},("sale",o.Id));
+            var receiptDigest=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{classification="INTERNAL NON-FISCAL CUSTOMER RECEIPT",saleId=o.Id,sequenceNumber=nextSeq,totalCentavos=o.Bill.Total,tenders},Json))));
+            await s.Change("INSERT INTO sales_ticket_print_log(branch_id,print_id,sale_id,document_kind,sequence_number,is_reprint,reason,sha256,source_id,actor) VALUES(@b,@pid,@sale,'CustomerReceipt',@seq,false,'Authoritative sale receipt',@sha,@source,@actor)",
+                ("pid",Guid.NewGuid()),("sale",o.Id),("seq",nextSeq),("sha",receiptDigest),("source",Guid.NewGuid()),("actor",s.Actor));
+        }
     }
     private static async Task NoEvidencePending(Sql s,Guid sale)=>Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND sale_id=@id AND state='Pending')",x=>x.GetBoolean(0),("id",sale)),"Electronic evidence pending");
+    // Ordinary electronic tender verified and attested by the paired cashier without routine manager dependency.
+    public Task<MutationOutcome> ConfirmElectronicAsync(BranchScope scope,SalesRequest r,ConfirmElectronic c,CancellationToken ct=default)=>Run(scope,r,"electronic-confirm",c.SaleId,c,async(w,s,t)=>{
+        var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);await NoEvidencePending(s,o.Id);
+        var channel=c.Channel?.Trim().ToUpperInvariant();var evidence=c.EvidenceReference?.Trim().ToUpperInvariant();
+        if(channel is not ("GCASH" or "MAYA" or "CARD" or "BANK")||string.IsNullOrWhiteSpace(evidence)||evidence.Length>160)throw new ArgumentException("Supported channel and evidence reference required");
+        Must(c.VerifiedMerchantEvidence,"Cashier must confirm merchant payment evidence before recording tender");
+        long paid=await PaidAmount(s,o.Id);Must(c.AmountCentavos>0&&c.AmountCentavos<=checked(o.Bill.Total-paid),"Tender exceeds outstanding balance");
+        Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_tender WHERE branch_id=@b AND channel=@channel AND evidence_reference=@evidence)",x=>x.GetBoolean(0),("channel",channel),("evidence",evidence)),"Duplicate electronic transaction reference");
+        await OpenPostingPeriod(s,sh.Day);
+        var posting=await erp.PostAsync(w,new PostTender(Id(c.TenderId),o.Id,TenderPosting.ManualClearing,c.AmountCentavos,sh.Day),t);
+        Must(posting.JournalId.HasValue,"Missing clearing posting");
+        await s.Change("INSERT INTO sales_tender(branch_id,tender_id,sale_id,kind,state,applied_centavos,received_centavos,channel,evidence_reference,confirmer_id) VALUES(@b,@id,@sale,'ManualClearing','Confirmed',@amount,@amount,@channel,@evidence,@actor)",
+            ("id",c.TenderId),("sale",o.Id),("amount",c.AmountCentavos),("channel",channel),("evidence",evidence),("actor",s.Actor));
+        paid=checked(paid+c.AmountCentavos);
+        await Bump(s,o,"Confirmed");
+        if(paid==o.Bill.Total)await Ticket(w,s,o,t);
+        return new TenderView(o.Id,checked(o.Version+1),c.TenderId,"Confirmed",paid,checked(o.Bill.Total-paid),paid==o.Bill.Total);
+    },ct);
     // Manual evidence is never a bank settlement. One pending evidence at a time, branch/channel/reference unique.
     public Task<MutationOutcome> SubmitEvidenceAsync(BranchScope scope,SalesRequest r,SubmitEvidence c,CancellationToken ct=default)=>Run(scope,r,"evidence-submit",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoPending(s,sh.Id);var o=await OrderBy(s,c.SaleId);At(o,sh,c.SaleVersion);await NoEvidencePending(s,o.Id);

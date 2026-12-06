@@ -1017,13 +1017,22 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
 
-/* Clean A4 Administrative Print Styling */
+/* Clean A4 & Receipt Print Styling */
 @media print {
-  .top, .sidebar, .drawer-backdrop, .ws-tablist, .export-bar, .menu, .skip, button { display: none !important; }
+  .top, .sidebar, .drawer-backdrop, .ws-tablist, .export-bar, .menu, .skip, button, .cafe-dialog-header, .cafe-dialog-footer { display: none !important; }
   .shell { display: block; }
   main { padding: 0; max-width: none; }
   .panel { border: 0; padding: 0; }
   .table-scroll { max-height: none; overflow: visible; border: 0; }
+  dialog.cafe-dialog[open] {
+    position: static;
+    box-shadow: none;
+    border: 0;
+    max-height: none;
+    overflow: visible;
+    width: auto;
+  }
+  .printable-receipt { border: 0; margin: 0; }
 }
 
 /* Donor native <dialog> drawer & modal primitives */

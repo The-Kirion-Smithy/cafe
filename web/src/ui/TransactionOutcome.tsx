@@ -104,7 +104,10 @@ const OPERATION_LABELS:Record<string,string>={
   'confirm-cart':'Confirm counter order',
   'cash-intent':'Begin cash payment',
   'cash-complete':'Complete cash payment',
+  'electronic-confirm':'Complete electronic payment',
   'evidence-submit':'Submit payment evidence',
+  'approve_void':'Approve order cancellation',
+  'void-unpaid':'Cancel unpaid order',
   'fulfill':'Complete order handoff',
   'kitchen-ack':'Accept kitchen ticket',
   'prepare':'Start ticket preparation',
@@ -270,6 +273,33 @@ export function formatTransactionOutcome(op:Operation,receipt:Receipt,meta?:Tran
     return {
       title:'Payment completed',
       message:`Cash payment posted to the branch ledger and order sent to the Kitchen Board${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='electronic-confirm'){
+    const full=r.fullyPaid===true;
+    return {
+      title:full?'Payment completed':'Electronic tender recorded',
+      message:full
+        ?`Electronic payment confirmed cleanly and order sent to the Kitchen Board${replayNote}.`
+        :`Recorded electronic tender; ${typeof r.remainingCentavos==='number'?money(r.remainingCentavos):'remaining balance'} due${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='void-unpaid'){
+    return {
+      title:'Order cancelled',
+      message:`Unpaid order cancelled cleanly and any reserved stock released${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='approve_void'){
+    return {
+      title:'Cancellation approved',
+      message:`Manager authorization recorded. Cashier can now complete cancellation in Point of Sale${replayNote}.`,
       replayed:receipt.replayed,
       auditRef,
     };

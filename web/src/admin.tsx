@@ -40,7 +40,8 @@ const ACTION_LABELS:Record<string,string>={
   'confirm-delivery':'Create delivery orders',
   'cash-intent':'Start cash payment & calculate change',
   'cash-complete':'Confirm cash received & complete payment',
-  'evidence-submit':'Record GCash / Maya / Card / Bank tenders',
+  'electronic-confirm':'Verify & complete GCash / Maya / Card / Bank payments',
+  'evidence-submit':'Submit electronic tender for manager review (legacy)',
   'fulfill':'Hand off prepared orders to customers',
   'void-unpaid':'Void unpaid order (with manager approval)',
   'exchange-cancel':'Cancel pending cash exchange (with approval)',
@@ -102,7 +103,7 @@ function humanAction(action:string):string{
   return action.replace(/[._-]+/g,' ').replace(/^\w/,ch=>ch.toUpperCase());
 }
 
-export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
+export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
 
 const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager',{label:string;desc:string;match:(p:Permission)=>boolean}>={
   Cashier:{
@@ -189,7 +190,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
   }
 
   const catalog=(data?.permissionCatalog??[platformGrant]).filter(p=>p.feature==='platform'||businessEnabled);
-  const rolesMissingPayment=(data?.roles??[]).filter(r=>r.permissions.some(p=>p.feature==='sales'&&p.action==='confirm-cart')&&!['cash-intent','cash-complete'].every(req=>r.permissions.some(p=>p.feature==='sales'&&p.action===req)));
+  const rolesMissingPayment=(data?.roles??[]).filter(r=>r.permissions.some(p=>p.feature==='sales'&&p.action==='confirm-cart')&&!['cash-intent','cash-complete','electronic-confirm'].every(req=>r.permissions.some(p=>p.feature==='sales'&&p.action===req)));
   const groupedCatalog=Array.from(new Set(catalog.map(p=>p.feature))).map(feature=>({
     feature,
     title:MODULE_LABELS[feature]?.title??feature,
@@ -231,7 +232,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
                       {rolesMissingPayment.length>0&&(
                         <div className="notice" role="alert" style={{marginBottom:'12px'}}>
                           <strong>Action needed: POS payment permissions missing on {rolesMissingPayment.map(r=>`"${r.name}"`).join(', ')}</strong>
-                          <span>Cashiers assigned to a role with order creation need <strong>Start cash payment</strong>, <strong>Confirm cash received</strong>, <strong>Hand off orders</strong>, and <strong>Submit GCash / Maya / Bank tenders</strong> to collect payment.</span>
+                          <span>Cashiers assigned to a role with order creation need <strong>Start cash payment</strong>, <strong>Confirm cash received</strong>, <strong>Verify &amp; complete GCash / Maya / Card / Bank payments</strong>, and <strong>Hand off prepared orders</strong> to collect payment.</span>
                           <div className="action-row" style={{marginTop:'6px'}}>
                             {rolesMissingPayment.map(r=>(
                               <button key={r.roleId} type="button" className="primary compact-btn" onClick={()=>{edit(r);setTab('roles');}}>

@@ -71,7 +71,7 @@ public sealed partial class PostgresSalesTests
                 await using var db=f.Db();await db.Database.MigrateAsync();
                 db.Branches.Add(new(f.Branch));
                 foreach(var (actor,session,actions) in new[]{
-                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete","confirm-delivery","booking-reserve","booking-revise","booking-cancel","delivery-custody-resolve"}),
+                    (f.Cashier,f.CashierSession,new[]{"open","confirm","cash-intent","cash-complete","electronic-confirm","blind-view","count","close","fulfill","void-intent","void-complete","void-unpaid","exchange-cancel","confirm-cart","evidence-submit","drawer-operation-intent","drawer-operation-complete","mixed-reversal-intent","mixed-reversal-complete","confirm-delivery","booking-reserve","booking-revise","booking-cancel","delivery-custody-resolve"}),
                     (f.Manager,f.ManagerSession,new[]{"approve-close","close-review","approve_void","approve-exchange-cancel","evidence-resolve","approve-cash-operation","drawer-operation-cancel","physical-recovery-review","delivery-recover","delivery-rate-publish","delivery-rate-disable","delivery-assign","booking-resource-save","delivery-custody-approve"}),
                     (f.Kitchen,f.KitchenSession,new[]{"kitchen-ack","prepare","ready","delivery.read","delivery-dispatch","delivery-deliver","delivery-fail"}),
                     (f.RecoveryObserver,f.ObserverSession,new[]{"delivery-custody-review","drawer-recovery-review"}),
@@ -1217,6 +1217,40 @@ public sealed partial class PostgresSalesTests
         await f.Count(3,10000);
         Assert.Equal(10000L,await f.Scalar<long>("SELECT expected_centavos FROM sales_count WHERE branch_id=@b"));
         Assert.Equal("Closed",Read<ShiftView>(await f.Call("close",(s,a)=>s.CloseAsync(a,Request(),new(f.At(4),null,"")))).State);
+    }
+
+    [Fact]
+    public async Task DirectElectronicCheckout_WithoutRoutineManager_PreservesGuardsAndReceiptRecord()
+    {
+        await using var f=await Fixture.Create();await f.Open();await f.Confirm();
+        var t1=Id();var r1=Request();
+        // Requires explicit merchant evidence verification checkbox
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,Request(),new(f.At(1),f.SaleId,1,t1,"GCASH","GC-DIR-1",7000,false))));
+        // Unauthorized role cannot confirm electronic payment
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,Request(),new(f.At(1),f.SaleId,1,t1,"GCASH","GC-DIR-1",7000,true)),f.Kitchen));
+        // Partial electronic tender confirms immediately without manager, creates no ticket or receipt yet
+        var cmd1=new ConfirmElectronic(f.At(1),f.SaleId,1,t1,"gcash","gc-dir-1",7000,true);
+        var part=Read<TenderView>(await f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,r1,cmd1)));
+        Assert.Equal("Confirmed",part.State);Assert.False(part.FullyPaid);Assert.Equal(7000L,part.PaidCentavos);Assert.Equal(13000L,part.RemainingCentavos);
+        Assert.Equal(0L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b"));
+        // Exact replay is idempotent
+        Assert.True((await f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,r1,cmd1))).Replayed);
+        // Duplicate transaction reference on same channel rejected even across orders
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,Request(),new(f.At(1),f.SaleId,2,Id(),"GCASH","GC-DIR-1",1000,true))));
+        // Complete remaining ₱130 in Cash -> creates 1 kitchen ticket cleanly
+        await f.Call("cash-intent",(s,a)=>s.BeginCashAsync(a,Request(),new(f.At(1),f.SaleId,2,f.ExchangeId,15000)));
+        var cashReq=Request();var cashCmd=new CompleteCash(f.At(2),f.SaleId,2,f.ExchangeId);
+        await f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,cashReq,cashCmd));
+        Assert.True((await f.Call("cash-complete",(s,a)=>s.CompleteCashAsync(a,cashReq,cashCmd))).Replayed);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b AND sale_id=@s",("s",f.SaleId)));
+        // Full direct Maya checkout on a second customer order without any manager action
+        var sale2=Id();
+        await f.Call("confirm",(s,a)=>s.ConfirmAsync(a,Request(),new(f.At(3),sale2,f.Variant,f.Revision,1)));
+        var full=Read<TenderView>(await f.Call("electronic-confirm",(s,a)=>s.ConfirmElectronicAsync(a,Request(),new(f.At(3),sale2,1,Id(),"MAYA","MAYA-DIRECT-02",10000,true))));
+        Assert.True(full.FullyPaid);Assert.Equal(0L,full.RemainingCentavos);
+        Assert.Equal(1L,await f.Scalar<long>("SELECT count(*) FROM sales_ticket WHERE branch_id=@b AND sale_id=@s",("s",sale2)));
+        Assert.Equal(17000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Clearing)));
+        Assert.Equal(13000m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cash)));
     }
 
 }
