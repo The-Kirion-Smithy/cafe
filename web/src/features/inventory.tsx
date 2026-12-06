@@ -5,6 +5,7 @@ import {erp,uid,id,version,cents,quantity,money,type Row} from '../qualification
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {Dialog} from '../ui/Dialog';
+import {humanPosting,humanStatus,shortCode} from '../ui/Humanize';
 import { useRead, str, bounded, Panel, Freshness, Pick, stockAmount, baseUnit, Input, Btn, Loading, EmptyState, StatStrip, Table, stockCells, useErpPages, rowId, MoreRecords, businessDate, Receivables } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 
@@ -391,7 +392,7 @@ export function Erp(c:Context){
    {openPrs.length>0&&(
     <>
      <h3>Purchase requests</h3>
-     <Table rows={openPrs.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId)}))} cols={[['supplierName','Supplier'],['itemName','Item'],['quantity','Qty'],['ceilingCentavos','Budget',true],['state','State']]} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setReq(id(r.requestId));setOrderTotal('');setDrawer('po-approve');}}>Review</button>}/>
+     <Table rows={openPrs.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId),stateLabel:humanStatus(r.state)}))} cols={[['supplierName','Supplier'],['itemName','Item'],['quantity','Qty'],['ceilingCentavos','Budget',true],['stateLabel','Status']]} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setReq(id(r.requestId));setOrderTotal('');setDrawer('po-approve');}}>Review</button>}/>
     </>
    )}
    <h3>Purchase orders</h3>
@@ -403,14 +404,14 @@ export function Erp(c:Context){
   c.grant('erp','settle_document')&&<Btn disabled={c.busy||!docs.data?.some(r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0)} onClick={()=>setDrawer('settle')}>Record supplier payment</Btn>
  }>
   <Freshness q={docs}/><MoreRecords label="Open documents" q={docs} busy={c.busy}/>
-  {docs.data?docs.data.length>0?<Table rows={docs.data.map(r=>({...r,partyName:partyRows.find(p=>p.partyId===r.partyId)?.name??r.partyId}))} cols={[['partyName','Party'],['kind','Kind'],['principalCentavos','Principal',true],['outstandingCentavos','Outstanding',true],['businessDate','Date']]} action={c.grant('erp','settle_document')?r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0?<button type="button" className="secondary compact-btn" onClick={()=>{setDoc(id(r.documentId));setSettlementAmount('');setSettlementDay('');setDrawer('settle');}}>Pay bill</button>:null:undefined}/>:<EmptyState title="No open payables or receivables" message="Matched supplier invoices and customer credit accounts appear here."/>:<Loading q={docs}/>}
+  {docs.data?docs.data.length>0?<Table rows={docs.data.map(r=>({...r,partyName:partyRows.find(p=>p.partyId===r.partyId)?.name??shortCode(r.partyId),kindLabel:humanStatus(r.kind)}))} cols={[['partyName','Party'],['kindLabel','Type'],['principalCentavos','Principal',true],['outstandingCentavos','Outstanding',true],['businessDate','Date']]} action={c.grant('erp','settle_document')?r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0?<button type="button" className="secondary compact-btn" onClick={()=>{setDoc(id(r.documentId));setSettlementAmount('');setSettlementDay('');setDrawer('settle');}}>Pay bill</button>:null:undefined}/>:<EmptyState title="No open payables or receivables" message="Matched supplier invoices and customer credit accounts appear here."/>:<Loading q={docs}/>}
  </Panel>;
 
  const activityScreen=<Panel title="Stock movement ledger" subtitle="Immutable audit history of stock receipts, sales consumption, counts, waste, and transfers" action={
   (c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<a className="secondary-link-btn" href="#/reports">Open full financial reports →</a>
  }>
   <Freshness q={moves}/>
-  {moves.data?moves.data.length>0?<Table rows={moves.data} displayCell={stockCells(items.data,['quantityDelta'])} cols={[['effectKind','Movement'],['quantityDelta','Quantity change'],['valueDeltaCentavos','Value change',true],['sourceId','Source reference']]}/>:<EmptyState title="No stock movements yet" message="Stock receipts, sales, and adjustments appear here once posted."/>:<Loading q={moves}/>}
+  {moves.data?moves.data.length>0?<Table rows={moves.data.map(r=>({...r,movementLabel:humanPosting(r.effectKind),sourceRef:shortCode(r.sourceId)}))} displayCell={stockCells(items.data,['quantityDelta'])} cols={[['movementLabel','Movement'],['quantityDelta','Quantity change'],['valueDeltaCentavos','Value change',true],['sourceRef','Reference']]}/>:<EmptyState title="No stock movements yet" message="Stock receipts, sales, and adjustments appear here once posted."/>:<Loading q={moves}/>}
  </Panel>;
 
  const categories:SubnavCategory[]=[

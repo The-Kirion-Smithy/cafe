@@ -1,6 +1,7 @@
 import {businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useState} from 'react';
 import {sales,id,version,type Row} from '../qualification-api';
+import {humanStatus} from '../ui/Humanize';
 import {useRead,Panel,Freshness,str,Btn,Loading} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -157,7 +158,7 @@ export function Kitchen(c:Context){
                                 {stList.map(st=>(
                                   <span className={'kds-station-badge st-'+st.toLowerCase()} key={st}>{STATION_LABELS[st]??st}</span>
                                 ))}
-                                <span className="pill">{str(r.state)}</span>
+                                <span className="pill">{humanStatus(r.state)}</span>
                               </div>
                             </div>
                             <span className={'kitchen-age'+(age.delayed?' delayed':'')}>{age.label}</span>

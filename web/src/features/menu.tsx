@@ -4,6 +4,7 @@ import {reason} from '../iam';
 import {execute,erp,read,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {humanActionName} from '../ui/Humanize';
 import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,EmptyState,StatStrip,Table,str,baseUnit,stockAmount,projectionLabel,bounded} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -986,8 +987,8 @@ export function MenuWorkspace(c:Context){
               {discountRules.data?(
                 discountRules.data.length>0?(
                   <Table
-                    rows={discountRules.data.map(r=>({...r,valueLabel:typeof r.percentageBps==='number'&&r.percentageBps>0?`${(r.percentageBps/100).toFixed(2)}%`:money(r.fixedCentavos)}))}
-                    cols={[['code','Code'],['name','Rule name'],['kind','Kind'],['valueLabel','Discount'],['priority','Priority'],['enabled','Enabled']]}
+                    rows={discountRules.data.map(r=>({...r,kindLabel:humanActionName(r.kind),valueLabel:typeof r.percentageBps==='number'&&r.percentageBps>0?`${(r.percentageBps/100).toFixed(2)}%`:money(r.fixedCentavos),statusLabel:r.enabled===true?'Active':'Disabled'}))}
+                    cols={[['code','Code'],['name','Rule name'],['kindLabel','Type'],['valueLabel','Discount'],['priority','Priority'],['statusLabel','Status']]}
                   />
                 ):<EmptyState title="No discount rules" message="Create a scheduled or coupon discount rule for POS cashiers."/>
               ):<Loading q={discountRules}/>}

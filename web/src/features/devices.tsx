@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {reason,ApiError,iam,request,change,withSessionLock,type Admin} from '../iam';
 import {uid,id,type Row} from '../qualification-api';
 import {WorkspaceTabs} from '../ui/Tabs';
-import {ShiftCloseThermalPanel} from '../ui/PrintControls';
+import {Dialog} from '../ui/Dialog';
 import {useRead,str,Panel,Pick,registerName,Input,Btn,Table,manilaDate} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -12,6 +12,7 @@ export function Devices(c:Context){
   const regs=useRead<{qualificationTerminalId:string|null;registers:Row[]}>(c,'sales','register-admin','register.manage');
   const [admin,setAdmin]=useState<Admin|null>(null),[devices,setDevices]=useState<Row[]|null>(null),[current,setCurrent]=useState<string|null>(null),[loaded,setLoaded]=useState(false),[err,setErr]=useState(''),[info,setInfo]=useState(''),[issued,setIssued]=useState<{deviceId:string;pairingCode:string;expiresAt:string}|null>(null);
   const [actor,setActor]=useState(''),[terminal,setTerminal]=useState(''),[label,setLabel]=useState(''),[pair,setPair]=useState(''),[working,setWorking]=useState(false),[copied,setCopied]=useState(false);
+  const [revokeTarget,setRevokeTarget]=useState<Row|null>(null);
   const [tab,setTab]=useState(owner?'issue':'pair');
   const lock=useRef(false),live=useRef(true);
   const path='/platform/branches/'+encodeURIComponent(c.branch)+'/devices';
@@ -123,10 +124,7 @@ export function Devices(c:Context){
               action={r=>!r.revokedAt?(
                 <Btn
                   disabled={working}
-                  onClick={()=>{
-                    if(window.confirm('Revoke this device? The cashier will need a new pairing code to use this browser.'))
-                      void act(async()=>{await change<void>(path+'/'+id(r.deviceId)+'/revoke','POST',{});setIssued(null);setInfo('Device revoked.');});
-                  }}
+                  onClick={()=>setRevokeTarget(r)}
                 >
                   Revoke
                 </Btn>
@@ -185,20 +183,22 @@ export function Devices(c:Context){
   const tabs=[
     ...(owner?[{id:'issue',label:'Issue pairing code (Owner)',badge:devices?.filter(d=>!d.revokedAt).length||undefined,content:issueContent}]:[]),
     ...(canPair?[{id:'pair',label:'Pair this browser (Cashier)',badge:current?'Paired':undefined,content:pairContent}]:[]),
-    ...(qualification?[{id:'printers',label:'Thermal printers & print queue',content:<ShiftCloseThermalPanel branch={c.branch} effective={c.effective} terminalId={regs.data?.qualificationTerminalId??undefined} rev={c.rev} last={c.last} busy={c.busy} run={c.run} onError={c.onError}/>}]:[]),
   ];
 
   return (
     <div className="thermal-stack">
-      <details className="panel" style={{padding:'12px 16px'}}>
-        <summary style={{cursor:'pointer',fontWeight:600}}>How terminal pairing works (Host · Browser · Register)</summary>
-        <div className="rows" style={{marginTop:'10px'}}>
-          <div><div><strong>1. Café server (Host)</strong><small className="muted">Stores menu, orders, stock, and cash records centrally.</small></div><span className="pill">Host</span></div>
-          <div><div><strong>2. Counter browser (Client)</strong><small className="muted">Any tablet or computer browser at your counter — no native install required.</small></div><span className="pill">Client</span></div>
-          <div><div><strong>3. Branch Owner issues a 5-minute code</strong><small className="muted">Selects the named cashier and counter register under &ldquo;Issue pairing code&rdquo;.</small></div><span className="pill">Owner</span></div>
-          <div><div><strong>4. Cashier pairs on the counter browser</strong><small className="muted">Signs in on the counter device, pastes the code, and opens their shift. Owners viewing reports do not need to pair.</small></div><span className="pill">Cashier</span></div>
-        </div>
-      </details>
+      <div className="action-row" style={{justifyContent:'space-between',alignItems:'center'}}>
+        <details className="panel" style={{padding:'10px 14px',margin:0,flex:1}}>
+          <summary style={{cursor:'pointer',fontWeight:600}}>How terminal pairing works (Host · Browser · Register)</summary>
+          <div className="rows" style={{marginTop:'10px'}}>
+            <div><div><strong>1. Café server (Host)</strong><small className="muted">Stores menu, orders, stock, and cash records centrally.</small></div><span className="pill">Host</span></div>
+            <div><div><strong>2. Counter browser (Client)</strong><small className="muted">Any tablet or computer browser at your counter — no native install required.</small></div><span className="pill">Client</span></div>
+            <div><div><strong>3. Branch Owner issues a 5-minute code</strong><small className="muted">Selects the named cashier and counter register under &ldquo;Issue pairing code&rdquo;.</small></div><span className="pill">Owner</span></div>
+            <div><div><strong>4. Cashier pairs on the counter browser</strong><small className="muted">Signs in on the counter device, pastes the code, and opens their shift. Owners viewing reports do not need to pair.</small></div><span className="pill">Cashier</span></div>
+          </div>
+        </details>
+        {qualification&&<a className="secondary-link-btn" href="#/settings/printers">Printer layout &amp; queue →</a>}
+      </div>
 
       {err&&<div className="notice" role="alert">{err}</div>}
       {info&&<div className="notice" role="status">{info}</div>}
@@ -208,6 +208,14 @@ export function Devices(c:Context){
       ):tabs.length===1?(
         tabs[0].content
       ):<Panel title="Terminals & pairing"><p className="muted">Requires Branch Owner or device pairing access.</p></Panel>}
+
+      <Dialog open={!!revokeTarget} onClose={()=>setRevokeTarget(null)} title="Revoke terminal pairing?" subtitle={revokeTarget?str(revokeTarget.label):''}>
+        <p className="muted">Revoking disables Point of Sale custody for this browser until an owner issues a new 5-minute pairing code.</p>
+        <div className="action-row">
+          <Btn className="danger" disabled={working||!revokeTarget} onClick={()=>{const t=revokeTarget;if(!t)return;setRevokeTarget(null);void act(async()=>{await change<void>(path+'/'+id(t.deviceId)+'/revoke','POST',{});setIssued(null);setInfo('Device pairing revoked.');});}}>Revoke pairing</Btn>
+          <button type="button" className="secondary" onClick={()=>setRevokeTarget(null)}>Cancel</button>
+        </div>
+      </Dialog>
     </div>
   );
 }
