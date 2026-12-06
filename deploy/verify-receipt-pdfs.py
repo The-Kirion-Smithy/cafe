@@ -109,11 +109,12 @@ def main():
             report["failures"].append(f"{filename}: expected width ~{expected_w_mm}mm, got {info['width_mm']}mm")
         if info["height_mm"] < 40.0 or info["height_mm"] > 400.0:
             report["failures"].append(f"{filename}: unexpected thermal roll height {info['height_mm']}mm")
+        collapsed_text = re.sub(r"\s+", " ", info["text"])
         for req in required:
-            if req not in info["text"]:
+            if req not in collapsed_text:
                 report["failures"].append(f"{filename}: missing expected text '{req}'")
         for bad in FORBIDDEN_CHROME + extra_forbidden:
-            if bad in info["text"]:
+            if bad in collapsed_text:
                 report["failures"].append(f"{filename}: forbidden text leaked into PDF: '{bad}'")
         entry["text_preview"] = info["text"].strip()
         report["after"].append(entry)
