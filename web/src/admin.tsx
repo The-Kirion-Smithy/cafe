@@ -398,7 +398,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
                         })}
                         <div className="action-row">
                           <button type="submit" className="primary" disabled={busy||!name.trim()}>{role?'Save role changes':'Create role'}</button>
-                          {role&&grants.some(x=>x.feature==='sales'&&x.action==='confirm-cart')&&!['cash-intent','cash-complete','fulfill'].every(req=>grants.some(x=>x.feature==='sales'&&x.action===req))&&(
+                          {role&&grants.some(x=>x.feature==='sales'&&x.action==='confirm-cart')&&!['cash-intent','cash-complete','electronic-confirm','fulfill'].every(req=>grants.some(x=>x.feature==='sales'&&x.action===req))&&(
                             <button type="button" className="secondary" disabled={busy} onClick={()=>{
                               const missing=catalog.filter(ROLE_PRESETS.Cashier.match).filter(p=>!grants.some(x=>x.feature===p.feature&&x.action===p.action));
                               setGrants(prev=>[...prev,...missing]);

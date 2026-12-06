@@ -5,8 +5,15 @@ import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type E
 import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {CurrencyBarChart,TrendBarChart} from '../ui/Charts';
+import {humanActionName,humanPosting,humanStatus,shortCode} from '../ui/Humanize';
 import { str, Panel, Pick, Table, Input, Btn, Loading, EmptyState, StatStrip, useRead, Freshness, movementLabel, CashierExpenseRequests, stockCells, registerName, bounded } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
+
+function manilaDateOffset(daysAgo:number):string{
+ const d=new Date(Date.now()-daysAgo*86400000);
+ return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+}
 
 function MixedRefundManager({c,candidates}:{c:Context;candidates:{data:Row[]|undefined;error:string;allowed:boolean}}){
  const [selected,setSelected]=useState(''),[why,setWhy]=useState(''),[references,setReferences]=useState<Record<string,string>>({}),[checked,setChecked]=useState(false),[err,setErr]=useState(''),[reviewing,setReviewing]=useState(false);const lock=useRef(false);
@@ -15,40 +22,7 @@ function MixedRefundManager({c,candidates}:{c:Context;candidates:{data:Row[]|und
  useEffect(()=>{setChecked(false);setReferences({});setWhy('');setErr('');},[selected,row?.saleVersion]);
  function label(r:Row){const list=Array.isArray(r.tenders)?r.tenders as Row[]:[];const total=list.reduce((sum,line)=>sum+(typeof line.amountCentavos==='number'&&Number.isSafeInteger(line.amountCentavos)?line.amountCentavos:0),0);return 'Order '+str(r.saleId).slice(0,8)+' · '+str(r.businessDate)+' · '+money(total);}
  async function approve(){if(!row||!checked||lock.current||c.busy)return;lock.current=true;setReviewing(true);setErr('');try{const now=await read<Row[]>(c.branch,'erp','mixed-reversal-candidates');const current=now.find(r=>r.saleId===row.saleId);if(!current||current.saleVersion!==row.saleVersion||JSON.stringify(current.tenders)!==JSON.stringify(row.tenders)){setChecked(false);setErr('Original tender or order version changed. Review the refreshed candidate before approving.');c.refresh();return;}c.run(()=>{const cashExchangeId=uid();const lines=tenders.map(line=>{const kind=str(line.kind),amountCentavos=version(line.amountCentavos);if(!amountCentavos||!['Cash','ManualClearing'].includes(kind))throw Error('Unsupported original tender');const externalReference=kind==='ManualClearing'?references[id(line.tenderId)]?.trim():null;if(kind==='ManualClearing'&&!externalReference)throw Error('Original-channel refund reference required for every clearing tender.');return{tenderId:id(line.tenderId),originalJournalId:id(line.originalJournalId),amountCentavos,evidenceId:uid(),cashExchangeId:kind==='Cash'?cashExchangeId:null,externalReference};});if(!lines.length||lines.length>100)throw Error('Missing original tenders');return erp('approve-mixed-reversal',{requesterId:id(row.requesterId),command:{sourceId:uid(),saleId:id(row.saleId),expectedSaleVersion:version(row.saleVersion),approvalId:uid(),lines,reason:why.trim(),businessDate:str(row.businessDate)}});});}catch(e){setErr(reason(e));}finally{lock.current=false;setReviewing(false);}}
- return <Panel title="Full pre-preparation reversal review"><p>All original confirmed tenders must be reversed to their original channels. No partial or post-preparation return, bank settlement or second cash payout is authorized.</p>{candidates.data?<div className="form-stack"><Pick label="Order eligible for reversal" rows={candidates.data} field="saleId" display={label} value={selected} set={setSelected}/>{row&&<><Table rows={tenders} cols={[['kind','Original tender'],['amountCentavos','Amount',true],['originalJournalId','Original journal']]}/>{tenders.filter(t=>t.kind==='ManualClearing').map(t=><label key={id(t.tenderId)}>Original-channel refund reference ({money(t.amountCentavos)})<input aria-label={'Refund reference '+str(t.tenderId).slice(0,8)} maxLength={128} value={references[id(t.tenderId)]??''} onChange={e=>setReferences(x=>({...x,[id(t.tenderId)]:e.target.value}))}/></label>)}<Input label="Full reversal reason" value={why} set={setWhy}/><label><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> Independently reviewed all exact original tenders and refund references; no external effects before durable intent.</label><Btn disabled={c.busy||reviewing||!checked||!why.trim()||!tenders.length||tenders.some(t=>t.kind==='ManualClearing'&&!references[id(t.tenderId)]?.trim())} onClick={()=>void approve()}>Approve full reversal</Btn>{err&&<p role="alert">{err}</p>}</>}</div>:<Loading q={candidates}/>}</Panel>;
-}
-
-function parsePolicyValue(jsonStr:string):{kind:'boolean'|'number'|'string';raw:string;boolVal:boolean}{
- try{
-  const parsed=JSON.parse(jsonStr);
-  if(typeof parsed==='boolean')return{kind:'boolean',raw:String(parsed),boolVal:parsed};
-  if(typeof parsed==='number')return{kind:'number',raw:String(parsed),boolVal:false};
-  if(typeof parsed==='string')return{kind:'string',raw:parsed,boolVal:false};
- }catch{/* fallback to raw */}
- return{kind:'string',raw:jsonStr,boolVal:false};
-}
-
-function formatPolicyDisplay(jsonStr:unknown):string{
- if(typeof jsonStr!=='string')return str(jsonStr);
- try{
-  const parsed=JSON.parse(jsonStr);
-  if(typeof parsed==='boolean')return parsed?'Enabled':'Disabled';
-  if(typeof parsed==='number'||typeof parsed==='string')return String(parsed);
- }catch{/* fallback */}
- return jsonStr;
-}
-
-function BranchPoliciesPanel(c:Context){
- const policies=useRead<Row[]>(c,'erp','branch-policies','stock_read');
- const history=useRead<Row[]>(c,'erp','branch-policy-history?limit=25&offset=0','stock_read');
- const [policyKey,setPolicyKey]=useState(''),[val,setVal]=useState(''),[valKind,setValKind]=useState<'boolean'|'number'|'string'>('string'),[boolVal,setBoolVal]=useState(false),[why,setWhy]=useState('');
- const selected=policies.data?.find(p=>p.policyKey===policyKey);
- if(!qualification||!c.grant('erp','stock_read'))return null;
- return <Panel title="Branch business policies"><p className="muted">Configure café defaults for this branch. Centrally locked policies are managed at the company level.</p><Freshness q={policies}/>{policies.data?policies.data.length>0?<Table rows={policies.data.map(p=>({...p,displayValue:formatPolicyDisplay(p.effectiveValueJson)}))} cols={[['label','Policy'],['displayValue','Current setting'],['inherited','Inherited'],['centrallyLocked','Locked']]} action={c.grant('erp','stock_setup')?r=>r.centrallyLocked===true?<span className="muted">Locked</span>:<button type="button" className="secondary compact-btn" onClick={()=>{const p=parsePolicyValue(str(r.effectiveValueJson));setPolicyKey(str(r.policyKey));setValKind(p.kind);setVal(p.raw);setBoolVal(p.boolVal);setWhy('');}}>Edit</button>:undefined}/>:<EmptyState title="No branch policies" message="Branch defaults appear here once initialized."/>:<Loading q={policies}/>}
- {history.data&&history.data.length>0&&<><h3>Policy change history</h3><Table rows={history.data.map(h=>({...h,displayValue:formatPolicyDisplay(h.valueJson)}))} cols={[['policyKey','Policy'],['displayValue','Value'],['reason','Reason'],['createdAt','Changed']]}/></>}
- <Dialog open={!!selected&&c.grant('erp','stock_setup')} onClose={()=>setPolicyKey('')} title={selected?`Edit · ${str(selected.label)}`:'Edit policy'} subtitle="Changes take effect immediately for this branch" variant="drawer-right">
-  {selected&&<div className="form-stack">{valKind==='boolean'?<label><input type="checkbox" checked={boolVal} onChange={e=>setBoolVal(e.target.checked)}/> Enabled</label>:<Input label={valKind==='number'?'Numeric value':'Value'} value={val} set={setVal} inputMode={valKind==='number'?'decimal':'text'}/>}<Input label="Change reason" value={why} set={setWhy} placeholder="e.g. Updated receipt footer text"/><div className="action-row"><Btn disabled={c.busy||(valKind!=='boolean'&&!val.trim())||!why.trim()} onClick={()=>{const encoded=valKind==='boolean'?JSON.stringify(boolVal):valKind==='number'?JSON.stringify(Number(val)):JSON.stringify(val.trim());void c.run(()=>erp('branch-policy',{revisionId:uid(),policyKey:str(selected.policyKey),expectedRevisionId:typeof selected.revisionId==='string'?id(selected.revisionId):null,valueJson:encoded,reason:why.trim()}),{title:`Update policy · ${str(selected.label)}`,onSuccess:()=>setPolicyKey('')});}}>Save policy</Btn><button type="button" className="secondary" onClick={()=>setPolicyKey('')}>Cancel</button></div></div>}
- </Dialog></Panel>;
+ return <Panel title="Full pre-preparation reversal review"><p>All original confirmed tenders must be reversed to their original channels. No partial or post-preparation return, bank settlement or second cash payout is authorized.</p>{candidates.data?<div className="form-stack"><Pick label="Order eligible for reversal" rows={candidates.data} field="saleId" display={label} value={selected} set={setSelected}/>{row&&<><Table rows={tenders.map(t=>({...t,kindLabel:humanActionName(t.kind),journalCode:shortCode(t.originalJournalId)}))} cols={[['kindLabel','Original tender'],['amountCentavos','Amount',true],['journalCode','Journal ref']]}/>{tenders.filter(t=>t.kind==='ManualClearing').map(t=><label key={id(t.tenderId)}>Original-channel refund reference ({money(t.amountCentavos)})<input aria-label={'Refund reference '+str(t.tenderId).slice(0,8)} maxLength={128} value={references[id(t.tenderId)]??''} onChange={e=>setReferences(x=>({...x,[id(t.tenderId)]:e.target.value}))}/></label>)}<Input label="Full reversal reason" value={why} set={setWhy}/><label className={'verify-checkbox-card'+(checked?' checked':'')}><input type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/> <span>Independently reviewed all exact original tenders and refund references; no external effects before durable intent.</span></label><Btn disabled={c.busy||reviewing||!checked||!why.trim()||!tenders.length||tenders.some(t=>t.kind==='ManualClearing'&&!references[id(t.tenderId)]?.trim())} onClick={()=>void approve()}>Approve full reversal</Btn>{err&&<p role="alert">{err}</p>}</>}</div>:<Loading q={candidates}/>}</Panel>;
 }
 
 type OwnerFinanceSection='settlements'|'refunds'|'tmethods'|'accounting'|'tables'|'reservations'|'policies';
@@ -131,15 +105,15 @@ function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFinanceSec
    <div className="action-row">
     {c.grant('erp','approve_finance')&&<Btn disabled={c.busy} onClick={()=>{setTmId('');setTmRev(null);setTmCode('');setTmName('');setTmAcc('');setTmReqRef(true);setTmEnabled(true);setDrawer('tmethod');}}>+ Add payment method</Btn>}
    </div>
-   <Freshness q={tMethods}/>{tMethods.data?tMethods.data.length>0?<Table rows={tMethods.data} cols={[['code','Code'],['name','Method'],['fundingAccountCode','Funding account'],['requiresReference','Ref required'],['enabled','Enabled']]} action={c.grant('erp','approve_finance')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setTmId(id(r.methodId));setTmRev(id(r.revisionId));setTmCode(str(r.code));setTmName(str(r.name));setTmAcc(id(r.fundingAccountId));setTmReqRef(r.requiresReference===true);setTmEnabled(r.enabled===true);setDrawer('tmethod');}}>Edit</button>:undefined}/>:<EmptyState title="No treasury methods yet" message="Add a cash or bank funding method to pay suppliers and refunds."/>:<Loading q={tMethods}/>}
+   <Freshness q={tMethods}/>{tMethods.data?tMethods.data.length>0?<Table rows={tMethods.data.map(r=>({...r,reqRefLabel:r.requiresReference===true?'Required':'Optional',enabledLabel:r.enabled===true?'Active':'Disabled'}))} cols={[['code','Code'],['name','Method'],['fundingAccountCode','Funding account'],['reqRefLabel','Reference'],['enabledLabel','Status']]} action={c.grant('erp','approve_finance')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setTmId(id(r.methodId));setTmRev(id(r.revisionId));setTmCode(str(r.code));setTmName(str(r.name));setTmAcc(id(r.fundingAccountId));setTmReqRef(r.requiresReference===true);setTmEnabled(r.enabled===true);setDrawer('tmethod');}}>Edit</button>:undefined}/>:<EmptyState title="No treasury methods yet" message="Add a cash or bank funding method to pay suppliers and refunds."/>:<Loading q={tMethods}/>}
   </Panel>}
   {c.section==='settlements'&&c.grant('erp','finance_read')&&<Panel title="Merchant settlement batches & clearing queue"><p className="muted">Match confirmed cashless payouts against bank deposits and approve settled batches.</p>
    <div className="action-row">
     {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('batch')}>+ Prepare settlement batch</Btn>}
    </div>
-   <h3>Settlement batches &amp; review</h3><Freshness q={batches}/>{c.grant('erp','approve_finance')&&batches.data?.some(r=>r.state==='PendingReview'||r.state==='DiscrepancyReview')&&<div className="form-stack"><Input label="Manager decision reason" value={decisionReason} set={setDecisionReason}/><label><input type="checkbox" checked={allowFeeVar} onChange={e=>setAllowFeeVar(e.target.checked)}/> Authorize balanced fee variance</label></div>}
-   {batches.data?batches.data.length>0?<Table rows={batches.data} cols={[['channel','Channel'],['statementReference','Statement'],['depositDate','Deposit date'],['grossCentavos','Gross',true],['expectedNetCentavos','Expected net',true],['actualDepositCentavos','Actual deposit',true],['actualFeeCentavos','Actual fee',true],['varianceCentavos','Variance',true],['state','State']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingReview'||r.state==='DiscrepancyReview'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('merchant-settlement-decide',{batchId:id(r.batchId),approve:true,allowFeeVariance:allowFeeVar,reason:decisionReason.trim()}),{title:'Approve & post settlement batch',critical:true,confirmTitle:`Approve settlement batch ${str(r.statementReference)}?`,confirmBody:`Net ${money(r.actualDepositCentavos)} (${str(r.channel)}) will post to the bank ledger.`,confirmLabel:'Approve & post',onSuccess:()=>setDecisionReason('')})}>Approve &amp; post</Btn><button type="button" className="secondary compact-btn" disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('merchant-settlement-decide',{batchId:id(r.batchId),approve:false,allowFeeVariance:false,reason:decisionReason.trim()}),{title:'Reject settlement batch',critical:true,confirmTitle:`Reject settlement batch ${str(r.statementReference)}?`,confirmBody:'Included tenders return to the unsettled clearing queue.',confirmLabel:'Reject batch',confirmTone:'danger',onSuccess:()=>setDecisionReason('')})}>Reject</button></div>:null:undefined}/>:<EmptyState title="No settlement batches" message="Prepare a settlement batch once cashless transactions are ready for bank deposit matching."/>:<Loading q={batches}/>}
-   <h3>Unsettled clearing queue</h3><Freshness q={clearing}/>{clearing.data?clearing.data.length>0?<Table rows={clearing.data} cols={[['channel','Channel'],['evidenceReference','Reference'],['businessDate','Sale date'],['expectedSettlementDate','Expected payout'],['grossCentavos','Gross',true],['expectedFeeCentavos','Expected fee',true],['expectedNetCentavos','Expected net',true],['activeBatchState','Batch state']]}/>:<EmptyState title="Clearing queue is clear" message="All confirmed digital payments have been matched."/>:<Loading q={clearing}/>}
+   <h3>Settlement batches &amp; review</h3><Freshness q={batches}/>{c.grant('erp','approve_finance')&&batches.data?.some(r=>r.state==='PendingReview'||r.state==='DiscrepancyReview')&&<div className="form-stack"><Input label="Manager decision reason" value={decisionReason} set={setDecisionReason}/><label className={'verify-checkbox-card'+(allowFeeVar?' checked':'')}><input type="checkbox" checked={allowFeeVar} onChange={e=>setAllowFeeVar(e.target.checked)}/> <span>Authorize balanced fee variance</span></label></div>}
+   {batches.data?batches.data.length>0?<Table rows={batches.data.map(r=>({...r,stateLabel:humanStatus(r.state)}))} cols={[['channel','Channel'],['statementReference','Statement'],['depositDate','Deposit date'],['grossCentavos','Gross',true],['expectedNetCentavos','Expected net',true],['actualDepositCentavos','Actual deposit',true],['actualFeeCentavos','Actual fee',true],['varianceCentavos','Variance',true],['stateLabel','Status']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingReview'||r.state==='DiscrepancyReview'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('merchant-settlement-decide',{batchId:id(r.batchId),approve:true,allowFeeVariance:allowFeeVar,reason:decisionReason.trim()}),{title:'Approve & post settlement batch',critical:true,confirmTitle:`Approve settlement batch ${str(r.statementReference)}?`,confirmBody:`Net ${money(r.actualDepositCentavos)} (${str(r.channel)}) will post to the bank ledger.`,confirmLabel:'Approve & post',onSuccess:()=>setDecisionReason('')})}>Approve &amp; post</Btn><button type="button" className="secondary compact-btn" disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('merchant-settlement-decide',{batchId:id(r.batchId),approve:false,allowFeeVariance:false,reason:decisionReason.trim()}),{title:'Reject settlement batch',critical:true,confirmTitle:`Reject settlement batch ${str(r.statementReference)}?`,confirmBody:'Included tenders return to the unsettled clearing queue.',confirmLabel:'Reject batch',confirmTone:'danger',onSuccess:()=>setDecisionReason('')})}>Reject</button></div>:null:undefined}/>:<EmptyState title="No settlement batches" message="Prepare a settlement batch once cashless transactions are ready for bank deposit matching."/>:<Loading q={batches}/>}
+   <h3>Unsettled clearing queue</h3><Freshness q={clearing}/>{clearing.data?clearing.data.length>0?<Table rows={clearing.data.map(r=>({...r,batchStateLabel:humanStatus(r.activeBatchState)}))} cols={[['channel','Channel'],['evidenceReference','Reference'],['businessDate','Sale date'],['expectedSettlementDate','Expected payout'],['grossCentavos','Gross',true],['expectedFeeCentavos','Expected fee',true],['expectedNetCentavos','Expected net',true],['batchStateLabel','Batch status']]}/>:<EmptyState title="Clearing queue is clear" message="All confirmed digital payments have been matched."/>:<Loading q={clearing}/>}
    <details className="details-disclosure"><summary>Channel settlement policies ({policies.data?.length??0})</summary><Freshness q={policies}/>{policies.data?<Table rows={policies.data} cols={[['channel','Channel'],['settlementDelayDays','Delay (days)'],['feeBasisPoints','Fee (bps)'],['fixedFeeCentavos','Fixed fee',true],['feeRoundingMode','Rounding'],['varianceToleranceCentavos','Tolerance',true],['enabled','Enabled']]}/>:<Loading q={policies}/>}</details>
   </Panel>}
   {c.section==='refunds'&&c.grant('erp','finance_read')&&<Panel title="Historical clearing-first refunds"><p className="muted">Request clearing-first refunds against completed orders and review pending refund approvals.</p>
@@ -147,7 +121,7 @@ function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFinanceSec
     {c.grant('erp','settle_document')&&<Btn disabled={c.busy} onClick={()=>setDrawer('refund')}>+ Request refund</Btn>}
    </div>
    <Freshness q={refunds}/>{c.grant('erp','approve_finance')&&refunds.data?.some(r=>r.state==='PendingApproval')&&<div className="form-stack"><Input label="Manager decision reason" value={decisionReason} set={setDecisionReason}/></div>}
-   {refunds.data?refunds.data.length>0?<Table rows={refunds.data.map(r=>({...r,saleCode:'#'+str(r.saleId).slice(0,6).toUpperCase()}))} cols={[['saleCode','Order'],['refundBusinessDate','Refund date'],['requestedAmountCentavos','Total',true],['clearingAmountCentavos','Clearing',true],['cashAmountCentavos','Cash',true],['cashFundingSource','Cash funding'],['state','State']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingApproval'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:true,reason:decisionReason.trim()}),{title:'Approve historical refund',critical:true,confirmTitle:`Approve refund of ${money(r.requestedAmountCentavos)}?`,confirmBody:'Posting this refund reduces recorded sales and adjusts clearing or cash.',confirmLabel:'Approve refund',onSuccess:()=>setDecisionReason('')})}>Approve refund</Btn><button type="button" className="secondary compact-btn" disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:false,reason:decisionReason.trim()}),{title:'Reject historical refund',critical:true,confirmTitle:'Reject this refund request?',confirmBody:'No accounting entry will be posted.',confirmLabel:'Reject refund',confirmTone:'danger',onSuccess:()=>setDecisionReason('')})}>Reject</button></div>:null:undefined}/>:<EmptyState title="No historical refunds" message="Completed order refunds appear here for review."/>:<Loading q={refunds}/>}
+   {refunds.data?refunds.data.length>0?<Table rows={refunds.data.map(r=>({...r,saleCode:shortCode(r.saleId),fundingLabel:humanActionName(r.cashFundingSource),stateLabel:humanStatus(r.state)}))} cols={[['saleCode','Order'],['refundBusinessDate','Refund date'],['requestedAmountCentavos','Total',true],['clearingAmountCentavos','Clearing',true],['cashAmountCentavos','Cash',true],['fundingLabel','Cash funding'],['stateLabel','Status']]} action={c.grant('erp','approve_finance')?r=>r.state==='PendingApproval'?<div className="action-row"><Btn disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:true,reason:decisionReason.trim()}),{title:'Approve historical refund',critical:true,confirmTitle:`Approve refund of ${money(r.requestedAmountCentavos)}?`,confirmBody:'Posting this refund reduces recorded sales and adjusts clearing or cash.',confirmLabel:'Approve refund',onSuccess:()=>setDecisionReason('')})}>Approve refund</Btn><button type="button" className="secondary compact-btn" disabled={c.busy||!decisionReason.trim()} onClick={()=>void c.run(()=>erp('historical-refund-decide',{refundId:id(r.refundId),approve:false,reason:decisionReason.trim()}),{title:'Reject historical refund',critical:true,confirmTitle:'Reject this refund request?',confirmBody:'No accounting entry will be posted.',confirmLabel:'Reject refund',confirmTone:'danger',onSuccess:()=>setDecisionReason('')})}>Reject</button></div>:null:undefined}/>:<EmptyState title="No historical refunds" message="Completed order refunds appear here for review."/>:<Loading q={refunds}/>}
   </Panel>}
   {c.section==='policies'&&c.grant('erp','procurement_read')&&<Panel title="Procurement & three-way match policies"><Freshness q={procPolicies}/>{procPolicies.data?<Table rows={procPolicies.data} cols={[['directPurchaseLimitCentavos','Direct purchase limit',true],['receivingQtyToleranceBps','Recv qty tol (bps)'],['receivingPriceToleranceBps','Recv price tol (bps)'],['threeWayMatchMode','Three-way mode'],['invoiceVarianceToleranceCentavos','Invoice tol',true],['enabled','Enabled'],['reason','Reason']]}/>:<Loading q={procPolicies}/>}</Panel>}
   {c.section==='accounting'&&c.grant('erp','finance_read')&&<Panel title="Standard accounting, monthly closure & payroll hours">
@@ -173,13 +147,13 @@ function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFinanceSec
     {c.grant('sales','booking-revise')&&<Btn disabled={c.busy} onClick={()=>setDrawer('table')}>+ Add / update table</Btn>}
     {c.grant('sales','confirm-cart')&&<button type="button" className="secondary" disabled={c.busy||!occupiedTables.length||!availableTables.length} onClick={()=>setDrawer('xfer')}>Transfer table order</button>}
    </div>
-   <Freshness q={tables}/>{tables.data?tables.data.length>0?<Table rows={tables.data} cols={[['label','Table'],['seats','Seats'],['status','Status'],['enabled','Enabled']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row">{r.status!=='Available'&&<button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-table-status',{tableId:id(r.tableId),status:'Available',activeDraftId:null,expectedVersion:version(r.version)}),{title:`Mark ${str(r.label)} available`})}>Mark available</button>}</div>:undefined}/>:<EmptyState title="No dining tables configured" message="Add floor tables to track dine-in seating and table transfers."/>:<Loading q={tables}/>}
+   <Freshness q={tables}/>{tables.data?tables.data.length>0?<Table rows={tables.data.map(r=>({...r,statusLabel:humanStatus(r.status),enabledLabel:r.enabled===true?'Active':'Disabled'}))} cols={[['label','Table'],['seats','Seats'],['statusLabel','Status'],['enabledLabel','Availability']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row">{r.status!=='Available'&&<button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-table-status',{tableId:id(r.tableId),status:'Available',activeDraftId:null,expectedVersion:version(r.version)}),{title:`Mark ${str(r.label)} available`})}>Mark available</button>}</div>:undefined}/>:<EmptyState title="No dining tables configured" message="Add floor tables to track dine-in seating and table transfers."/>:<Loading q={tables}/>}
   </Panel>}
   {c.section==='reservations'&&c.grant('sales','booking.read')&&<Panel title="Dining room reservations">
    <div className="action-row">
     {c.grant('sales','booking-reserve')&&<Btn disabled={c.busy} onClick={()=>setDrawer('res')}>+ New reservation</Btn>}
    </div>
-   <Freshness q={reservations}/>{reservations.data?reservations.data.length>0?<Table rows={reservations.data} cols={[['customerName','Customer'],['contactInfo','Contact'],['reservedFor','When'],['guestCount','Guests'],['tableLabel','Table'],['status','Status']]} action={c.grant('sales','booking-revise')?r=>r.status==='Pending'||r.status==='Confirmed'?<div className="action-row"><Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:r.status==='Pending'?'Confirmed':'Seated',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:'Operator status update',cancellationReason:null}),{title:r.status==='Pending'?'Confirm reservation':'Seat reservation'})}>{r.status==='Pending'?'Confirm':'Seat'}</Btn><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:'Cancelled',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:null,cancellationReason:decisionReason.trim()||'Customer requested cancellation'}),{title:'Cancel reservation',critical:true,confirmTitle:`Cancel reservation for ${str(r.customerName)}?`,confirmBody:'Frees the assigned table for walk-in guests.',confirmLabel:'Cancel reservation',confirmTone:'danger'})}>Cancel</button></div>:null:undefined}/>:<EmptyState title="No active reservations" message="Create a reservation when a customer books a table in advance."/>:<Loading q={reservations}/>}
+   <Freshness q={reservations}/>{reservations.data?reservations.data.length>0?<Table rows={reservations.data.map(r=>({...r,statusLabel:humanStatus(r.status)}))} cols={[['customerName','Customer'],['contactInfo','Contact'],['reservedFor','When'],['guestCount','Guests'],['tableLabel','Table'],['statusLabel','Status']]} action={c.grant('sales','booking-revise')?r=>r.status==='Pending'||r.status==='Confirmed'?<div className="action-row"><Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:r.status==='Pending'?'Confirmed':'Seated',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:'Operator status update',cancellationReason:null}),{title:r.status==='Pending'?'Confirm reservation':'Seat reservation'})}>{r.status==='Pending'?'Confirm':'Seat'}</Btn><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>void c.run(()=>erp('cafe-reservation-update',{reservationId:id(r.reservationId),nextStatus:'Cancelled',tableId:r.tableId??null,bookingId:r.bookingId??null,expectedVersion:version(r.version),notes:null,cancellationReason:decisionReason.trim()||'Customer requested cancellation'}),{title:'Cancel reservation',critical:true,confirmTitle:`Cancel reservation for ${str(r.customerName)}?`,confirmBody:'Frees the assigned table for walk-in guests.',confirmLabel:'Cancel reservation',confirmTone:'danger'})}>Cancel</button></div>:null:undefined}/>:<EmptyState title="No active reservations" message="Create a reservation when a customer books a table in advance."/>:<Loading q={reservations}/>}
   </Panel>}
 
   <Dialog open={drawer==='batch'} onClose={()=>setDrawer('')} title="Prepare merchant settlement batch" subtitle="Select confirmed clearing tenders from queue" variant="drawer-right">
@@ -319,7 +293,7 @@ function SetupReadinessAndDrafts(c:Context){
 export function Owner(c:Context){
  const regs=useRead<{qualificationTerminalId:string|null;registers:Row[]}>(c,'sales','register-admin','register.manage'),report=useRead<{closedShifts:Row[];stock:Row[];journals:Row[]}>(c,'sales','report','report.read',true),review=useRead<Row[]>(c,'sales','close-queue','close-review',true);
  const accounts=useRead<Row[]>(c,'erp','accounts','journal_read'),items=useRead<Row[]>(c,'erp','items','stock_read'),locations=useRead<Row[]>(c,'erp','locations','stock_read');
- const [registerLabel,setRegisterLabel]=useState(''),[editingRegister,setEditingRegister]=useState<Row|null>(null),[registerDrawer,setRegisterDrawer]=useState(false),[closedFrom,setClosedFrom]=useState(''),[closedThrough,setClosedThrough]=useState('');
+ const [registerLabel,setRegisterLabel]=useState(''),[editingRegister,setEditingRegister]=useState<Row|null>(null),[registerDrawer,setRegisterDrawer]=useState(false),[closedFrom,setClosedFrom]=useState(''),[closedThrough,setClosedThrough]=useState(''),[overviewPeriod,setOverviewPeriod]=useState<'7d'|'30d'|'all'>('30d');
  const [movementChecking,setMovementChecking]=useState(false),[movementError,setMovementError]=useState('');const movementLock=useRef(false);
  const [why,setWhy]=useState(''),[selectedReviewShiftId,setSelectedReviewShiftId]=useState(''),[reviewReason,setReviewReason]=useState(''),[drawerReason,setDrawerReason]=useState(''),[movementAmount,setMovementAmount]=useState(''),[movementKind,setMovementKind]=useState('Drop'),[journal,setJournal]=useState('');
  const selectedReview=review.data?.find(r=>str(r.shiftId)===selectedReviewShiftId)??null;
@@ -366,7 +340,28 @@ export function Owner(c:Context){
  return (
   <div className="owner-workspace">
    <Subnav categories={navCategories} activeId={activeDest} baseRoute="owner" onSelect={selectDest} ariaLabel="Owner management sections"/>
-   {activeDest==='overview'&&(
+   {activeDest==='overview'&&(()=>{
+    const minDate=overviewPeriod==='7d'?manilaDateOffset(6):overviewPeriod==='30d'?manilaDateOffset(29):'';
+    const filteredShifts=(report.data?.closedShifts??[]).filter(r=>!minDate||(typeof r.businessDate==='string'&&r.businessDate>=minDate));
+    const totalExpected=filteredShifts.reduce((a,r)=>a+(typeof r.expectedCentavos==='number'?r.expectedCentavos:0),0);
+    const totalActual=filteredShifts.reduce((a,r)=>a+(typeof r.actualCentavos==='number'?r.actualCentavos:0),0);
+    const totalFloat=filteredShifts.reduce((a,r)=>a+(typeof r.openingCentavos==='number'?r.openingCentavos:0),0);
+    const totalVariance=totalActual-totalExpected;
+    const trendPoints=filteredShifts.slice(-8).map(r=>({
+     label:str(r.businessDate).slice(5)||shortCode(r.shiftId),
+     primaryValue:typeof r.actualCentavos==='number'?r.actualCentavos:0,
+     secondaryValue:typeof r.expectedCentavos==='number'?r.expectedCentavos:0,
+     tooltip:`${str(r.businessDate)} · Counted ${money(r.actualCentavos)} vs Expected ${money(r.expectedCentavos)}`,
+    }));
+    const approvalQueueItems=[
+     {id:'shifts',label:'Shift count reviews',count:review.data?.length??0,hint:'Counted drawers with cash difference waiting approval'},
+     {id:'voids',label:'Order cancellations',count:voidCandidates.data?.length??0,hint:'Unpaid customer orders waiting manager void approval'},
+     {id:'evidence',label:'Payment evidence',count:evidence.data?.length??0,hint:'Legacy clearing confirmations awaiting verification'},
+     {id:'drawer-ops',label:'Drawer movements',count:drawerOpsCount,hint:'Pending cash drops or payouts needing completion'},
+     {id:'reversals',label:'Mixed reversals',count:financeCandidates.data?.length??0,hint:'Pre-prep full tender reversal approvals'},
+    ].filter(x=>x.count>0);
+
+    return (
     <div className="thermal-stack">
      {qualification&&readiness.data&&readiness.data.configurationReady===false&&(
       <section className="setup-welcome-banner" role="region" aria-label="First-time café setup">
@@ -385,15 +380,75 @@ export function Owner(c:Context){
        </div>
       </section>
      )}
-     {report.data&&(
-      <StatStrip items={[
-       {label:'Pending approvals',value:approvalBadge,hint:approvalBadge>0?'Needs manager review':'All clear'},
-       {label:'Active registers',value:regs.data?regs.data.registers.filter(r=>r.enabled===true).length:'—'},
-       {label:'Closed shifts',value:report.data.closedShifts.length},
-       {label:'Stocked items',value:report.data.stock.length},
-       {label:'Posted journals',value:report.data.journals.length}
-      ]}/>
+
+     <Panel title="Branch performance overview" subtitle="Operational health, closed-shift cash totals, and pending manager approvals.">
+      <div className="action-row" style={{justifyContent:'space-between',alignItems:'center',marginBottom:'14px'}}>
+       <div className="pill-tabs" role="group" aria-label="Overview timeframe">
+        <button type="button" className={overviewPeriod==='7d'?'active':''} onClick={()=>setOverviewPeriod('7d')}>Last 7 days</button>
+        <button type="button" className={overviewPeriod==='30d'?'active':''} onClick={()=>setOverviewPeriod('30d')}>Last 30 days</button>
+        <button type="button" className={overviewPeriod==='all'?'active':''} onClick={()=>setOverviewPeriod('all')}>All closed shifts</button>
+       </div>
+       <a className="secondary-link-btn" href="#/reports">Full accounting &amp; financial charts →</a>
+      </div>
+
+      {report.data&&(
+       <>
+        <StatStrip items={[
+         {label:'Pending approvals',value:approvalBadge+(financeCandidates.data?.length??0),hint:approvalBadge+(financeCandidates.data?.length??0)>0?'Needs manager action':'All clear'},
+         {label:'Closed shifts',value:filteredShifts.length,hint:overviewPeriod==='all'?'All history':`Last ${overviewPeriod==='7d'?7:30} days`},
+         {label:'Counted drawer cash',value:money(totalActual),hint:`Expected ${money(totalExpected)}`},
+         {label:'Net cash variance',value:money(totalVariance),hint:totalVariance===0?'Exact match':totalVariance<0?'Net shortage':'Net overage'},
+         {label:'Active registers',value:regs.data?regs.data.registers.filter(r=>r.enabled===true).length:'—'},
+         {label:'Posted journals',value:report.data.journals.length},
+        ]}/>
+
+        <div className="chart-grid-2" style={{marginTop:'16px'}}>
+         <TrendBarChart
+          title="Closed-shift cash trend"
+          subtitle="Counted cash (dark green) vs expected cash (stone) per recent closed shift."
+          points={trendPoints}
+          reconciliationNote={`Reconciles to Closed drawer shifts (${filteredShifts.length} shifts shown, latest ${trendPoints.length} plotted).`}
+          emptyMessage="Close a shift to populate the cash reconciliation trend."
+         />
+         <CurrencyBarChart
+          title="Period cash composition"
+          subtitle="Aggregate drawer totals for the selected timeframe."
+          items={[
+           {label:'Opening float',value:totalFloat,tone:'neutral'},
+           {label:'Expected cash',value:totalExpected,tone:'primary'},
+           {label:'Counted cash',value:totalActual,tone:'accent'},
+           {label:'Net variance',value:Math.abs(totalVariance),tone:totalVariance===0?'accent':totalVariance<0?'danger':'warn'},
+          ]}
+          reconciliationNote={`Counted ${money(totalActual)} − Expected ${money(totalExpected)} = ${money(totalVariance)} net variance.`}
+          emptyMessage="No closed shifts found inside the selected timeframe."
+         />
+        </div>
+       </>
+      )}
+     </Panel>
+
+     {approvalQueueItems.length>0?(
+      <Panel title="Action required · Manager inbox" subtitle="Items waiting for supervisor verification before shifts, voids, or refunds can finish.">
+       <div className="donor-flow-grid">
+        {approvalQueueItems.map(item=>(
+         <div className="donor-flow-card" key={item.id}>
+          <div className="panel-head" style={{marginBottom:'4px'}}>
+           <h3 style={{margin:0}}>{item.label}</h3>
+           <span className="pill status-pending">{item.count}</span>
+          </div>
+          <p className="muted" style={{margin:'0 0 10px'}}>{item.hint}</p>
+          <a className="primary-link-btn" href={`#/owner/${item.id}`}>Review now →</a>
+         </div>
+        ))}
+       </div>
+      </Panel>
+     ):(
+      <div className="notice" role="status" style={{marginBottom:0}}>
+       <strong>Manager inbox clear</strong>
+       <span>No shift variances, unpaid order cancellations, payment proofs, drawer movements, or reversals are waiting.</span>
+      </div>
      )}
+
      <div className="donor-flow-grid">
       <div className="donor-flow-card">
        <h3>Daily service &amp; floor</h3>
@@ -413,18 +468,19 @@ export function Owner(c:Context){
        </div>
       </div>
       <div className="donor-flow-card">
-       <h3>Approvals, finance &amp; setup</h3>
-       <p className="muted">Shift reviews, treasury payouts, reports, staff, and counter terminals.</p>
+       <h3>Finance, settings &amp; staff</h3>
+       <p className="muted">Accounting reports, custom receipts, team roles, and hardware.</p>
        <div className="rows">
-        <div><div><strong>Pending approvals</strong><small className="muted">{approvalBadge>0?`${approvalBadge} ${approvalBadge===1?'item':'items'} waiting for manager review`:'All shift counts, cancellations, evidence, and drawer movements are clear.'}</small></div><a className={approvalBadge>0?'primary-link-btn':'secondary-link-btn'} href={`#/owner/${review.data?.length?'shifts':voidCandidates.data?.length?'voids':evidence.data?.length?'evidence':drawerOpsCount?'drawer-ops':'shifts'}`}>{approvalBadge>0?`Review (${approvalBadge})`:'View queue'}</a></div>
-        {(c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<div><div><strong>Financial Reports</strong><small className="muted">Sales, cash reconciliation &amp; ledger exports</small></div><a className="secondary-link-btn" href="#/reports">Open</a></div>}
+        {(c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<div><div><strong>Financial Reports</strong><small className="muted">Income statement, balance sheet &amp; aging charts</small></div><a className="secondary-link-btn" href="#/reports">Open</a></div>}
+        {(c.grant('erp','stock_read')||c.grant('sales','register.manage'))&&<div><div><strong>Settings &amp; Receipts</strong><small className="muted">Customize receipt footer, 58/80mm width &amp; policies</small></div><a className="secondary-link-btn" href="#/settings">Customize</a></div>}
         {c.grant('iam','admin')&&<div><div><strong>Staff &amp; roles</strong><small className="muted">Named cashiers, baristas, and shift managers</small></div><a className="secondary-link-btn" href="#/admin">Manage</a></div>}
         {(c.grant('iam','admin')||c.grant('platform','device.pair')||regs.allowed)&&<div><div><strong>Terminals &amp; pairing</strong><small className="muted">{regs.data?`${regs.data.registers.filter(r=>r.enabled===true).length} active ${regs.data.registers.filter(r=>r.enabled===true).length===1?'register':'registers'} · pairing & printers`:'Pair counter browsers & thermal printers'}</small></div><a className="secondary-link-btn" href="#/devices">Open</a></div>}
        </div>
       </div>
      </div>
     </div>
-   )}
+    );
+   })()}
    {activeDest==='shifts'&&review.allowed&&(
     <Panel title="Shift count review"><Freshness q={review}/>{review.data?review.data.length>0?<><p className="muted">Select a counted shift below to verify variance and record your approval reason before confirming.</p><Table rows={review.data.map(r=>({...r,shiftLabel:'Shift #'+str(r.shiftId).slice(0,6).toUpperCase()}))} cols={[['shiftLabel','Shift'],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true]]} action={r=><button type="button" className={selectedReviewShiftId===str(r.shiftId)?'primary compact-btn':'secondary compact-btn'} onClick={()=>{setSelectedReviewShiftId(str(r.shiftId));setWhy('');}}>{selectedReviewShiftId===str(r.shiftId)?'Reviewing':'Review shift'}</button>}/>{selectedReview&&<div className="review-confirm-box" role="region" aria-label="Confirm shift variance approval"><h3>Selected shift variance review</h3><dl className="report-detail"><div><dt>Shift</dt><dd>Shift #{str(selectedReview.shiftId).slice(0,6).toUpperCase()}</dd></div><div><dt>Cashier</dt><dd>{typeof selectedReview.cashierName==='string'&&selectedReview.cashierName.trim()?selectedReview.cashierName:'Not projected in close queue'}</dd></div><div><dt>Register</dt><dd>{typeof selectedReview.registerLabel==='string'&&selectedReview.registerLabel.trim()?selectedReview.registerLabel:'Not projected in close queue'}</dd></div><div><dt>Expected cash</dt><dd>{money(selectedReview.expectedCentavos)}</dd></div><div><dt>Counted cash</dt><dd>{money(selectedReview.actualCentavos)}</dd></div><div><dt>Variance</dt><dd><strong>{money(selectedReview.varianceCentavos)}</strong></dd></div></dl><div className="form-stack"><Input label="Approval reason for this shift" value={why} set={setWhy}/><div className="action-row"><Btn disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')} onClick={()=>{const target=selectedReview;void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{title:'Approve shift count & close shift',critical:true,confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift #${str(target.shiftId).slice(0,6).toUpperCase()}?`,confirmBody:'Closes the shift and posts any cash over/short variance to the ledger.',confirmLabel:'Approve & close shift',onSuccess:()=>{setSelectedReviewShiftId('');setWhy('');}});}}>Approve difference ({money(selectedReview.varianceCentavos)})</Btn><button type="button" className="secondary" onClick={()=>{setSelectedReviewShiftId('');setWhy('');}}>Cancel</button></div></div></div>}</>:<EmptyState title="No shift counts pending" message="Counted shifts awaiting variance approval appear here."/>:<Loading q={review}/>}</Panel>
    )}
@@ -463,10 +519,10 @@ export function Owner(c:Context){
    {activeDest==='expenses'&&qualification&&<CashierExpenseRequests {...c} mode="manager"/>}
    {activeDest==='reversals'&&financeCustody&&<MixedRefundManager c={c} candidates={financeCandidates}/>}
    {activeDest==='closed-shifts'&&report.allowed&&(
-    <Panel title="Closed drawer reconciliation"><Freshness q={report}/><div className="form-stack form-grid-2"><Input label="Closed shifts from" type="date" value={closedFrom} set={setClosedFrom}/><Input label="Closed shifts through" type="date" value={closedThrough} set={setClosedThrough}/><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setClosedFrom('');setClosedThrough('');}}>Clear closed shift dates</button></div></div>{closedFrom&&closedThrough&&closedFrom>closedThrough&&<p role="alert">Start date is after end date.</p>}{report.data?<Table tableIdentity="closed-shifts-table" rowIdentity={r=>'closed-shift-'+id(r.shiftId)} rows={report.data.closedShifts.filter(r=>(!closedFrom||typeof r.businessDate==='string'&&r.businessDate>=closedFrom)&&(!closedThrough||typeof r.businessDate==='string'&&r.businessDate<=closedThrough)).map(r=>({...r,varianceCentavos:typeof r.expectedCentavos==='number'&&typeof r.actualCentavos==='number'&&Number.isSafeInteger(r.actualCentavos-r.expectedCentavos)?r.actualCentavos-r.expectedCentavos:null}))} cols={[['businessDate','Business date'],['openingCentavos','Float',true],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true],['approvedBy','Approval actor']]}/>:<Loading q={report}/>}</Panel>
+    <Panel title="Closed drawer reconciliation"><Freshness q={report}/><div className="form-stack form-grid-2"><Input label="Closed shifts from" type="date" value={closedFrom} set={setClosedFrom}/><Input label="Closed shifts through" type="date" value={closedThrough} set={setClosedThrough}/><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setClosedFrom('');setClosedThrough('');}}>Clear closed shift dates</button></div></div>{closedFrom&&closedThrough&&closedFrom>closedThrough&&<p role="alert">Start date is after end date.</p>}{report.data?<Table tableIdentity="closed-shifts-table" rowIdentity={r=>'closed-shift-'+id(r.shiftId)} rows={report.data.closedShifts.filter(r=>(!closedFrom||typeof r.businessDate==='string'&&r.businessDate>=closedFrom)&&(!closedThrough||typeof r.businessDate==='string'&&r.businessDate<=closedThrough)).map(r=>{const variance=typeof r.expectedCentavos==='number'&&typeof r.actualCentavos==='number'&&Number.isSafeInteger(r.actualCentavos-r.expectedCentavos)?r.actualCentavos-r.expectedCentavos:null;return{...r,shiftRef:shortCode(r.shiftId),varianceCentavos:variance,closeOutcome:variance===0?'Balanced':r.approvedBy?'Variance approved':'Closed'};})} cols={[['shiftRef','Shift'],['businessDate','Business date'],['openingCentavos','Float',true],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true],['closeOutcome','Outcome']]}/>:<Loading q={report}/>}</Panel>
    )}
    {activeDest==='trace'&&report.allowed&&(
-    <Panel title="Stock & journal trace">{report.data?<><Table displayCell={stockCells(items.data,['quantity','reserved','allocated'])} rows={report.data.stock.map(r=>({...r,itemName:items.data?.find(i=>i.itemId===r.itemId)?.name??'Item '+str(r.itemId).slice(0,8),locationName:locations.data?.find(i=>i.locationId===r.locationId)?.name??'Location '+str(r.locationId).slice(0,8)}))} cols={[['itemName','Item'],['locationName','Location'],['quantity','Physical on hand'],['reserved','Reserved'],['allocated','Allocated'],['valueCentavos','Value',true]]}/><Table rows={report.data.journals} cols={[['postingType','Posting'],['sourceId','Source'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]} action={c.grant('erp','journal_read')?r=><button type="button" className="secondary compact-btn" onClick={()=>setJournal(id(r.journalId))}>View journal</button>:undefined}/>{journal&&<section aria-label="Journal detail"><h3>Journal detail</h3><button type="button" className="secondary" onClick={()=>setJournal('')}>Close journal detail</button>{journalDetail.data?<><p>{str(journalDetail.data.header.postingType)} · {str(journalDetail.data.header.businessDate)}</p><dl><dt>Source</dt><dd>{str(journalDetail.data.header.sourceId)}</dd><dt>Subject</dt><dd>{str(journalDetail.data.header.subjectId)}</dd><dt>Reversal of</dt><dd>{str(journalDetail.data.header.reversalOf)} {typeof journalDetail.data.header.reversalOf==='string'&&<button type="button" className="secondary" onClick={()=>setJournal(id(journalDetail.data?.header.reversalOf))}>View original journal</button>}</dd></dl><Table rows={journalDetail.data.lines.map(r=>({...r,accountLabel:accounts.data?.find(a=>a.accountId===r.accountId)?.code??'Account '+str(r.accountId).slice(0,8)}))} cols={[['accountLabel','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/></>:<Loading q={journalDetail}/>}</section>}</>:<Loading q={report}/>}</Panel>
+    <Panel title="Stock & journal trace">{report.data?<><Table displayCell={stockCells(items.data,['quantity','reserved','allocated'])} rows={report.data.stock.map(r=>({...r,itemName:items.data?.find(i=>i.itemId===r.itemId)?.name??'Item '+shortCode(r.itemId),locationName:locations.data?.find(i=>i.locationId===r.locationId)?.name??'Location '+shortCode(r.locationId)}))} cols={[['itemName','Item'],['locationName','Location'],['quantity','Physical on hand'],['reserved','Reserved'],['allocated','Allocated'],['valueCentavos','Value',true]]}/><Table rows={report.data.journals.map(r=>({...r,postingLabel:humanPosting(r.postingType),sourceCode:shortCode(r.sourceId)}))} cols={[['postingLabel','Posting'],['sourceCode','Reference'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]} action={c.grant('erp','journal_read')?r=><button type="button" className="secondary compact-btn" onClick={()=>setJournal(id(r.journalId))}>View journal</button>:undefined}/>{journal&&<section aria-label="Journal detail"><h3>Journal detail · {shortCode(journal)}</h3><button type="button" className="secondary" onClick={()=>setJournal('')}>Close journal detail</button>{journalDetail.data?<><p><strong>{humanPosting(journalDetail.data.header.postingType)}</strong> · Business date {str(journalDetail.data.header.businessDate)}</p><Table rows={journalDetail.data.lines.map(r=>({...r,accountLabel:accounts.data?.find(a=>a.accountId===r.accountId)?.name??accounts.data?.find(a=>a.accountId===r.accountId)?.code??'Account '+shortCode(r.accountId)}))} cols={[['accountLabel','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/><details className="audit-disclosure"><summary>Technical &amp; audit references</summary><dl className="report-detail"><div><dt>Journal ID</dt><dd className="mono-num">{journal}</dd></div><div><dt>Source reference</dt><dd className="mono-num">{str(journalDetail.data.header.sourceId)}</dd></div><div><dt>Subject reference</dt><dd className="mono-num">{str(journalDetail.data.header.subjectId)}</dd></div>{typeof journalDetail.data.header.reversalOf==='string'&&<div><dt>Reversal of</dt><dd className="mono-num">{str(journalDetail.data.header.reversalOf)} <button type="button" className="secondary compact-btn" onClick={()=>setJournal(id(journalDetail.data?.header.reversalOf))}>View original</button></dd></div>}</dl></details></>:<Loading q={journalDetail}/>}</section>}</>:<Loading q={report}/>}</Panel>
    )}
    {activeDest==='registers'&&regs.allowed&&(
     <Panel title="Counter registers"><div className="action-row"><Btn disabled={c.busy||!regs.data} onClick={()=>{setEditingRegister(null);setRegisterLabel('');setRegisterDrawer(true);}}>+ Add register</Btn>{(c.grant('iam','admin')||c.grant('platform','device.pair'))&&<a className="secondary-link-btn" href="#/devices">Terminal pairing &amp; thermal printers</a>}</div><Freshness q={regs}/>{regs.data?regs.data.registers.length>0?<Table rows={regs.data.registers.map(r=>({...r,registerName:registerName(r),availability:r.enabled===true?'Enabled':'Disabled'}))} cols={operational?[['registerName','Register'],['terminalId','Terminal ID'],['availability','Status']]:[['registerName','Register'],['availability','Status']]} action={r=><div className="action-row"><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setEditingRegister(r);setRegisterLabel(typeof r.label==='string'?r.label:'');setRegisterDrawer(true);}}>Rename</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>void c.run(()=>register(id(r.drawerId),id(r.terminalId),r.enabled!==true),{title:r.enabled===true?`Disable ${registerName(r)}`:`Enable ${registerName(r)}`,critical:r.enabled===true,confirmTitle:r.enabled===true?`Disable register "${registerName(r)}"?`:undefined,confirmBody:r.enabled===true?'New shifts cannot open on a disabled register.':undefined,confirmLabel:'Disable register',confirmTone:'danger'})}>{r.enabled===true?'Disable':'Enable'}</button></div>}/>:<EmptyState title="No registers configured" message="Add a counter register to open shifts on Point of Sale."/>:<Loading q={regs}/>}<Dialog open={registerDrawer} onClose={()=>setRegisterDrawer(false)} title={editingRegister?`Rename ${registerName(editingRegister)}`:'Add counter register'} subtitle={operational?'New registers receive a unique terminal identity. Pair counter browsers under Terminals & pairing.':'Bound branch terminal'} variant="drawer-right"><div className="form-stack"><Input label="Register label" value={registerLabel} set={setRegisterLabel} placeholder="e.g. Front Counter 1"/><div className="action-row"><Btn disabled={c.busy||!registerLabel.trim()||registerLabel.trim().length>100||!regs.data} onClick={()=>void c.run(()=>{if(editingRegister){const current=regs.data?.registers.find(r=>r.drawerId===editingRegister.drawerId);if(!current||current.label!==editingRegister.label||current.enabled!==editingRegister.enabled)throw Error('Register changed; reselect the current record.');return register(id(current.drawerId),id(current.terminalId),current.enabled===true,bounded(registerLabel,100));}return register(uid(),operational?uid():id(regs.data!.qualificationTerminalId),true,bounded(registerLabel,100));},{title:editingRegister?'Rename register':'Create counter register',onSuccess:()=>{setRegisterLabel('');setEditingRegister(null);setRegisterDrawer(false);}})}>{editingRegister?'Save register label':'Create register'}</Btn><button type="button" className="secondary" onClick={()=>setRegisterDrawer(false)}>Cancel</button></div></div></Dialog></Panel>
@@ -477,7 +533,12 @@ export function Owner(c:Context){
    {activeDest==='readiness'&&qualification&&<SetupReadinessAndDrafts {...c}/>}
    {activeDest==='policies'&&qualification&&(
     <div className="thermal-stack">
-     <BranchPoliciesPanel {...c}/>
+     <Panel title="Branch operational & receipt settings" subtitle="Receipt footer text, 58/80mm paper widths, and daily café rules now live in the dedicated Settings workspace.">
+      <div className="action-row">
+       <a className="primary-link-btn" href="#/settings/receipts">Customize receipts &amp; footer →</a>
+       <a className="secondary-link-btn" href="#/settings/policies">Manage branch operational policies →</a>
+      </div>
+     </Panel>
      <MerchantSettlementAndGovernancePanel {...c} section="policies"/>
     </div>
    )}

@@ -7,6 +7,7 @@ import { ErpReports } from './features/reports';
 import { Erp } from './features/inventory';
 import { MenuWorkspace } from './features/menu';
 import { OnboardingWorkspace } from './features/onboarding';
+import { SettingsWorkspace } from './features/settings';
 import { restore, store } from './features/pos';
 import { validOperation, activeScopes } from './qualification-shared';
 import type { Props, Context } from './qualification-shared';
@@ -147,7 +148,7 @@ export default function Qualification(p:Props){
     }}
    />
    <OutcomeModal outcome={modalOutcome} onClose={()=>setModalOutcome(null)}/>
-   {p.route==='setup'?<OnboardingWorkspace {...c}/>:p.route==='menu'?<MenuWorkspace {...c}/>:p.route==='reports'?<ErpReports {...c}/>:p.route==='fulfillment'?<Fulfillment {...c}/>:p.route==='devices'?<Devices {...c}/>:p.route==='pos'?<Cashier {...c}/>:p.route==='kitchen'?<Kitchen {...c}/>:p.route==='erp'?<Erp {...c}/>:<Owner {...c}/>}
+   {p.route==='setup'?<OnboardingWorkspace {...c}/>:p.route==='menu'?<MenuWorkspace {...c}/>:p.route==='reports'?<ErpReports {...c}/>:p.route==='fulfillment'?<Fulfillment {...c}/>:p.route==='devices'?<Devices {...c}/>:p.route==='pos'?<Cashier {...c}/>:p.route==='kitchen'?<Kitchen {...c}/>:p.route==='erp'?<Erp {...c}/>:p.route==='settings'?<SettingsWorkspace {...c}/>:<Owner {...c}/>}
   </div>
  );
 }

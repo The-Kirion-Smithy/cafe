@@ -1,10 +1,10 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {ApiError,has,reason as formatError,type Effective} from '../iam';
 import {erp,id,money,read,uid,type Operation,type Receipt,type Row} from '../qualification-api';
-import {operationalBuild} from '../qualification-mode';
-import {businessProfile} from '../qualification-mode';
+import {operationalBuild,businessProfile} from '../qualification-mode';
 import {configureNativePrinter,dispatchNativePrintJob,getNativePrintBridgeAvailability,type NativePrintBridgeResponse} from '../native-print-bridge';
 import {Dialog} from './Dialog';
+import {humanStatus} from './Humanize';
 
 function str(v: unknown, fallback = '—') {
   return typeof v === 'string' && v.trim() ? v : fallback;
@@ -24,6 +24,13 @@ function fmtTs(v: unknown) {
   }).format(d);
 }
 
+function varianceClassification(centavos: unknown, statusRaw: unknown): { tone: 'balanced' | 'shortage' | 'overage'; label: string } {
+  const n = typeof centavos === 'number' && Number.isSafeInteger(centavos) ? centavos : 0;
+  if (n < 0) return { tone: 'shortage', label: `Cash shortage · ${humanStatus(statusRaw)}` };
+  if (n > 0) return { tone: 'overage', label: `Cash overage · ${humanStatus(statusRaw)}` };
+  return { tone: 'balanced', label: `Balanced · ${humanStatus(statusRaw)}` };
+}
+
 export function ShiftCloseThermalPanel({
   branch,
   effective,
@@ -34,6 +41,9 @@ export function ShiftCloseThermalPanel({
   run,
   onError,
   compact = false,
+  view = 'all',
+  footerNote,
+  registers = [],
 }: {
   branch: string;
   effective: Effective;
@@ -44,6 +54,9 @@ export function ShiftCloseThermalPanel({
   run: (op: () => Operation) => void;
   onError: (e: unknown) => void;
   compact?: boolean;
+  view?: 'all' | 'latest-only' | 'history-and-queue' | 'printer-config';
+  footerNote?: string;
+  registers?: Row[];
 }) {
   const [summaries, setSummaries] = useState<Row[]>([]);
   const [jobs, setJobs] = useState<Row[]>([]);
@@ -78,11 +91,21 @@ export function ShiftCloseThermalPanel({
 
   useEffect(() => {
     if (terminalId && !cfgTerminal) setCfgTerminal(terminalId);
-  }, [terminalId, cfgTerminal]);
+    else if (!cfgTerminal && registers.length > 0 && typeof registers[0].terminalId === 'string') {
+      setCfgTerminal(String(registers[0].terminalId));
+    }
+  }, [terminalId, cfgTerminal, registers]);
+
+  useEffect(() => {
+    const activeCfg = configs.find(c => !terminalId || c.terminalId === terminalId);
+    if (activeCfg && (activeCfg.paperWidthMm === 58 || activeCfg.paperWidthMm === 80)) {
+      setPreviewWidth(activeCfg.paperWidthMm === 58 ? '58' : '80');
+    }
+  }, [configs, terminalId]);
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
-    setSummaries([]);setJobs([]);setConfigs([]);
+    setSummaries([]); setJobs([]); setConfigs([]);
     if (!canReadJobs) return;
     setLoading(true);
     setLoadError('');
@@ -129,8 +152,6 @@ export function ShiftCloseThermalPanel({
     }
   }, [jobs, configs, loading, busy, nativeBusy, nativeAvailable, terminalId, canWritePrint, branch]);
 
-  // Software print queue renders in operational mode; native hardware auto-dispatch remains disabled.
-
   function submitPrint(path: string, buildCommand: () => Row) {
     setLoadError('');
     awaitingReceipt.current = true;
@@ -145,203 +166,236 @@ export function ShiftCloseThermalPanel({
     setNativeResult(null);
     try {
       const config = configs.find(c => c.terminalId === job.terminalId);
-      if (!config || !['BluetoothClassic','WindowsQueue'].includes(String(config.transportKind)) || !config.deviceAddress)
-        throw new Error('Save a supported native printer configuration for this terminal first.');
+      if (!config || !['BluetoothClassic', 'WindowsQueue'].includes(String(config.transportKind)) || !config.deviceAddress)
+        throw new Error('Save a supported native printer configuration for this counter register first.');
       if (config.paperWidthMm !== 58 && config.paperWidthMm !== 80)
         throw new Error('Printer width must be 58mm or 80mm.');
-      const target: Parameters<typeof configureNativePrinter>[0] = {branchId:id(branch),terminalId:id(job.terminalId),apiProfile:businessProfile,
-        printerAddress:String(config.deviceAddress),printerName:String(config.deviceName),paperWidthMm:config.paperWidthMm as 58|80};
+      const target: Parameters<typeof configureNativePrinter>[0] = {
+        branchId: id(branch), terminalId: id(job.terminalId), apiProfile: businessProfile,
+        printerAddress: String(config.deviceAddress), printerName: String(config.deviceName), paperWidthMm: config.paperWidthMm as 58 | 80
+      };
       const configured = await configureNativePrinter(target);
       if (scope !== nativeScope.current) return;
       if (!configured.ok) { setNativeResult(configured); return; }
-      const result = await dispatchNativePrintJob({...target,jobId:id(job.jobId),isReprint:job.isReprint === true,copyNumber:Number(job.copyNumber)});
+      const result = await dispatchNativePrintJob({ ...target, jobId: id(job.jobId), isReprint: job.isReprint === true, copyNumber: Number(job.copyNumber) });
       if (scope !== nativeScope.current) return;
       setNativeResult(result);
-      if (['DUPLICATE_JOB','JOB_UNCERTAIN','JOB_NOT_PENDING'].includes(result.code)) return;
+      if (['DUPLICATE_JOB', 'JOB_UNCERTAIN', 'JOB_NOT_PENDING'].includes(result.code)) return;
       if (result.jobId !== job.jobId && result.outcome !== 'Uncertain') return;
-      // Reporting uses the workspace's durable mutation recovery; never redispatch to retry a report.
-      submitPrint('thermal-print-job-report', () => ({jobId:id(job.jobId),outcome:result.outcome,
-        errorDetail:result.outcome === 'Delivered' ? null : `${result.code}: ${result.message}`.slice(0,300)}));
+      submitPrint('thermal-print-job-report', () => ({
+        jobId: id(job.jobId), outcome: result.outcome,
+        errorDetail: result.outcome === 'Delivered' ? null : `${result.code}: ${result.message}`.slice(0, 300)
+      }));
     } catch (e) { setLoadError(formatError(e)); }
     finally { nativeLock.current = false; setNativeBusy(false); }
   }
+
+  const showLatest = view === 'all' || view === 'latest-only';
+  const showHistoryTable = view === 'all' || view === 'history-and-queue';
+  const showQueue = view === 'all' || view === 'history-and-queue';
+  const showPrinterConfig = (view === 'printer-config' || (!compact && view === 'all')) && canManagePrinter;
+  const registerOptions = Array.from(new Map(registers.filter(r => typeof r.terminalId === 'string').map(r => [String(r.terminalId), r])).values());
 
   return (
     <div className="thermal-stack">
       {loadError && (
         <div className="notice" role="alert">
-          <strong>Thermal print data unavailable</strong>
+          <strong>Shift print data unavailable</strong>
           <span>{loadError}</span>
         </div>
       )}
-      <div className="notice" role="status">
-        <strong>{nativeAvailable ? 'Native terminal printing available' : 'Native terminal printing unavailable'}</strong>
-        <span>{nativeAvailable ? 'Native dispatch verifies the current session, terminal and server job before sending to the configured printer. Verify physical paper output.' : 'This browser can queue and reconcile server print jobs. Queueing does not send paper.'}</span>
-      </div>
-      {nativeResult && <div className="notice" role="status"><strong>{nativeResult.code}</strong><span>{nativeResult.message}</span>{nativeResult.requiresPhysicalVerification && <span>Output is uncertain. Inspect the printer and resolve this job before any retry.</span>}</div>}
-      <section className="panel" aria-labelledby="shift-close-summaries-heading">
-        <div className="panel-head">
-          <div>
-            <h2 id="shift-close-summaries-heading">Closed Shift Summaries</h2>
-            <p className="muted">
-              Generated automatically only after shift closure (blind count remains confidential while shift is open). Non-fiscal internal control copy.
-            </p>
-          </div>
-          <button type="button" className="secondary" disabled={loading || busy || !canReadJobs} onClick={() => void load()}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
+
+      {showQueue && (
+        <div className="notice" role="status">
+          <strong>{nativeAvailable ? 'Native thermal printing ready' : 'Browser & PDF printing mode'}</strong>
+          <span>{nativeAvailable ? 'Native dispatch checks your session, terminal, and server print job before sending to paper. Verify physical output.' : 'Physical thermal printer hardware is not attached to this browser. Use Print / Save PDF preview, or queue a reprint copy on the server.'}</span>
         </div>
-        {!canReadSummary ? (
-          <p className="muted">Permission unavailable for shift-close summaries.</p>
-        ) : summaries.length === 0 ? (
-          <p className="muted">No closed shift summaries recorded yet for your authorized scope.</p>
-        ) : (
-          <>
-            {summaries[0] && (
-              <div className="review-confirm-box" style={{ marginBottom: 14 }} role="region" aria-label="Latest shift closing summary">
-                {(() => {
-                  const row = summaries[0];
-                  const doc = (row.summary ?? {}) as Row;
-                  const sid = String(row.shiftId ?? '');
-                  const breakdown = Array.isArray(doc.tenderBreakdown) ? (doc.tenderBreakdown as Row[]) : [];
-                  return (
-                    <>
-                      <div className="panel-head" style={{ marginBottom: 8 }}>
-                        <div>
-                          <strong>Latest Shift Receipt · {str(row.closingReference)}</strong>
-                          <span className="muted" style={{ marginLeft: 8 }}>{str(doc.reconciliationStatus)} · {str(doc.registerLabel)}</span>
-                        </div>
-                        <div className="action-row">
-                          <button type="button" className="primary compact-btn" onClick={() => { setPrintAlert(''); setPreviewSummary(row); }}>
-                            Print Shift Receipt
+      )}
+
+      {nativeResult && <div className="notice" role="status"><strong>{humanStatus(nativeResult.code)}</strong><span>{nativeResult.message}</span>{nativeResult.requiresPhysicalVerification && <span>Paper output is uncertain. Inspect the printer and confirm result before retrying.</span>}</div>}
+
+      {(showLatest || showHistoryTable) && (
+        <section className="panel" aria-labelledby="shift-close-summaries-heading">
+          <div className="panel-head">
+            <div>
+              <h2 id="shift-close-summaries-heading">{view === 'latest-only' ? 'Shift-Closing Receipt' : 'Closed Shift Receipts & Summaries'}</h2>
+              <p className="muted">
+                Generated automatically only after shift closure (expected cash stays private while a shift is open). Non-fiscal internal control copy.
+              </p>
+            </div>
+            <button type="button" className="secondary" disabled={loading || busy || !canReadJobs} onClick={() => void load()}>
+              {loading ? 'Refreshing…' : 'Refresh'}
+            </button>
+          </div>
+          {!canReadSummary ? (
+            <p className="muted">You do not have permission to view shift-close summaries.</p>
+          ) : summaries.length === 0 ? (
+            <p className="muted">No closed shift receipts recorded yet.</p>
+          ) : (
+            <>
+              {showLatest && summaries[0] && (() => {
+                const row = summaries[0];
+                const doc = (row.summary ?? {}) as Row;
+                const sid = String(row.shiftId ?? '');
+                const breakdown = Array.isArray(doc.tenderBreakdown) ? (doc.tenderBreakdown as Row[]) : [];
+                const varInfo = varianceClassification(doc.signedVarianceCentavos, doc.reconciliationStatus);
+                return (
+                  <div className="review-confirm-box" style={{ marginBottom: showHistoryTable ? 14 : 0 }} role="region" aria-label="Latest shift closing summary">
+                    <div className="panel-head" style={{ marginBottom: 10 }}>
+                      <div>
+                        <strong>Latest Shift Receipt · {str(row.closingReference)}</strong>
+                        <span className="muted" style={{ marginLeft: 8 }}>{humanStatus(doc.reconciliationStatus)} · {str(doc.registerLabel)}</span>
+                      </div>
+                      <div className="action-row">
+                        <button type="button" className="primary compact-btn" onClick={() => { setPrintAlert(''); setPreviewSummary(row); }}>
+                          Print Shift Receipt
+                        </button>
+                        {canWritePrint && (
+                          <button
+                            type="button"
+                            className="secondary compact-btn"
+                            disabled={busy}
+                            onClick={() => {
+                              const why = reason.trim() || 'Shift closing binder copy';
+                              const src = uid();
+                              submitPrint('shift-close-reprint', () => ({
+                                sourceId: src,
+                                jobId: uid(),
+                                shiftId: id(sid),
+                                reason: why,
+                              }));
+                            }}
+                          >
+                            Queue Reprint Copy
                           </button>
-                          {canWritePrint && (
-                            <button
-                              type="button"
-                              className="secondary compact-btn"
-                              disabled={busy}
-                              onClick={() => {
-                                const why = reason.trim() || 'Shift closing binder copy';
-                                const src = uid();
-                                submitPrint('shift-close-reprint', () => ({
-                                  sourceId: src,
-                                  jobId: uid(),
-                                  shiftId: id(sid),
-                                  reason: why,
-                                }));
-                              }}
-                            >
-                              Queue Reprint Copy
-                            </button>
-                          )}
+                        )}
+                      </div>
+                    </div>
+
+                    <div className={`variance-banner ${varInfo.tone}`} role="status">
+                      <div>
+                        <strong>{varInfo.label}</strong>
+                        <div style={{ fontSize: 13 }}>
+                          Expected cash: <span className="mono-num">{money(doc.expectedClosingCashCentavos)}</span> · Actual counted: <span className="mono-num">{money(doc.actualCountedCashCentavos)}</span>
                         </div>
                       </div>
-                      <dl className="report-detail">
-                        <div><dt>Business date</dt><dd>{str(row.openingBusinessDate)}{row.closingBusinessDate && row.closingBusinessDate !== row.openingBusinessDate ? ` → ${str(row.closingBusinessDate)}` : ''}</dd></div>
-                        <div><dt>Opened / Closed</dt><dd>{fmtTs(doc.openedAt ?? row.openedAt)} → {fmtTs(doc.closedAt ?? row.closedAt)}</dd></div>
-                        <div><dt>Cashier</dt><dd>{str(doc.cashierName)}</dd></div>
-                        <div><dt>Register</dt><dd>{str(doc.registerLabel)}</dd></div>
-                        <div><dt>Opening float</dt><dd className="mono-num">{money(doc.openingFloatCentavos)}</dd></div>
-                        <div><dt>Gross / Net sales</dt><dd className="mono-num">{money(doc.grossSalesCentavos)} / {money(doc.netSalesCentavos)}</dd></div>
-                        <div><dt>Cash sales</dt><dd className="mono-num">{money(doc.totalCashTendersCentavos)}</dd></div>
-                        <div><dt>Electronic sales</dt><dd className="mono-num">{money(doc.totalNonCashTendersCentavos)}</dd></div>
-                        <div><dt>Refunds &amp; voids</dt><dd className="mono-num">{money(doc.refundsCentavos)} ({String(doc.voidedPaidOrderCount ?? 0)} paid void · {String(doc.unpaidVoidOrderCount ?? 0)} unpaid cancel)</dd></div>
-                        <div><dt>Cash In / Out / Drop / Exp</dt><dd className="mono-num">+{money(doc.cashInCentavos)} / -{money(doc.cashOutCentavos)} / -{money(doc.cashDropCentavos)} / -{money(doc.cashExpensesCentavos)}</dd></div>
-                        <div><dt>Expected cash</dt><dd className="mono-num">{money(doc.expectedClosingCashCentavos)}</dd></div>
-                        <div><dt>Counted cash</dt><dd className="mono-num">{money(doc.actualCountedCashCentavos)}</dd></div>
-                        <div><dt>Signed variance</dt><dd className="mono-num"><strong>{money(doc.signedVarianceCentavos)}</strong> ({str(doc.reconciliationStatus)})</dd></div>
-                        <div><dt>Approval / Disposition</dt><dd>{doc.approvingSupervisorName ? `${str(doc.approvingSupervisorName)} · ` : ''}{str(doc.closeReason)}</dd></div>
-                      </dl>
-                      {breakdown.length > 0 && (
-                        <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-                          Channel breakdown:{' '}
-                          {breakdown.map((b, i) => (
-                            <span key={i} style={{ marginRight: 12 }}>
-                              <strong>{str(b.channel)}</strong>: {money(b.netCentavos)} ({String(b.tenderCount ?? 0)})
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  );
-                })()}
-              </div>
-            )}
-            <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="shift-close-summaries-heading">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Reference</th>
-                    <th>Date</th>
-                    <th>Cashier</th>
-                    <th>Register</th>
-                    <th>Gross Sales</th>
-                    <th>Cash</th>
-                    <th>Electronic</th>
-                    <th>Net Sales</th>
-                    <th>Refunds</th>
-                    <th>Expected Cash</th>
-                    <th>Counted Cash</th>
-                    <th>Variance</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summaries.map(row => {
-                    const doc = (row.summary ?? {}) as Row;
-                    const sid = String(row.shiftId ?? '');
-                    return (
-                      <tr key={String(row.summaryId)}>
-                        <th scope="row">
-                          {str(row.closingReference)}
-                          {doc.crossesMidnight ? <span className="pill">Overnight</span> : null}
-                        </th>
-                        <td>{str(row.openingBusinessDate)}</td>
-                        <td>{str(doc.cashierName)}</td>
-                        <td>{str(doc.registerLabel)}</td>
-                        <td>{money(doc.grossSalesCentavos)}</td>
-                        <td>{money(doc.totalCashTendersCentavos)}</td>
-                        <td>{money(doc.totalNonCashTendersCentavos)}</td>
-                        <td>{money(doc.netSalesCentavos)}</td>
-                        <td>{money(doc.refundsCentavos)}</td>
-                        <td>{money(doc.expectedClosingCashCentavos)}</td>
-                        <td>{money(doc.actualCountedCashCentavos)}</td>
-                        <td>{money(doc.signedVarianceCentavos)}</td>
-                        <td>
-                          <div className="action-row">
-                            <button type="button" className="primary compact-btn" onClick={() => { setPrintAlert(''); setPreviewSummary(row); }}>
-                              Print Shift Receipt
-                            </button>
-                            {canWritePrint && (
-                              <button
-                                type="button"
-                                className="secondary compact-btn"
-                                disabled={busy}
-                                onClick={() => {
-                                  const why = reason.trim() || 'Manager binder reprint copy';
-                                  const src = uid();
-                                  submitPrint('shift-close-reprint', () => ({
-                                    sourceId: src,
-                                    jobId: uid(),
-                                    shiftId: id(sid),
-                                    reason: why,
-                                  }));
-                                }}
-                              >
-                                Queue Reprint
-                              </button>
-                            )}
-                          </div>
-                        </td>
+                      <strong className="mono-num" style={{ fontSize: '1.15rem' }}>
+                        {typeof doc.signedVarianceCentavos === 'number' && doc.signedVarianceCentavos > 0 ? '+' : ''}
+                        {money(doc.signedVarianceCentavos)}
+                      </strong>
+                    </div>
+
+                    <dl className="report-detail">
+                      <div><dt>Business date</dt><dd>{str(row.openingBusinessDate)}{row.closingBusinessDate && row.closingBusinessDate !== row.openingBusinessDate ? ` → ${str(row.closingBusinessDate)}` : ''}</dd></div>
+                      <div><dt>Shift hours</dt><dd>{fmtTs(doc.openedAt ?? row.openedAt)} → {fmtTs(doc.closedAt ?? row.closedAt)}</dd></div>
+                      <div><dt>Cashier</dt><dd>{str(doc.cashierName)}</dd></div>
+                      <div><dt>Register</dt><dd>{str(doc.registerLabel)}</dd></div>
+                      <div><dt>Opening float</dt><dd className="mono-num">{money(doc.openingFloatCentavos)}</dd></div>
+                      <div><dt>Gross sales</dt><dd className="mono-num">{money(doc.grossSalesCentavos)}</dd></div>
+                      <div><dt>Net sales</dt><dd className="mono-num">{money(doc.netSalesCentavos)}</dd></div>
+                      <div><dt>Cash sales</dt><dd className="mono-num">{money(doc.totalCashTendersCentavos)}</dd></div>
+                      <div><dt>Electronic sales</dt><dd className="mono-num">{money(doc.totalNonCashTendersCentavos)}</dd></div>
+                      <div><dt>Refunds &amp; voids</dt><dd className="mono-num">{money(doc.refundsCentavos)} · {String(doc.voidedPaidOrderCount ?? 0)} paid void · {String(doc.unpaidVoidOrderCount ?? 0)} unpaid cancel</dd></div>
+                      <div><dt>Cash added / removed</dt><dd className="mono-num">+{money(doc.cashInCentavos)} in · -{money(doc.cashOutCentavos)} out</dd></div>
+                      <div><dt>Drops &amp; expenses</dt><dd className="mono-num">-{money(doc.cashDropCentavos)} drop · -{money(doc.cashExpensesCentavos)} exp</dd></div>
+                      <div><dt>Variance status</dt><dd className="mono-num"><strong>{money(doc.signedVarianceCentavos)}</strong> ({humanStatus(doc.reconciliationStatus)})</dd></div>
+                      <div><dt>Approval / close note</dt><dd>{doc.approvingSupervisorName ? `${str(doc.approvingSupervisorName)} · ` : ''}{str(doc.closeReason)}</dd></div>
+                    </dl>
+                    {breakdown.length > 0 && (
+                      <div className="muted" style={{ fontSize: 13, marginTop: 10 }}>
+                        Payment channel breakdown:{' '}
+                        {breakdown.map((b, i) => (
+                          <span key={i} style={{ marginRight: 14 }}>
+                            <strong>{humanStatus(b.channel)}</strong>: {money(b.netCentavos)} ({String(b.tenderCount ?? 0)})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {showHistoryTable && (
+                <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="shift-close-summaries-heading">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Reference</th>
+                        <th>Date</th>
+                        <th>Cashier</th>
+                        <th>Register</th>
+                        <th className="col-num">Gross Sales</th>
+                        <th className="col-num">Cash</th>
+                        <th className="col-num">Electronic</th>
+                        <th className="col-num">Net Sales</th>
+                        <th className="col-num">Refunds</th>
+                        <th className="col-num">Expected Cash</th>
+                        <th className="col-num">Counted Cash</th>
+                        <th className="col-num">Variance</th>
+                        <th>Status</th>
+                        <th>Action</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </section>
+                    </thead>
+                    <tbody>
+                      {summaries.map(row => {
+                        const doc = (row.summary ?? {}) as Row;
+                        const sid = String(row.shiftId ?? '');
+                        const varInfo = varianceClassification(doc.signedVarianceCentavos, doc.reconciliationStatus);
+                        return (
+                          <tr key={String(row.summaryId)}>
+                            <th scope="row">
+                              {str(row.closingReference)}
+                              {doc.crossesMidnight ? <span className="pill" style={{ marginLeft: 6 }}>Overnight</span> : null}
+                            </th>
+                            <td>{str(row.openingBusinessDate)}</td>
+                            <td>{str(doc.cashierName)}</td>
+                            <td>{str(doc.registerLabel)}</td>
+                            <td className="cell-num">{money(doc.grossSalesCentavos)}</td>
+                            <td className="cell-num">{money(doc.totalCashTendersCentavos)}</td>
+                            <td className="cell-num">{money(doc.totalNonCashTendersCentavos)}</td>
+                            <td className="cell-num">{money(doc.netSalesCentavos)}</td>
+                            <td className="cell-num">{money(doc.refundsCentavos)}</td>
+                            <td className="cell-num">{money(doc.expectedClosingCashCentavos)}</td>
+                            <td className="cell-num">{money(doc.actualCountedCashCentavos)}</td>
+                            <td className="cell-num">{money(doc.signedVarianceCentavos)}</td>
+                            <td><span className={`row-pill ${varInfo.tone === 'shortage' ? 'row-pill-danger' : varInfo.tone === 'overage' ? 'row-pill-warn' : 'row-pill-active'}`}>{humanStatus(doc.reconciliationStatus)}</span></td>
+                            <td>
+                              <div className="action-row">
+                                <button type="button" className="primary compact-btn" onClick={() => { setPrintAlert(''); setPreviewSummary(row); }}>
+                                  Print Shift Receipt
+                                </button>
+                                {canWritePrint && (
+                                  <button
+                                    type="button"
+                                    className="secondary compact-btn"
+                                    disabled={busy}
+                                    onClick={() => {
+                                      const why = reason.trim() || 'Manager binder reprint copy';
+                                      const src = uid();
+                                      submitPrint('shift-close-reprint', () => ({
+                                        sourceId: src,
+                                        jobId: uid(),
+                                        shiftId: id(sid),
+                                        reason: why,
+                                      }));
+                                    }}
+                                  >
+                                    Queue Reprint
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       <Dialog
         open={!!previewSummary}
@@ -384,7 +438,7 @@ export function ShiftCloseThermalPanel({
               {printAlert && <div className="notice compact-notice" role="alert"><span>{printAlert}</span></div>}
               <div className={`thermal-preview thermal-preview-${previewWidth} printable-receipt`}>
                 <div className="thermal-center">
-                  <strong>{str(doc.branchName, 'Café Yza')}</strong>
+                  <strong>{str(doc.branchName, 'Café Branch')}</strong>
                   <div>SHIFT-CLOSING SUMMARY</div>
                   <div>REF: {str(previewSummary.closingReference)}</div>
                   <div>DATE: {str(previewSummary.openingBusinessDate)}</div>
@@ -402,7 +456,7 @@ export function ShiftCloseThermalPanel({
                 <hr />
                 {breakdown.map((b, i) => (
                   <div key={i} className="thermal-line">
-                    <span>{str(b.channel)} ({String(b.tenderCount ?? 0)})</span>
+                    <span>{humanStatus(b.channel)} ({String(b.tenderCount ?? 0)})</span>
                     <span className="mono-num">{money(b.netCentavos)}</span>
                   </div>
                 ))}
@@ -414,11 +468,17 @@ export function ShiftCloseThermalPanel({
                 <div className="thermal-line"><span>Actual Count</span><span className="mono-num">{money(doc.actualCountedCashCentavos)}</span></div>
                 <div className="thermal-line"><strong>Variance</strong><strong className="mono-num">{money(doc.signedVarianceCentavos)}</strong></div>
                 <hr />
-                <div className="thermal-line"><span>Status</span><span>{str(doc.reconciliationStatus)}</span></div>
+                <div className="thermal-line"><span>Status</span><span>{humanStatus(doc.reconciliationStatus)}</span></div>
                 {typeof doc.approvingSupervisorName === 'string' && doc.approvingSupervisorName && (
                   <div className="thermal-line"><span>Approved by</span><span>{doc.approvingSupervisorName}</span></div>
                 )}
                 <div>Reason: {str(doc.closeReason)}</div>
+                {footerNote && footerNote.trim() && (
+                  <>
+                    <hr />
+                    <div className="thermal-center receipt-footer-preview">{footerNote.trim()}</div>
+                  </>
+                )}
                 <hr />
                 <div className="thermal-center thermal-disclaimer">
                   INTERNAL NON-FISCAL SHIFT REPORT.<br />
@@ -430,160 +490,162 @@ export function ShiftCloseThermalPanel({
         })()}
       </Dialog>
 
-      <section className="panel" aria-labelledby="thermal-queue-heading">
-        <div className="panel-head">
-          <div>
-            <h2 id="thermal-queue-heading">Software Print Queue & Recovery</h2>
-            {operationalBuild && (
-              <p className="notice" role="status">
-                <strong>Software print queue only:</strong> Physical thermal printer hardware is unqualified and disabled. Use browser receipt preview / PDF for paper output; queued jobs are never marked physically printed automatically.
+      {showQueue && (
+        <section className="panel" aria-labelledby="thermal-queue-heading">
+          <div className="panel-head">
+            <div>
+              <h2 id="thermal-queue-heading">Print Queue &amp; Job Recovery</h2>
+              {operationalBuild && (
+                <p className="notice" role="status">
+                  <strong>Software print queue only:</strong> Physical thermal hardware is not verified; queued jobs are never marked physically printed automatically.
+                </p>
+              )}
+              <p className="muted">
+                Original shift-close summaries enqueue automatically on shift close. Failed jobs can be retried safely; Uncertain jobs require checking the paper tray first.
               </p>
+            </div>
+            {canTestPrint && (cfgTerminal || terminalId) && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => {
+                  const targetTerm = (cfgTerminal || terminalId || '').trim();
+                  const src = uid();
+                  submitPrint('thermal-test-print', () => ({
+                    sourceId: src,
+                    jobId: uid(),
+                    terminalId: id(targetTerm),
+                    reason: reason.trim() || '80mm printer connectivity test',
+                  }));
+                }}
+              >
+                Queue Test Print
+              </button>
             )}
-            <p className="muted">
-              Original shift-close receipts enqueue automatically on close. Failed jobs can be retried safely; Uncertain jobs require physical paper verification first.
-            </p>
           </div>
-          {canTestPrint && (cfgTerminal || terminalId) && (
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => {
-                const targetTerm = (cfgTerminal || terminalId || '').trim();
-                const src = uid();
-                submitPrint('thermal-test-print', () => ({
-                  sourceId: src,
-                  jobId: uid(),
-                  terminalId: id(targetTerm),
-                  reason: reason.trim() || '80mm printer connectivity test',
-                }));
-              }}
-            >
-              Queue Test Print
-            </button>
+
+          {canWritePrint && (
+            <div className="inline-field">
+              <label htmlFor="thermal-action-reason">Reason for retry, resolution, reprint, or test print</label>
+              <input
+                id="thermal-action-reason"
+                type="text"
+                value={reason}
+                onChange={e => setReason(e.target.value)}
+                placeholder="e.g., Loaded new 80mm paper roll / Verified paper output"
+                maxLength={160}
+              />
+            </div>
           )}
-        </div>
 
-        {canWritePrint && (
-          <div className="inline-field">
-            <label htmlFor="thermal-action-reason">Reason for retry, resolution, reprint, or test print</label>
-            <input
-              id="thermal-action-reason"
-              type="text"
-              value={reason}
-              onChange={e => setReason(e.target.value)}
-              placeholder="e.g., Loaded new 80mm paper roll / Verified paper output"
-              maxLength={160}
-            />
-          </div>
-        )}
-
-        {!canReadJobs ? (
-          <p className="muted">Permission unavailable for thermal print queue.</p>
-        ) : jobs.length === 0 ? (
-          <p className="muted">No thermal print jobs queued.</p>
-        ) : (
-          <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="thermal-queue-heading">
-            <table>
-              <thead>
-                <tr>
-                  <th>Document</th>
-                  <th>Copy</th>
-                  <th>Status</th>
-                  <th>Attempts</th>
-                  <th>Detail / Error</th>
-                  <th>Recovery Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.map(j => {
-                  const jid = String(j.jobId);
-                  const status = String(j.status ?? '');
-                  return (
-                    <tr key={jid}>
-                      <th scope="row">{str(j.documentKind)}</th>
-                      <td>{j.isReprint ? `COPY #${String(j.copyNumber)}` : 'ORIGINAL'}</td>
-                      <td>
-                        <span className={`pill status-${status.toLowerCase()}`}>{status}</span>
-                      </td>
-                      <td>{String(j.attemptCount ?? 0)}</td>
-                      <td>{str(j.lastError ?? j.resolutionNote ?? j.reason)}</td>
-                      <td>
-                        <div className="action-row">
-                          {canWritePrint && nativeAvailable && status === 'Pending' && (
-                            <button type="button" className="primary compact-btn" disabled={busy || nativeBusy} onClick={() => void printNative(j)}>
-                              {nativeBusy ? 'Dispatching…' : 'Send to native printer'}
-                            </button>
-                          )}
-                          {canWritePrint && status === 'Failed' && (
-                            <button
-                              type="button"
-                              className="primary compact-btn"
-                              disabled={busy}
-                              onClick={() => {
-                                const src = uid();
-                                submitPrint('thermal-print-job-retry', () => ({
-                                  sourceId: src,
-                                  jobId: id(jid),
-                                  reason: reason.trim() || 'Operator retried failed print',
-                                }));
-                              }}
-                            >
-                              Retry Failed
-                            </button>
-                          )}
-                          {canWritePrint && status === 'Uncertain' && (
-                            <>
+          {!canReadJobs ? (
+            <p className="muted">You do not have permission to view the print queue.</p>
+          ) : jobs.length === 0 ? (
+            <p className="muted">No print jobs queued yet.</p>
+          ) : (
+            <div className="table-scroll" role="region" tabIndex={0} aria-labelledby="thermal-queue-heading">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Document</th>
+                    <th>Copy</th>
+                    <th>Status</th>
+                    <th>Attempts</th>
+                    <th>Detail / Notes</th>
+                    <th>Recovery Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map(j => {
+                    const jid = String(j.jobId);
+                    const status = String(j.status ?? '');
+                    return (
+                      <tr key={jid}>
+                        <th scope="row">{j.documentKind === 'ShiftClose' ? 'Shift Close Summary' : j.documentKind === 'CustomerReceipt' ? 'Customer Receipt' : j.documentKind === 'TestPrint' ? 'Test Print' : str(j.documentKind)}</th>
+                        <td>{j.isReprint ? `COPY #${String(j.copyNumber)}` : 'ORIGINAL'}</td>
+                        <td>
+                          <span className={`pill status-${status.toLowerCase()}`}>{humanStatus(status)}</span>
+                        </td>
+                        <td>{String(j.attemptCount ?? 0)}</td>
+                        <td>{str(j.lastError ?? j.resolutionNote ?? j.reason)}</td>
+                        <td>
+                          <div className="action-row">
+                            {canWritePrint && nativeAvailable && status === 'Pending' && (
+                              <button type="button" className="primary compact-btn" disabled={busy || nativeBusy} onClick={() => void printNative(j)}>
+                                {nativeBusy ? 'Dispatching…' : 'Send to printer'}
+                              </button>
+                            )}
+                            {canWritePrint && status === 'Failed' && (
                               <button
                                 type="button"
                                 className="primary compact-btn"
                                 disabled={busy}
                                 onClick={() => {
                                   const src = uid();
-                                  submitPrint('thermal-print-job-resolve', () => ({
+                                  submitPrint('thermal-print-job-retry', () => ({
                                     sourceId: src,
                                     jobId: id(jid),
-                                    resolution: 'ConfirmedDelivered',
-                                    reason: reason.trim() || 'Operator confirmed paper printed',
+                                    reason: reason.trim() || 'Operator retried failed print',
                                   }));
                                 }}
                               >
-                                Confirm Printed
+                                Retry Failed
                               </button>
-                              <button
-                                type="button"
-                                className="secondary compact-btn"
-                                disabled={busy}
-                                onClick={() => {
-                                  const src = uid();
-                                  submitPrint('thermal-print-job-resolve', () => ({
-                                    sourceId: src,
-                                    jobId: id(jid),
-                                    resolution: 'ConfirmedNotPrinted',
-                                    reason: reason.trim() || 'Operator verified no paper output',
-                                  }));
-                                }}
-                              >
-                                Not Printed
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                            )}
+                            {canWritePrint && status === 'Uncertain' && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="primary compact-btn"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    const src = uid();
+                                    submitPrint('thermal-print-job-resolve', () => ({
+                                      sourceId: src,
+                                      jobId: id(jid),
+                                      resolution: 'ConfirmedDelivered',
+                                      reason: reason.trim() || 'Operator confirmed paper printed',
+                                    }));
+                                  }}
+                                >
+                                  Confirm Printed
+                                </button>
+                                <button
+                                  type="button"
+                                  className="secondary compact-btn"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    const src = uid();
+                                    submitPrint('thermal-print-job-resolve', () => ({
+                                      sourceId: src,
+                                      jobId: id(jid),
+                                      resolution: 'ConfirmedNotPrinted',
+                                      reason: reason.trim() || 'Operator verified no paper output',
+                                    }));
+                                  }}
+                                >
+                                  Not Printed
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
-      {!compact && canManagePrinter && (
+      {showPrinterConfig && (
         <section className="panel" aria-labelledby="printer-config-heading">
-          <h2 id="printer-config-heading">Terminal Thermal Printer Configuration (80mm / 58mm)</h2>
+          <h2 id="printer-config-heading">Counter Terminal Printer Setup (80mm / 58mm)</h2>
           <p className="muted">
-            Brand-independent ESC/POS binding. Automatic shift-close summary printing is mandatory and always enabled.
+            Brand-independent ESC/POS binding per counter register. Automatic shift-close summary queueing is always enabled.
           </p>
           {configs.length > 0 && (
             <div className="rows">
@@ -629,17 +691,31 @@ export function ShiftCloseThermalPanel({
               });
             }}
           >
+            {registerOptions.length > 0 ? (
+              <label>
+                Counter register
+                <select required value={cfgTerminal} onChange={e => setCfgTerminal(e.target.value)}>
+                  <option value="">Select counter register…</option>
+                  {registerOptions.map(reg => (
+                    <option key={String(reg.terminalId)} value={String(reg.terminalId)}>
+                      {typeof reg.label === 'string' && reg.label.trim() ? reg.label : 'Front Counter'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label>
+                Counter terminal reference
+                <input required value={cfgTerminal} onChange={e => setCfgTerminal(e.target.value)} placeholder="Select or enter terminal reference" />
+              </label>
+            )}
             <label>
-              Terminal ID
-              <input required value={cfgTerminal} onChange={e => setCfgTerminal(e.target.value)} placeholder="Registered terminal UUID" />
-            </label>
-            <label>
-              Transport
+              Connection type
               <select value={transportKind} onChange={e => setTransportKind(e.target.value)}>
                 <option value="BluetoothClassic">Bluetooth Classic (SPP / Android)</option>
                 <option value="WindowsQueue">Windows RAW Queue</option>
                 <option value="BluetoothLe">Bluetooth LE</option>
-                <option value="None">None (Queue Only)</option>
+                <option value="None">Browser / PDF Only (No ESC/POS Hardware)</option>
               </select>
             </label>
             <label>
@@ -658,12 +734,12 @@ export function ShiftCloseThermalPanel({
             <label>
               Paper Width
               <select value={paperWidth} onChange={e => setPaperWidth(e.target.value)}>
-                <option value="80">80mm (576 dots / 48 chars)</option>
-                <option value="58">58mm (384 dots / 32 chars)</option>
+                <option value="80">80mm (Wide counter roll · 48 chars)</option>
+                <option value="58">58mm (Compact roll · 32 chars)</option>
               </select>
             </label>
             <label>
-              Code Page
+              Character Encoding
               <select value={encoding} onChange={e => setEncoding(e.target.value)}>
                 <option value="CP437">CP437 (Standard ESC/POS)</option>
                 <option value="CP858">CP858</option>
@@ -671,7 +747,7 @@ export function ShiftCloseThermalPanel({
               </select>
             </label>
             <div className="form-actions">
-              <button type="submit" className="primary" disabled={busy}>
+              <button type="submit" className="primary" disabled={busy || !cfgTerminal}>
                 Save Printer Config
               </button>
             </div>

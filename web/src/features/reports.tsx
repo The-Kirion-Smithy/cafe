@@ -3,6 +3,8 @@ import {useState} from 'react';
 import {erp,uid,id,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {ExportBar} from '../ui/ExportBar';
+import {CurrencyBarChart,CompositionChart,TrendBarChart} from '../ui/Charts';
+import {humanPosting,humanStatus,shortCode,splitRecordDetails} from '../ui/Humanize';
 import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, StatStrip, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 
@@ -45,7 +47,23 @@ function AgingReport(c:Context){
  const rows=Array.isArray(report.data?.rows)?report.data.rows as Row[]:[];
  const selected=rows.find(r=>r.documentId===docId);
  if(!c.grant('erp','finance_read'))return null;
- return <Panel title="AP / AR aging (explicit due dates)"><p>Open document aging computed strictly from persisted explicit due dates. Documents without a due date remain in No due date and are never inferred.</p><div className="form-stack form-grid-2"><label>Ledger<select aria-label="Aging ledger" value={kind} onChange={e=>{setKind(e.target.value);setDocId('');}}><option value="AP">AP — supplier payables</option><option value="AR">AR — customer receivables</option></select></label><Input label="Aging as of" type="date" value={asOf} set={setAsOf}/></div><Freshness q={report}/>{report.current&&report.data&&<><ExportBar branch={c.branch} reportBase="aging" query={'kind='+encodeURIComponent(kind)+'&asOf='+encodeURIComponent(asOf)} hasCsv={false} allowPrint/><Table rows={[{bucket:'No explicit due date',amount:report.data.noDueDateCentavos},{bucket:'Current (not past due)',amount:report.data.currentCentavos},{bucket:'1–30 days past due',amount:report.data.days1To30Centavos},{bucket:'31–60 days past due',amount:report.data.days31To60Centavos},{bucket:'61–90 days past due',amount:report.data.days61To90Centavos},{bucket:'Over 90 days past due',amount:report.data.daysOver90Centavos},{bucket:'Total open outstanding',amount:report.data.totalOutstandingCentavos}]} cols={[['bucket','Aging bucket'],['amount','PHP',true]]}/><Table rows={rows} cols={[['partyName','Party'],['businessDate','Doc date'],['dueDate','Due date'],['daysOverdue','Days past due'],['bucket','Bucket'],['outstandingCentavos','Outstanding',true]]} action={c.grant('erp','settle_document')?r=><button type="button" className="secondary" onClick={()=>{setDocId(id(r.documentId));setDue(typeof r.dueDate==='string'?r.dueDate:'');setWhy('');}}>Set due date</button>:undefined}/><p>{str(report.data.limitation)}</p></>}
+ return <Panel title="AP / AR aging (explicit due dates)"><p>Open document aging computed strictly from persisted explicit due dates. Documents without a due date remain in No due date and are never inferred.</p><div className="form-stack form-grid-2"><label>Ledger<select aria-label="Aging ledger" value={kind} onChange={e=>{setKind(e.target.value);setDocId('');}}><option value="AP">AP — supplier payables</option><option value="AR">AR — customer receivables</option></select></label><Input label="Aging as of" type="date" value={asOf} set={setAsOf}/></div><Freshness q={report}/>{report.current&&report.data&&<>
+  <ExportBar branch={c.branch} reportBase="aging" query={'kind='+encodeURIComponent(kind)+'&asOf='+encodeURIComponent(asOf)} hasCsv={false} allowPrint/>
+  <CurrencyBarChart
+   title={`${kind==='AP'?'Supplier payables (AP)':'Customer receivables (AR)'} aging breakdown`}
+   subtitle={`Open balances as of ${asOf}`}
+   items={[
+    {label:'No due date',value:typeof report.data.noDueDateCentavos==='number'?report.data.noDueDateCentavos:0,tone:'neutral'},
+    {label:'Current',value:typeof report.data.currentCentavos==='number'?report.data.currentCentavos:0,tone:'accent'},
+    {label:'1–30 days',value:typeof report.data.days1To30Centavos==='number'?report.data.days1To30Centavos:0,tone:'primary'},
+    {label:'31–60 days',value:typeof report.data.days31To60Centavos==='number'?report.data.days31To60Centavos:0,tone:'warn'},
+    {label:'61–90 days',value:typeof report.data.days61To90Centavos==='number'?report.data.days61To90Centavos:0,tone:'warn'},
+    {label:'Over 90 days',value:typeof report.data.daysOver90Centavos==='number'?report.data.daysOver90Centavos:0,tone:'danger'},
+   ]}
+   reconciliationNote={`Total open outstanding: ${money(report.data.totalOutstandingCentavos)} (matches aging table sum).`}
+   emptyMessage={`No open ${kind} balances as of ${asOf}.`}
+  />
+  <Table rows={[{bucket:'No explicit due date',amount:report.data.noDueDateCentavos},{bucket:'Current (not past due)',amount:report.data.currentCentavos},{bucket:'1–30 days past due',amount:report.data.days1To30Centavos},{bucket:'31–60 days past due',amount:report.data.days31To60Centavos},{bucket:'61–90 days past due',amount:report.data.days61To90Centavos},{bucket:'Over 90 days past due',amount:report.data.daysOver90Centavos},{bucket:'Total open outstanding',amount:report.data.totalOutstandingCentavos}]} cols={[['bucket','Aging bucket'],['amount','PHP',true]]}/><Table rows={rows} cols={[['partyName','Party'],['businessDate','Doc date'],['dueDate','Due date'],['daysOverdue','Days past due'],['bucket','Bucket'],['outstandingCentavos','Outstanding',true]]} action={c.grant('erp','settle_document')?r=><button type="button" className="secondary" onClick={()=>{setDocId(id(r.documentId));setDue(typeof r.dueDate==='string'?r.dueDate:'');setWhy('');}}>Set due date</button>:undefined}/><p>{str(report.data.limitation)}</p></>}
  {selected&&c.grant('erp','settle_document')&&<div className="form-stack"><h3>Set explicit due date · {str(selected.partyName)}</h3><Input label="Explicit due date" type="date" value={due} set={setDue}/><Input label="Terms / reason" value={why} set={setWhy}/><Btn disabled={c.busy||!due||!why.trim()} onClick={()=>c.run(()=>erp('document-due-date',{revisionId:uid(),documentId:id(selected.documentId),expectedRevisionId:typeof selected.dueDateRevisionId==='string'?id(selected.dueDateRevisionId):null,dueDate:due,reason:why.trim()}))}>Save due date revision</Btn></div>}</Panel>;
 }
 
@@ -57,7 +75,28 @@ function HistoricalProfitability(c:Context){
  const [from,setFrom]=useState(range.from),[through,setThrough]=useState(range.today);
  const summary=useRead<Row>(c,'erp',from&&through&&from<=through?'historical-profitability?from='+from+'&through='+through:'','stock_read');
  if(!c.grant('erp','stock_read')||!c.grant('sales','report.read'))return null;
- return <Panel title="Historical order margin summary"><p className="muted">Summary of original bills versus stock consumption and linked return costs across the selected date range.</p><div className="form-stack form-grid-2"><Input label="Profitability from" type="date" value={from} set={setFrom}/><Input label="Profitability through" type="date" value={through} set={setThrough}/></div>{from&&through&&from>through&&<p role="alert">Start date is after end date.</p>}<Freshness q={summary}/>{summary.current&&summary.data&&<><p role={summary.data.coverageStatus==='complete_period_evidence'?'status':'alert'}>{reportStatusLabel(summary.data.coverageStatus)} · {str(summary.data.completeOrderCount)} complete of {str(summary.data.totalOrderCount)} orders ({str(summary.data.incompleteOrderCount)} incomplete).</p><ExportBar branch={c.branch} reportBase="historical-profitability" query={'from='+encodeURIComponent(from)+'&through='+encodeURIComponent(through)} hasCsv={false} allowPrint/><Table rows={[{measure:'Complete-evidence original bills',amount:summary.data.completeOriginalBillCentavos},{measure:'Complete-evidence consumed cost',amount:summary.data.completeConsumedCostCentavos},{measure:'Complete-evidence returned cost',amount:summary.data.completeReturnedCostCentavos},{measure:'Complete-evidence net inventory cost',amount:summary.data.completeNetInventoryCostCentavos},{measure:'Complete-evidence bill minus inventory cost',amount:summary.data.completeBillMinusInventoryCostCentavos},{measure:'Full-period bill minus inventory cost (unknown if incomplete)',amount:summary.data.fullPeriodBillMinusInventoryCostCentavos}]} cols={[["measure","Historical measure"],["amount","PHP",true]]}/><p className="muted">{str(summary.data.limitation)}</p></>}</Panel>;
+ return <Panel title="Historical order margin summary"><p className="muted">Summary of original bills versus stock consumption and linked return costs across the selected date range.</p><div className="form-stack form-grid-2"><Input label="Profitability from" type="date" value={from} set={setFrom}/><Input label="Profitability through" type="date" value={through} set={setThrough}/></div>{from&&through&&from>through&&<p role="alert">Start date is after end date.</p>}<Freshness q={summary}/>{summary.current&&summary.data&&<>
+  <p role={summary.data.coverageStatus==='complete_period_evidence'?'status':'alert'}>{reportStatusLabel(summary.data.coverageStatus)} · {str(summary.data.completeOrderCount)} complete of {str(summary.data.totalOrderCount)} orders ({str(summary.data.incompleteOrderCount)} incomplete).</p>
+  <ExportBar branch={c.branch} reportBase="historical-profitability" query={'from='+encodeURIComponent(from)+'&through='+encodeURIComponent(through)} hasCsv={false} allowPrint/>
+  {summary.data.coverageStatus==='complete_period_evidence'?(
+   <CurrencyBarChart
+    title="Order billing vs inventory cost"
+    subtitle={`${from} through ${through} · Complete cost evidence`}
+    items={[
+     {label:'Original bills',value:typeof summary.data.completeOriginalBillCentavos==='number'?summary.data.completeOriginalBillCentavos:0,tone:'primary'},
+     {label:'Consumed cost',value:typeof summary.data.completeConsumedCostCentavos==='number'?summary.data.completeConsumedCostCentavos:0,tone:'warn'},
+     {label:'Net inventory cost',value:typeof summary.data.completeNetInventoryCostCentavos==='number'?summary.data.completeNetInventoryCostCentavos:0,tone:'neutral'},
+     {label:'Bill minus cost',value:typeof summary.data.completeBillMinusInventoryCostCentavos==='number'?summary.data.completeBillMinusInventoryCostCentavos:0,tone:'accent'},
+    ]}
+    reconciliationNote="All values match the complete-evidence margin table below."
+   />
+  ):(
+   <div className="notice compact-notice" role="status" style={{marginBottom:'12px'}}>
+    <strong>Chart withheld — incomplete historical cost evidence</strong>
+    <span>{str(summary.data.incompleteOrderCount)} orders are missing complete stock cost linkage, so margin charting is suppressed to prevent misleading totals.</span>
+   </div>
+  )}
+  <Table rows={[{measure:'Complete-evidence original bills',amount:summary.data.completeOriginalBillCentavos},{measure:'Complete-evidence consumed cost',amount:summary.data.completeConsumedCostCentavos},{measure:'Complete-evidence returned cost',amount:summary.data.completeReturnedCostCentavos},{measure:'Complete-evidence net inventory cost',amount:summary.data.completeNetInventoryCostCentavos},{measure:'Complete-evidence bill minus inventory cost',amount:summary.data.completeBillMinusInventoryCostCentavos},{measure:'Full-period bill minus inventory cost (unknown if incomplete)',amount:summary.data.fullPeriodBillMinusInventoryCostCentavos}]} cols={[["measure","Historical measure"],["amount","PHP",true]]}/><p className="muted">{str(summary.data.limitation)}</p></>}</Panel>;
 }
 
 
@@ -68,7 +107,28 @@ function IncomeStatement(c:Context){
  const report=useRead<Row>(c,'erp',valid?'income-statement?from='+from+'&through='+through:'','journal_read');
  const rows=Array.isArray(report.data?.accounts)?report.data.accounts as Row[]:[];
  if(!report.allowed&&!c.grant('erp','journal_read'))return null;
- return <Panel title="Posted income statement"><div className="form-stack form-grid-2"><Input label="Income statement from" type="date" value={from} set={setFrom}/><Input label="Income statement through" type="date" value={through} set={setThrough}/></div>{from&&through&&from>through&&<p role="alert">Start date is after end date.</p>}<Freshness q={report}/>{report.current&&report.data&&<><p role={report.data.status==='classification_incomplete'?'alert':'status'}>{reportStatusLabel(report.data.status)} · unclassified movement accounts: {str(report.data.unclassifiedMovementAccountCount)}.</p><ExportBar branch={c.branch} reportBase="income-statement" query={'from='+encodeURIComponent(from)+'&through='+encodeURIComponent(through)} allowPrint/><Table rows={[{measure:'Classified income',amount:report.data.totalIncomeCentavos},{measure:'Classified cost of goods',amount:report.data.totalCostOfGoodsCentavos},{measure:'Classified gross margin (unknown when incomplete)',amount:report.data.grossMarginCentavos},{measure:'Classified operating expenses',amount:report.data.totalOperatingExpenseCentavos},{measure:'Classified net operating result (unknown when incomplete)',amount:report.data.netOperatingResultCentavos}]} cols={[["measure","Posted period measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["section","Statement section"],["active","Active"],["movementDebitCentavos","Debit",true],["movementCreditCentavos","Credit",true],["sectionAmountCentavos","Section amount",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
+ return <Panel title="Posted income statement"><div className="form-stack form-grid-2"><Input label="Income statement from" type="date" value={from} set={setFrom}/><Input label="Income statement through" type="date" value={through} set={setThrough}/></div>{from&&through&&from>through&&<p role="alert">Start date is after end date.</p>}<Freshness q={report}/>{report.current&&report.data&&<>
+  <p role={report.data.status==='classification_incomplete'?'alert':'status'}>{reportStatusLabel(report.data.status)} · unclassified movement accounts: {str(report.data.unclassifiedMovementAccountCount)}.</p>
+  <ExportBar branch={c.branch} reportBase="income-statement" query={'from='+encodeURIComponent(from)+'&through='+encodeURIComponent(through)} allowPrint/>
+  {report.data.status!=='classification_incomplete'?(
+   <CurrencyBarChart
+    title="Income vs cost & operating expense"
+    subtitle={`${from} through ${through}`}
+    items={[
+     {label:'Classified income',value:typeof report.data.totalIncomeCentavos==='number'?report.data.totalIncomeCentavos:0,tone:'primary'},
+     {label:'Cost of goods',value:typeof report.data.totalCostOfGoodsCentavos==='number'?report.data.totalCostOfGoodsCentavos:0,tone:'warn'},
+     {label:'Operating expenses',value:typeof report.data.totalOperatingExpenseCentavos==='number'?report.data.totalOperatingExpenseCentavos:0,tone:'neutral'},
+     {label:'Net operating result',value:typeof report.data.netOperatingResultCentavos==='number'?report.data.netOperatingResultCentavos:0,tone:(typeof report.data.netOperatingResultCentavos==='number'&&report.data.netOperatingResultCentavos<0)?'danger':'accent'},
+    ]}
+    reconciliationNote="Derived directly from posted income statement totals below."
+   />
+  ):(
+   <div className="notice compact-notice" role="status" style={{marginBottom:'12px'}}>
+    <strong>Chart withheld — unclassified accounts present</strong>
+    <span>Assign statement classifications to all active movement accounts before charting operating margin.</span>
+   </div>
+  )}
+  <Table rows={[{measure:'Classified income',amount:report.data.totalIncomeCentavos},{measure:'Classified cost of goods',amount:report.data.totalCostOfGoodsCentavos},{measure:'Classified gross margin (unknown when incomplete)',amount:report.data.grossMarginCentavos},{measure:'Classified operating expenses',amount:report.data.totalOperatingExpenseCentavos},{measure:'Classified net operating result (unknown when incomplete)',amount:report.data.netOperatingResultCentavos}]} cols={[["measure","Posted period measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["section","Statement section"],["active","Active"],["movementDebitCentavos","Debit",true],["movementCreditCentavos","Credit",true],["sectionAmountCentavos","Section amount",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
 }
 
 
@@ -76,7 +136,29 @@ function FinancialPosition(c:Context){
  const [asOf,setAsOf]=useState(()=>manilaRange().today);const report=useRead<Row>(c,'erp',asOf?'financial-position?asOf='+asOf:'','journal_read');
  const rows=Array.isArray(report.data?.accounts)?report.data.accounts as Row[]:[];
  if(!report.allowed&&!c.grant('erp','journal_read'))return null;
- return <Panel title="Posted financial position"><div className="form-stack"><Input label="Financial position as of" type="date" value={asOf} set={setAsOf}/></div><Freshness q={report}/><p className="muted">Complete posted branch chart through the selected business date. Accumulated posted income/expenses remain separate from posted equity.</p>{report.current&&report.data&&<><p role={report.data.status==='classification_incomplete'?'alert':'status'}>{reportStatusLabel(report.data.status)} · unclassified accounts with balances: {str(report.data.unclassifiedBalanceAccountCount)}.</p><ExportBar branch={c.branch} reportBase="financial-position" query={'asOf='+encodeURIComponent(asOf)} allowPrint/><Table rows={[{measure:'Classified assets',amount:report.data.classifiedAssetCentavos},{measure:'Classified liabilities',amount:report.data.classifiedLiabilityCentavos},{measure:'Classified posted equity',amount:report.data.classifiedEquityCentavos},{measure:'Classified accumulated posted result',amount:report.data.classifiedAccumulatedResultCentavos},{measure:'Accounting equation difference (unknown when incomplete)',amount:report.data.accountingEquationDifferenceCentavos}]} cols={[["measure","Complete posted measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["group","Statement group"],["active","Active"],["signedDebitBalanceCentavos","Signed debit balance",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
+ return <Panel title="Posted financial position"><div className="form-stack"><Input label="Financial position as of" type="date" value={asOf} set={setAsOf}/></div><Freshness q={report}/><p className="muted">Complete posted branch chart through the selected business date. Accumulated posted income/expenses remain separate from posted equity.</p>{report.current&&report.data&&<>
+  <p role={report.data.status==='classification_incomplete'?'alert':'status'}>{reportStatusLabel(report.data.status)} · unclassified accounts with balances: {str(report.data.unclassifiedBalanceAccountCount)}.</p>
+  <ExportBar branch={c.branch} reportBase="financial-position" query={'asOf='+encodeURIComponent(asOf)} allowPrint/>
+  {report.data.status!=='classification_incomplete'?(
+   <CompositionChart
+    title="Assets, liabilities & equity composition"
+    subtitle={`As of ${asOf}`}
+    segments={[
+     {label:'Classified assets',value:typeof report.data.classifiedAssetCentavos==='number'?Math.max(0,report.data.classifiedAssetCentavos):0,color:'#1a4332'},
+     {label:'Classified liabilities',value:typeof report.data.classifiedLiabilityCentavos==='number'?Math.max(0,report.data.classifiedLiabilityCentavos):0,color:'#b45309'},
+     {label:'Posted equity',value:typeof report.data.classifiedEquityCentavos==='number'?Math.max(0,report.data.classifiedEquityCentavos):0,color:'#4b5563'},
+     {label:'Accumulated result',value:typeof report.data.classifiedAccumulatedResultCentavos==='number'?Math.max(0,report.data.classifiedAccumulatedResultCentavos):0,color:'#15803d'},
+    ]}
+    totalLabel="Total classified balance sheet bases"
+    reconciliationNote="Positive classified totals shown; review exact signed figures in table below."
+   />
+  ):(
+   <div className="notice compact-notice" role="status" style={{marginBottom:'12px'}}>
+    <strong>Chart withheld — unclassified balance accounts</strong>
+    <span>Classify all balance-carrying accounts to visualize asset/liability/equity composition.</span>
+   </div>
+  )}
+  <Table rows={[{measure:'Classified assets',amount:report.data.classifiedAssetCentavos},{measure:'Classified liabilities',amount:report.data.classifiedLiabilityCentavos},{measure:'Classified posted equity',amount:report.data.classifiedEquityCentavos},{measure:'Classified accumulated posted result',amount:report.data.classifiedAccumulatedResultCentavos},{measure:'Accounting equation difference (unknown when incomplete)',amount:report.data.accountingEquationDifferenceCentavos}]} cols={[["measure","Complete posted measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["group","Statement group"],["active","Active"],["signedDebitBalanceCentavos","Signed debit balance",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
 }
 
 
@@ -107,8 +189,38 @@ export function ErpReports(c:Context){
  const currentJournal=journalDetail.current&&journalDetail.data?.header.journalId===journal?journalDetail.data:undefined;
  function changeReport(value:string){setSelected(value);setOffset(0);setSearch('');setKind('All');setFrom('');setTo('');setDetail(null);setJournal('');}
  const recordsScreen=<div className="thermal-stack"><Panel title="Inventory and financial records"><p className="muted">Authoritative branch records, paginated. Refresh before financial decisions.</p><div className="form-stack form-grid-2"><label>Report<select aria-label="Report" value={report?.id??''} onChange={e=>changeReport(e.target.value)}>{available.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label><Input label="Search current page" value={search} set={setSearch}/>{report?.id==='documents'&&<label>Document type<select aria-label="Document type" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>AP</option><option>AR</option></select></label>}{report?.id==='purchase-orders'&&<label>Receiving progress<select aria-label="Receiving progress" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>Awaiting delivery</option><option>Partially received</option><option>Fully received</option><option>Unknown</option></select></label>}{dateFilter&&<><Input label={report?.id==='allocations'?'From actual paid date':'From business date'} type="date" value={from} set={setFrom}/><Input label={report?.id==='allocations'?'Through actual paid date':'Through business date'} type="date" value={to} set={setTo}/></>}</div><MoreRecords label="Report ingredient names" q={items}/><MoreRecords label="Report location names" q={locations}/><MoreRecords label="Report party names" q={parties}/><MoreRecords label="Report accounts" q={accounts}/>{from&&to&&from>to&&<p role="alert">Start date is after end date.</p>}<Freshness q={{...rows,data:pageRows}}/>{pageRows&&report?<><div className="report-summary"><strong>{visible.length} displayed of {pageRows.length} returned records</strong>{report.id==='stock'&&<span>Displayed carrying value {money(sum('valueCentavos'))}</span>}{report.id==='documents'&&<><span>Displayed AP outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AP')))}</span><span>Displayed AR outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AR')))}</span></>}{report.id==='purchase-orders'&&<><span>Displayed agreed order value {money(sum('totalCentavos'))}</span><span>Displayed received value {money(sum('receivedCentavos'))}</span><span>Displayed unreceived order value {money(sum('unreceivedCentavos'))}</span></>}{report.id==='supplier-invoices'&&<span>Displayed supplier outstanding {money(sum('outstandingCentavos'))}</span>}</div><Table rows={visible} cols={report.cols} displayCell={stockCells(items.data,report.id==='stock'?['onHand','reserved','allocated','available']:report.id==='movements'?['quantityDelta','reservedDelta']:['purchase-requests','purchase-orders','receiving-reports','supplier-returns'].includes(report.id)?['quantity','orderedQuantity','receivedQuantity','remainingQuantity']:[])} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setDetail(r);setJournal(typeof r.journalId==='string'&&c.grant('erp','journal_read')?id(r.journalId):'');}}>View record</button>}/><div className="panel-head"><button type="button" className="secondary" disabled={offset===0} onClick={()=>{setOffset(x=>Math.max(0,x-pageSize));setDetail(null);setJournal('');}}>Previous page</button><span>Page {offset/pageSize+1}</span><button type="button" className="secondary" disabled={pageRows.length<pageSize} onClick={()=>{setOffset(x=>x+pageSize);setDetail(null);setJournal('');}}>Next page</button></div></>:<Loading q={rows}/>}</Panel>
-   {detail&&report&&c.grant('erp',report.grant)&&pageRows&&<Panel title="Record detail"><button type="button" className="secondary" onClick={()=>{setDetail(null);setJournal('');}}>Close record detail</button><dl className="report-detail">{Object.entries(detail).filter(([,v])=>v===null||['string','number','boolean'].includes(typeof v)).map(([k,v])=><div key={k}><dt>{k.replace(/([A-Z])/g,' $1')}</dt><dd>{k.endsWith('Centavos')?money(v):str(v)}</dd></div>)}</dl></Panel>}
-   {journal&&journalDetail.allowed&&<Panel title="Posted journal detail"><Freshness q={journalDetail}/>{currentJournal?<><p>{str(currentJournal.header.postingType)} · {str(currentJournal.header.businessDate)}</p><p>Source {str(currentJournal.header.sourceId)} · Subject {str(currentJournal.header.subjectId)}</p>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??r.accountId}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>;
+   {detail&&report&&c.grant('erp',report.grant)&&pageRows&&(()=>{
+    const split=splitRecordDetails(detail);
+    return (
+     <Panel title="Record detail">
+      <button type="button" className="secondary" onClick={()=>{setDetail(null);setJournal('');}}>Close record detail</button>
+      {split.business.length>0&&(
+       <dl className="report-detail">
+        {split.business.map(entry=>(
+         <div key={entry.key}>
+          <dt>{entry.label}</dt>
+          <dd>{entry.value}</dd>
+         </div>
+        ))}
+       </dl>
+      )}
+      {split.audit.length>0&&(
+       <details className="audit-disclosure" style={{marginTop:'12px'}}>
+        <summary>Technical &amp; audit references ({split.audit.length})</summary>
+        <dl className="report-detail" style={{marginTop:'10px'}}>
+         {split.audit.map(entry=>(
+          <div key={entry.key}>
+           <dt>{entry.label}</dt>
+           <dd className="mono-num">{entry.value}</dd>
+          </div>
+         ))}
+        </dl>
+       </details>
+      )}
+     </Panel>
+    );
+   })()}
+   {journal&&journalDetail.allowed&&<Panel title={`Posted journal detail · ${shortCode(journal)}`}><Freshness q={journalDetail}/>{currentJournal?<><p><strong>{humanPosting(currentJournal.header.postingType)}</strong> · {str(currentJournal.header.businessDate)}</p><details className="audit-disclosure" style={{marginBottom:'10px'}}><summary>Technical &amp; audit references</summary><dl className="report-detail" style={{marginTop:'8px'}}><div><dt>Journal ID</dt><dd className="mono-num">{journal}</dd></div><div><dt>Source reference</dt><dd className="mono-num">{str(currentJournal.header.sourceId)}</dd></div><div><dt>Subject reference</dt><dd className="mono-num">{str(currentJournal.header.subjectId)}</dd></div></dl></details>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??shortCode(r.accountId)}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>;
 
  const categories:SubnavCategory[]=[
   {
@@ -171,13 +283,43 @@ export function ErpReports(c:Context){
 
 function LedgerReconciliation(c:Context){
  const ledger=useRead<Row>(c,'erp','ledger-reconciliation','journal_read');
+ const salesReport=useRead<{closedShifts:Row[]}>(c,'sales',c.grant('sales','report.read')?'report':'','report.read');
  const value=ledger.data;
  const safe=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x);
  const controls=value&&Array.isArray(value.controls)?value.controls as Row[]:[];
  const compare=(a:unknown,b:unknown)=>safe(a)&&safe(b)&&Number.isSafeInteger(a-b)?a-b:null;
  const stockDifference=safe(value?.stockMovementDifferenceCentavos)?value.stockMovementDifferenceCentavos:compare(value?.stockValueCentavos,value?.stockMovementValueCentavos);
  const inventoryDifference=compare(value?.stockValueCentavos,value?.currentInventoryLedgerCentavos);
- return <>{ledger.allowed&&<Panel title="Current ledger reconciliation"><p>All-posted current branch snapshot, not an arbitrary historical valuation. Historical inventory account changes, shared AP/AR accounts and missing lineage require review; a balanced journal alone does not establish control reconciliation.</p><Freshness q={ledger}/>{value?<><Table rows={[{measure:'Stock carrying value',amount:value.stockValueCentavos},{measure:'Stock movement value',amount:value.stockMovementValueCentavos},{measure:'Stock-to-movement difference',amount:stockDifference},{measure:'Current inventory account',amount:value.currentInventoryLedgerCentavos},{measure:'Current account difference',amount:inventoryDifference}]} cols={[['measure','Measure'],['amount','PHP',true]]}/><p>Stock key mismatches: {str(value.stockKeyMismatches)} · Historical inventory accounts: {str(value.historicalInventoryAccountCount)} · Unlinked documents: {str(value.unlinkedDocumentCount)} · Applied drawer movements without posted journal: {str(value.unpostedDrawerMovementCount)}</p><p>Inventory control status: {projectionLabel(value.inventoryStatus)} · Historical mapping mismatch: {str(value.historicalInventoryMappingMismatch)} · Control mismatches: {str(value.controlMismatchCount)} · Document allocation mismatches: {str(value.documentAllocationMismatchCount)} · Historical stock journal mismatches: {str(value.historicalStockJournalMismatchCount)} · Allocation journal mismatches: {str(value.allocationJournalMismatchCount)}</p><p role={value.hasFinancialReconciliationExceptions===true?'alert':'status'}>{value.hasFinancialReconciliationExceptions===true?'Server reports financial reconciliation exceptions — review required':value.hasFinancialReconciliationExceptions===false?'No detected exceptions in the current reconciliation projection (not complete financial assurance)':'Complete exception status unavailable'}</p><h3>AP and AR controls</h3><Table rows={controls.map(r=>({...r,difference:r.sharedControlAccount===true?null:safe(r.differenceCentavos)?r.differenceCentavos:compare(r.outstandingCentavos,r.ledgerCentavos),finding:typeof r.status==='string'?projectionLabel(r.status):r.sharedControlAccount===true?'Shared control account — review separately':compare(r.outstandingCentavos,r.ledgerCentavos)===0?'Display comparison matches; server status unavailable':'Review required'}))} cols={[['kind','Type'],['code','Account'],['outstandingCentavos','Outstanding',true],['ledgerCentavos','Ledger',true],['difference','Difference',true],['finding','Finding']]}/><p role={value.stockKeyMismatches===0&&stockDifference===0?'status':'alert'}>{value.stockKeyMismatches===0&&stockDifference===0?'Stock balances match movement value and quantities':'Stock movement reconciliation requires review'}</p></>:<Loading q={ledger}/>}</Panel>}</>;
+ const closedShifts=Array.isArray(salesReport.data?.closedShifts)?salesReport.data.closedShifts:[];
+ const shiftTrend=closedShifts.slice(-8).map(r=>({
+  label:str(r.businessDate).slice(5)||shortCode(r.shiftId),
+  primaryValue:typeof r.actualCentavos==='number'?r.actualCentavos:0,
+  secondaryValue:typeof r.expectedCentavos==='number'?r.expectedCentavos:0,
+  tooltip:`${str(r.businessDate)} · Counted ${money(r.actualCentavos)} vs Expected ${money(r.expectedCentavos)}`,
+ }));
+ return <>{ledger.allowed&&<Panel title="Current ledger reconciliation"><p>All-posted current branch snapshot, not an arbitrary historical valuation. Historical inventory account changes, shared AP/AR accounts and missing lineage require review; a balanced journal alone does not establish control reconciliation.</p><Freshness q={ledger}/>{value?<>
+  <div className="chart-grid-2" style={{marginBottom:'14px'}}>
+   <CurrencyBarChart
+    title="Inventory value vs ledger balance"
+    subtitle="Snapshot across stock valuation, cumulative movements, and posted inventory account"
+    items={[
+     {label:'Stock carrying value',value:safe(value.stockValueCentavos)?value.stockValueCentavos:0,tone:'primary'},
+     {label:'Stock movement value',value:safe(value.stockMovementValueCentavos)?value.stockMovementValueCentavos:0,tone:'accent'},
+     {label:'Inventory account',value:safe(value.currentInventoryLedgerCentavos)?value.currentInventoryLedgerCentavos:0,tone:'neutral'},
+    ]}
+    reconciliationNote={`Stock-to-movement diff ${money(stockDifference)} · Account diff ${money(inventoryDifference)}.`}
+   />
+   {c.grant('sales','report.read')&&(
+    <TrendBarChart
+     title="Closed-shift cash reconciliation trend"
+     subtitle="Counted cash (green) vs expected drawer cash (stone) for recent closed shifts"
+     points={shiftTrend}
+     reconciliationNote={`Showing latest ${shiftTrend.length} of ${closedShifts.length} closed shifts.`}
+     emptyMessage="Close a counter shift to plot drawer cash trends."
+    />
+   )}
+  </div>
+  <Table rows={[{measure:'Stock carrying value',amount:value.stockValueCentavos},{measure:'Stock movement value',amount:value.stockMovementValueCentavos},{measure:'Stock-to-movement difference',amount:stockDifference},{measure:'Current inventory account',amount:value.currentInventoryLedgerCentavos},{measure:'Current account difference',amount:inventoryDifference}]} cols={[['measure','Measure'],['amount','PHP',true]]}/><p>Stock key mismatches: {str(value.stockKeyMismatches)} · Historical inventory accounts: {str(value.historicalInventoryAccountCount)} · Unlinked documents: {str(value.unlinkedDocumentCount)} · Applied drawer movements without posted journal: {str(value.unpostedDrawerMovementCount)}</p><p>Inventory control status: {projectionLabel(value.inventoryStatus)} · Historical mapping mismatch: {str(value.historicalInventoryMappingMismatch)} · Control mismatches: {str(value.controlMismatchCount)} · Document allocation mismatches: {str(value.documentAllocationMismatchCount)} · Historical stock journal mismatches: {str(value.historicalStockJournalMismatchCount)} · Allocation journal mismatches: {str(value.allocationJournalMismatchCount)}</p><p role={value.hasFinancialReconciliationExceptions===true?'alert':'status'}>{value.hasFinancialReconciliationExceptions===true?'Server reports financial reconciliation exceptions — review required':value.hasFinancialReconciliationExceptions===false?'No detected exceptions in the current reconciliation projection (not complete financial assurance)':'Complete exception status unavailable'}</p><h3>AP and AR controls</h3><Table rows={controls.map(r=>({...r,difference:r.sharedControlAccount===true?null:safe(r.differenceCentavos)?r.differenceCentavos:compare(r.outstandingCentavos,r.ledgerCentavos),finding:typeof r.status==='string'?projectionLabel(r.status):r.sharedControlAccount===true?'Shared control account — review separately':compare(r.outstandingCentavos,r.ledgerCentavos)===0?'Display comparison matches; server status unavailable':'Review required'}))} cols={[['kind','Type'],['code','Account'],['outstandingCentavos','Outstanding',true],['ledgerCentavos','Ledger',true],['difference','Difference',true],['finding','Finding']]}/><p role={value.stockKeyMismatches===0&&stockDifference===0?'status':'alert'}>{value.stockKeyMismatches===0&&stockDifference===0?'Stock balances match movement value and quantities':'Stock movement reconciliation requires review'}</p></>:<Loading q={ledger}/>}</Panel>}</>;
 }
 
 

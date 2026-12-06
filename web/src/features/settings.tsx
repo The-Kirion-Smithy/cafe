@@ -1,0 +1,407 @@
+import {useEffect,useMemo,useState} from 'react';
+import {businessEnabled as qualification} from '../qualification-mode';
+import {erp,uid,id,money,type Row} from '../qualification-api';
+import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import {ShiftCloseThermalPanel} from '../ui/PrintControls';
+import {humanActionName,humanStatus,parsePolicyValue,shortCode} from '../ui/Humanize';
+import {Btn,EmptyState,Freshness,Input,Loading,Panel,Table,registerName,str,useRead,type Context} from '../qualification-shared';
+
+const DEFAULT_FOOTER='Internal Non-Fiscal Acknowledgment · Thank you for visiting';
+
+function formatPolicyJson(jsonStr:unknown):string{
+ const p=parsePolicyValue(jsonStr);
+ if(p.kind==='boolean')return p.boolVal?'Enabled':'Disabled';
+ return p.raw;
+}
+
+const OPERATIONAL_POLICIES:{key:string;label:string;unit:string;description:string;kind:'number'|'bool';min?:number;max?:number}[]=[
+ {key:'kitchen_prep_warning_minutes',label:'Kitchen prep warning threshold',unit:'minutes',description:'Flags tickets waiting longer than this threshold on the Kitchen Board.',kind:'number',min:1,max:120},
+ {key:'booking_default_deposit_percent',label:'Default booking deposit',unit:'%',description:'Suggested advance deposit percentage for new catering or event bookings.',kind:'number',min:0,max:100},
+ {key:'lot_expiry_warning_days',label:'Stock lot expiry alert window',unit:'days',description:'Highlights expiring inventory batches ahead of expiry.',kind:'number',min:1,max:365},
+ {key:'require_table_for_dine_in_draft',label:'Require table label for dine-in drafts',unit:'true/false',description:'Reminds cashiers to assign a dining table before parking dine-in carts.',kind:'bool'},
+];
+
+const DESTS=new Set(['receipts','printers','policies']);
+
+export function SettingsWorkspace(c:Context){
+ const activeDest=DESTS.has(c.subRoute??'')?(c.subRoute as 'receipts'|'printers'|'policies'):'receipts';
+
+ const policies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read',true);
+ const policyHistory=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policy-history?limit=25&offset=0':'','stock_read',true);
+ const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
+ const registers=useRead<Row[]>(c,'sales','registers','shift.read',false);
+
+ const activeFooterRow=useMemo(
+  ()=>(policies.data??[]).find(r=>r.policyKey==='receipt_footer_note'),
+  [policies.data],
+ );
+ const savedFooter=useMemo(()=>{
+  if(!activeFooterRow)return '';
+  return parsePolicyValue(activeFooterRow.effectiveValueJson).raw;
+ },[activeFooterRow]);
+
+ const [footerDraft,setFooterDraft]=useState('');
+ const [footerReason,setFooterReason]=useState('Update branch receipt footer');
+ const [previewTemplate,setPreviewTemplate]=useState<'customer'|'shift'>('customer');
+ const [sandboxSubtitle,setSandboxSubtitle]=useState('');
+ const [sandboxShowSplit,setSandboxShowSplit]=useState(true);
+
+ const [selectedTerminalId,setSelectedTerminalId]=useState('');
+ const [widthDraft,setWidthDraft]=useState<'58'|'80'>('58');
+
+ const [policyKey,setPolicyKey]=useState(OPERATIONAL_POLICIES[0].key);
+ const [policyVal,setPolicyVal]=useState('15');
+ const [policyEnabled,setPolicyEnabled]=useState(true);
+ const [policyReason,setPolicyReason]=useState('Branch operational adjustment');
+
+ useEffect(()=>{
+  setFooterDraft(savedFooter);
+ },[savedFooter]);
+
+ const regTerminals=useMemo(()=>{
+  const map=new Map<string,{terminalId:string;label:string;config?:Row}>();
+  for(const r of registers.data??[]){
+   const tid=str(r.terminalId);
+   if(!tid)continue;
+   map.set(tid,{terminalId:tid,label:registerName(r)});
+  }
+  for(const cfg of printerConfigs.data??[]){
+   const tid=str(cfg.terminalId);
+   if(!tid)continue;
+   const prev=map.get(tid);
+   map.set(tid,{terminalId:tid,label:(prev?.label??str(cfg.deviceName))||shortCode(tid,'POS-'),config:cfg});
+  }
+  return [...map.values()];
+ },[registers.data,printerConfigs.data]);
+
+ useEffect(()=>{
+  if(!selectedTerminalId&&regTerminals.length>0){
+   setSelectedTerminalId(regTerminals[0].terminalId);
+  }
+ },[selectedTerminalId,regTerminals]);
+
+ const selectedPrinter=regTerminals.find(t=>t.terminalId===selectedTerminalId)?.config;
+ useEffect(()=>{
+  if(selectedPrinter){
+   setWidthDraft(Number(selectedPrinter.paperWidthMm)===80?'80':'58');
+  }
+ },[selectedPrinter?.terminalId,selectedPrinter?.paperWidthMm]);
+
+ const canEditPolicies=c.grant('erp','stock_setup');
+ const canManagePrinter=c.grant('sales','register.manage');
+
+ const navCategories:SubnavCategory[]=[
+  {id:'receipts',label:'Workspace Settings',items:[
+   {id:'receipts',label:'Receipts & layout'},
+   {id:'printers',label:'Terminal printers & queue'},
+   {id:'policies',label:'Branch operational policies'},
+  ]},
+ ];
+
+ const selectDest=(dest:string)=>{
+  window.location.hash=dest==='receipts'?'#/settings':'#/settings/'+dest;
+ };
+
+ function saveFooter(nextFooter:string,reasonText:string){
+  if(!canEditPolicies)return;
+  c.run(()=>erp('branch-policy',{
+   revisionId:uid(),
+   expectedRevisionId:typeof activeFooterRow?.revisionId==='string'?id(activeFooterRow.revisionId):null,
+   policyKey:'receipt_footer_note',
+   valueJson:JSON.stringify(nextFooter.trim()),
+   reason:reasonText.trim()||'Update receipt footer',
+  }),{title:'Receipt footer update'});
+ }
+
+ function savePaperWidth(nextMm:'58'|'80'){
+  if(!selectedTerminalId||!canManagePrinter)return;
+  const existing=selectedPrinter;
+  const is80=nextMm==='80';
+  c.run(()=>erp('printer-config',{
+   terminalId:id(selectedTerminalId),
+   transportKind:str(existing?.transportKind)||'EscPosTcp',
+   deviceName:str(existing?.deviceName)||'Front Counter Printer',
+   deviceAddress:str(existing?.deviceAddress)||'192.168.1.50:9100',
+   paperWidthMm:is80?80:58,
+   dotWidth:is80?576:384,
+   charsPerLine:is80?48:32,
+   encoding:str(existing?.encoding)||'UTF-8',
+   autoPrintShiftClose:true,
+  }),{title:`Printer width set to ${nextMm}mm`});
+ }
+
+ const activeFooterDisplay=(footerDraft||savedFooter||DEFAULT_FOOTER).trim();
+ const footerRows=(policyHistory.data??[]).filter(r=>r.policyKey==='receipt_footer_note');
+ const opPolicies=(policies.data??[]).filter(r=>r.policyKey!=='receipt_footer_note');
+ const currentPolicyDef=OPERATIONAL_POLICIES.find(p=>p.key===policyKey)??OPERATIONAL_POLICIES[0];
+ const currentPolicyRow=opPolicies.find(r=>r.policyKey===policyKey);
+ const footerLocked=activeFooterRow?.centrallyLocked===true;
+
+ return (
+  <div className="thermal-stack">
+   <Subnav categories={navCategories} activeId={activeDest} baseRoute="settings" onSelect={selectDest} ariaLabel="Settings sections"/>
+
+   {activeDest==='receipts'&&(
+    <div className="thermal-stack">
+     <Panel title="Receipt customization & live sample preview" subtitle="Configure authoritative receipt settings that appear across POS checkouts, reprints, and thermal printouts.">
+      <div className="settings-preview-layout">
+       <div className="form-stack" style={{marginTop:0}}>
+        <div className="pill-tabs" role="tablist" aria-label="Sample receipt template">
+         <button type="button" role="tab" aria-selected={previewTemplate==='customer'} className={previewTemplate==='customer'?'active':''} onClick={()=>setPreviewTemplate('customer')}>Customer receipt (RCP)</button>
+         <button type="button" role="tab" aria-selected={previewTemplate==='shift'} className={previewTemplate==='shift'?'active':''} onClick={()=>setPreviewTemplate('shift')}>Shift-closing summary (SC)</button>
+        </div>
+
+        {qualification?(
+         <div className="panel" style={{padding:'16px',margin:0}}>
+          <div className="panel-head" style={{marginBottom:'8px'}}>
+           <div>
+            <h3 style={{margin:0}}>Branch receipt footer message</h3>
+            <small className="muted">Persisted server-side for all POS customer receipts &amp; shift summaries in branch {c.branch}.</small>
+           </div>
+           <Freshness q={policies}/>
+          </div>
+          {!canEditPolicies&&(
+           <div className="notice compact-notice" style={{marginBottom:'10px'}}>
+            <strong>Read-only access</strong>
+            <span>Ask a branch owner or user with branch policy permission to modify saved footer text.</span>
+           </div>
+          )}
+          <div className="form-stack">
+           <label>Footer text shown at bottom of receipts
+            <textarea
+             aria-label="Receipt footer text"
+             rows={2}
+             maxLength={240}
+             disabled={!canEditPolicies||c.busy}
+             value={footerDraft}
+             onChange={e=>setFooterDraft(e.target.value)}
+             placeholder={DEFAULT_FOOTER}
+            />
+           </label>
+           <Input label="Change reason (audit note)" value={footerReason} set={setFooterReason} placeholder="e.g. Update closing greeting & wifi note"/>
+           {footerLocked&&<p className="muted" style={{margin:0}}>Locked at company level; branch overrides disabled.</p>}
+           <div className="action-row">
+            <Btn className="primary" disabled={c.busy||!canEditPolicies||footerLocked||!footerReason.trim()} onClick={()=>saveFooter(footerDraft,footerReason)}>Save footer text</Btn>
+            <button type="button" className="secondary" disabled={c.busy||!canEditPolicies||footerLocked} onClick={()=>{setFooterDraft(DEFAULT_FOOTER);saveFooter(DEFAULT_FOOTER,'Reset receipt footer to standard non-fiscal default');}}>Reset to default</button>
+           </div>
+          </div>
+         </div>
+        ):(
+         <div className="notice compact-notice" style={{marginBottom:0}}>
+          <strong>Branch footer customization requires operational workspace</strong>
+          <span>Receipt footer policy endpoints run in operational / qualification ERP mode.</span>
+         </div>
+        )}
+
+        <div className="panel" style={{padding:'16px',margin:0}}>
+         <div className="panel-head" style={{marginBottom:'8px'}}>
+          <div>
+           <h3 style={{margin:0}}>Terminal thermal paper width</h3>
+           <small className="muted">Persisted per counter terminal in printer hardware settings (affects POS receipt preview &amp; ESC/POS formatting).</small>
+          </div>
+          <Freshness q={printerConfigs}/>
+         </div>
+         {regTerminals.length>0?(
+          <div className="form-stack">
+           <label>Counter terminal
+            <select aria-label="Counter terminal for paper width" value={selectedTerminalId} onChange={e=>setSelectedTerminalId(e.target.value)}>
+             {regTerminals.map(t=><option key={t.terminalId} value={t.terminalId}>{t.label}{t.config?` · ${str(t.config.paperWidthMm)}mm`:' · Not configured'}</option>)}
+            </select>
+           </label>
+           <div className="tender-mode-tabs" role="group" aria-label="Paper width">
+            <button type="button" className={widthDraft==='58'?'active':''} onClick={()=>setWidthDraft('58')}>58mm roll (32 cols)</button>
+            <button type="button" className={widthDraft==='80'?'active':''} onClick={()=>setWidthDraft('80')}>80mm roll (48 cols)</button>
+           </div>
+           <div className="action-row">
+            <Btn className="primary" disabled={c.busy||!canManagePrinter||!selectedTerminalId} onClick={()=>savePaperWidth(widthDraft)}>Save {widthDraft}mm width to terminal</Btn>
+            <Btn className="secondary" disabled={c.busy||!selectedTerminalId||!c.grant('sales','register.manage')} onClick={()=>c.run(()=>erp('thermal-test-print',{jobId:uid(),terminalId:id(selectedTerminalId),reason:'Settings layout test print'}),{title:'Test print queued'})}>Queue test print</Btn>
+           </div>
+          </div>
+         ):<EmptyState title="No terminals found yet" message="Create a counter register in Guided Setup first to bind thermal paper widths."/>}
+        </div>
+
+        <details className="audit-disclosure">
+         <summary>Additional header &amp; display options (Preview only · Pending backend support)</summary>
+         <div className="form-stack" style={{marginTop:'10px'}}>
+          <div className="notice compact-notice" style={{marginBottom:0}}>
+           <strong>Preview sandbox only — not saved to server</strong>
+           <span>Custom header subtitles, logos, contact lines, and per-field receipt toggles require a future backend contract extension and reset when leaving this page.</span>
+          </div>
+          <Input label="Preview subtitle / branch tagline (preview only)" value={sandboxSubtitle} set={setSandboxSubtitle} placeholder="e.g. Fresh Roast · Specialty Coffee"/>
+          <label className={'verify-checkbox-card'+(sandboxShowSplit?' checked':'')}>
+           <input type="checkbox" checked={sandboxShowSplit} onChange={e=>setSandboxShowSplit(e.target.checked)}/>
+           <span>Show tender breakdown lines on customer sample preview</span>
+          </label>
+         </div>
+        </details>
+       </div>
+
+       <div className="form-stack" style={{marginTop:0,alignItems:'center'}}>
+        <div className="panel-head" style={{width:'100%',marginBottom:0}}>
+         <strong>Live {widthDraft}mm sample preview</strong>
+         <button type="button" className="secondary compact-btn" onClick={()=>window.print()}>Print / Save PDF</button>
+        </div>
+        <div className={`receipt-paper w${widthDraft}`} aria-label="Sample receipt preview">
+         <header className="rp-header">
+          <strong>{str(c.branch).toUpperCase()}</strong>
+          {sandboxSubtitle.trim()&&<span>{sandboxSubtitle.trim()}</span>}
+          <span>INTERNAL NON-FISCAL ACKNOWLEDGMENT</span>
+          {previewTemplate==='customer'?(
+           <>
+            <span>Receipt Ref: <strong>RCP-000142</strong> (Sample)</span>
+            <span>Order #A4F812 · Paid</span>
+           </>
+          ):(
+           <>
+            <span>Shift Summary: <strong>SC-000019</strong> (Sample)</span>
+            <span>Register: Front Counter · Closed (Balanced)</span>
+           </>
+          )}
+          <span className="muted">Sample Preview · {widthDraft}mm ({widthDraft==='58'?'32':'48'} chars/line)</span>
+         </header>
+         <hr/>
+         {previewTemplate==='customer'?(
+          <>
+           <table className="rp-lines" aria-label="Sample receipt items">
+            <tbody>
+             <tr><td><strong>Spanish Latte (12oz)</strong><br/><small>2 × ₱165.00</small></td><td className="mono-num">₱330.00</td></tr>
+             <tr><td><strong>Butter Croissant</strong><br/><small>1 × ₱110.00</small></td><td className="mono-num">₱110.00</td></tr>
+            </tbody>
+           </table>
+           <hr/>
+           <div className="rp-totals">
+            <div><strong>TOTAL</strong><strong className="mono-num">₱440.00</strong></div>
+            {sandboxShowSplit&&(
+             <>
+              <div><span>GCASH (GCASH-99812)</span><span className="mono-num">₱200.00</span></div>
+              <div><span>Cash Tender</span><span className="mono-num">₱300.00</span></div>
+             </>
+            )}
+            <div><span>Amount Received</span><span className="mono-num">₱500.00</span></div>
+            <div><strong>Change Due</strong><strong className="mono-num">₱60.00</strong></div>
+           </div>
+          </>
+         ):(
+          <>
+           <div className="rp-totals">
+            <div><span>Opening Float</span><span className="mono-num">₱2,000.00</span></div>
+            <div><span>Cash Sales</span><span className="mono-num">₱6,450.00</span></div>
+            <div><span>Electronic Sales</span><span className="mono-num">₱3,820.00</span></div>
+            <div><span>Expected Cash</span><span className="mono-num">₱8,450.00</span></div>
+            <div><span>Counted Cash</span><span className="mono-num">₱8,450.00</span></div>
+            <div><strong>Variance</strong><strong className="mono-num">₱0.00 (Balanced)</strong></div>
+           </div>
+           <hr/>
+           <div className="rp-meta">
+            <div><span>Cashier Sign-Off: __________________</span></div>
+            <div><span>Manager Review: __________________</span></div>
+           </div>
+          </>
+         )}
+         <hr/>
+         <footer className="rp-footer">
+          <p>{activeFooterDisplay}</p>
+          <p className="muted">Non-fiscal preview · Not a BIR official receipt</p>
+         </footer>
+        </div>
+       </div>
+      </div>
+     </Panel>
+
+     {qualification&&footerRows.length>0&&(
+      <Panel title="Receipt footer revision history">
+       <Table
+        rows={footerRows.map(r=>({...r,valText:formatPolicyJson(r.valueJson),revCode:shortCode(r.revisionId)}))}
+        cols={[['revCode','Revision'],['valText','Footer text'],['reason','Change reason'],['createdAt','Updated']]}
+       />
+      </Panel>
+     )}
+    </div>
+   )}
+
+   {activeDest==='printers'&&(
+    <ShiftCloseThermalPanel
+     branch={c.branch}
+     effective={c.effective}
+     view="all"
+     footerNote={savedFooter}
+     registers={registers.data}
+     rev={c.rev}
+     last={c.last}
+     busy={c.busy}
+     run={c.run}
+     onError={c.onError}
+    />
+   )}
+
+   {activeDest==='policies'&&(
+    <Panel title="Branch operational policies" subtitle="Manage kitchen prep warnings, inventory expiry windows, dining draft rules, and default booking deposits.">
+     <Freshness q={policies}/>
+     {!qualification?(
+      <EmptyState title="Policies require operational mode" message="Branch policies are active in qualification and operational workspaces."/>
+     ):(
+      <div className="form-stack">
+       <div className="panel" style={{padding:'16px',margin:0}}>
+        <div className="action-row" style={{justifyContent:'space-between',alignItems:'center',marginBottom:'10px'}}>
+         <div>
+          <h3 style={{margin:0}}>Configure operational policy</h3>
+          <small className="muted">Changes supersede previous revisions with full manager attribution.</small>
+         </div>
+         <button type="button" className="secondary compact-btn" onClick={()=>selectDest('receipts')}>Edit receipt footer →</button>
+        </div>
+        <div className="form-stack">
+         <label>Operational policy
+          <select value={policyKey} onChange={e=>{
+           const k=e.target.value;setPolicyKey(k);
+           const existing=opPolicies.find(r=>r.policyKey===k);
+           const parsed=parsePolicyValue(existing?.effectiveValueJson);
+           setPolicyVal(existing?parsed.raw:(k==='require_table_for_dine_in_draft'?'true':'15'));
+           setPolicyEnabled(parsed.boolVal);
+          }}>
+           {OPERATIONAL_POLICIES.map(p=><option key={p.key} value={p.key}>{p.label}</option>)}
+          </select>
+         </label>
+         <p className="muted" style={{margin:0}}>{currentPolicyDef.description}</p>
+         {currentPolicyDef.kind==='bool'?(
+          <label className={'verify-checkbox-card'+(policyEnabled?' checked':'')}>
+           <input type="checkbox" checked={policyEnabled} onChange={e=>{setPolicyEnabled(e.target.checked);setPolicyVal(String(e.target.checked));}}/>
+           <span>Require dine-in table label before parking a draft</span>
+          </label>
+         ):(
+          <Input label={`Value (${currentPolicyDef.unit})`} value={policyVal} set={setPolicyVal} inputMode="numeric"/>
+         )}
+         <Input label="Change reason" value={policyReason} set={setPolicyReason}/>
+         <Btn className="primary" disabled={c.busy||!canEditPolicies||currentPolicyRow?.centrallyLocked===true||!policyReason.trim()||(currentPolicyDef.kind==='number'&&!policyVal.trim())} onClick={()=>{
+          const encoded=currentPolicyDef.kind==='bool'?JSON.stringify(policyEnabled):JSON.stringify(Number(policyVal.trim()));
+          c.run(()=>erp('branch-policy',{
+           revisionId:uid(),
+           expectedRevisionId:typeof currentPolicyRow?.revisionId==='string'?id(currentPolicyRow.revisionId):null,
+           policyKey,
+           valueJson:encoded,
+           reason:policyReason.trim(),
+          }),{title:'Operational policy saved'});
+         }}>Save policy revision</Btn>
+        </div>
+       </div>
+
+       {policies.data?(
+        opPolicies.length>0?(
+         <Table
+          rows={opPolicies.map(r=>({
+           ...r,
+           policyLabel:str(r.label)||OPERATIONAL_POLICIES.find(p=>p.key===r.policyKey)?.label||humanActionName(r.policyKey),
+           displayValue:formatPolicyJson(r.effectiveValueJson),
+           inheritedLabel:r.inherited===true?'Inherited':'Branch override',
+           lockLabel:r.centrallyLocked===true?'Locked':'Editable',
+          }))}
+          cols={[['policyLabel','Policy'],['displayValue','Current value'],['inheritedLabel','Source'],['lockLabel','Governance']]}
+         />
+        ):<EmptyState title="No custom operational policies set yet" message="Branch defaults remain active until an override revision is saved above."/>
+       ):<Loading q={policies}/>}
+      </div>
+     )}
+    </Panel>
+   )}
+  </div>
+ );
+}

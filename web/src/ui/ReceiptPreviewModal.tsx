@@ -1,5 +1,6 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {Dialog} from './Dialog';
+import {humanStatus} from './Humanize';
 import {money,type Row} from '../qualification-api';
 import {str} from '../qualification-shared';
 
@@ -9,6 +10,8 @@ export interface ReceiptPreviewProps {
   order: Row | null;
   tenders?: Row[];
   branchName?: string;
+  footerNote?: string;
+  defaultWidthMm?: '58' | '80';
   receiptRef?: string;
   isReprint?: boolean;
   reprintCopy?: number;
@@ -17,30 +20,38 @@ export interface ReceiptPreviewProps {
 }
 
 /**
- * 58mm / 80mm thermal receipt & kitchen ticket preview adapted from the Café Yza ERP
- * prototype donor. Always carries mandatory Non-VAT / Internal Operational disclaimer.
+ * 58mm / 80mm thermal receipt & kitchen ticket preview.
+ * Preserves immutable transaction data, authoritative sequence references, and mandatory
+ * Non-VAT / Internal Operational receipt notices while applying supported branch footer & width config.
  */
 export function ReceiptPreviewModal({
   open,
   onClose,
   order,
   tenders = [],
-  branchName = 'Café Yza',
+  branchName = 'Café Branch',
+  footerNote,
+  defaultWidthMm = '80',
   receiptRef,
   isReprint = false,
   reprintCopy,
   onQueueThermal,
   busy = false,
 }: ReceiptPreviewProps) {
-  const [widthMm, setWidthMm] = useState<'58' | '80'>('80');
+  const [widthMm, setWidthMm] = useState<'58' | '80'>(defaultWidthMm);
   const [mode, setMode] = useState<'receipt' | 'kitchen'>('receipt');
   const [printNote, setPrintNote] = useState('');
+
+  useEffect(() => {
+    setWidthMm(defaultWidthMm);
+  }, [defaultWidthMm]);
+
   if (!order) return null;
 
   const lines = Array.isArray(order.lines)
     ? (order.lines as Row[])
     : [{ description: order.description, quantity: order.quantity, unitCentavos: order.totalCentavos }];
-  const orderRef = str(order.saleId).slice(0, 8).toUpperCase();
+  const orderRef = str(order.saleId).slice(0, 6).toUpperCase();
   const confirmedTenders = tenders.filter(t => t.state === 'Confirmed');
   const totalReceived = confirmedTenders.reduce((acc, t) => acc + (typeof t.receivedCentavos === 'number' ? t.receivedCentavos : typeof t.amountCentavos === 'number' ? t.amountCentavos : 0), 0);
   const totalApplied = confirmedTenders.reduce((acc, t) => acc + (typeof t.amountCentavos === 'number' ? t.amountCentavos : 0), 0);
@@ -111,7 +122,7 @@ export function ReceiptPreviewModal({
           <div>{mode === 'receipt' ? 'INTERNAL OPERATIONAL RECEIPT' : 'KITCHEN PREPARATION TICKET'}</div>
           <div>{isReprint ? `REPRINT${reprintCopy ? ` #${reprintCopy}` : ''}` : 'ORIGINAL'}</div>
           {receiptRef && mode === 'receipt' && <div>REF: {receiptRef}</div>}
-          <div>ORDER #{orderRef} · {str(order.state)}</div>
+          <div>ORDER #{orderRef} · {humanStatus(order.state)}</div>
         </div>
         <hr />
         <div className="thermal-lines">
@@ -130,7 +141,7 @@ export function ReceiptPreviewModal({
             {confirmedTenders.map((t, idx) => (
               <div key={String(t.tenderId ?? idx)} className="thermal-line">
                 <span>
-                  {t.kind === 'Cash' ? 'Cash' : (typeof t.channel === 'string' && t.channel ? t.channel : 'Electronic')}
+                  {t.kind === 'Cash' ? 'Cash' : (typeof t.channel === 'string' && t.channel ? humanStatus(t.channel) : 'Electronic')}
                   {typeof t.evidenceReference === 'string' && t.evidenceReference ? ` (${t.evidenceReference})` : ''}
                 </span>
                 <span className="mono-num">{money(t.amountCentavos)}</span>
@@ -141,6 +152,12 @@ export function ReceiptPreviewModal({
             )}
             {changeCentavos > 0 && (
               <div className="thermal-line"><strong>CHANGE</strong><strong className="mono-num">{money(changeCentavos)}</strong></div>
+            )}
+            {footerNote && footerNote.trim() && (
+              <>
+                <hr />
+                <div className="thermal-center receipt-footer-preview">{footerNote.trim()}</div>
+              </>
             )}
             <hr />
             <div className="thermal-center thermal-disclaimer">

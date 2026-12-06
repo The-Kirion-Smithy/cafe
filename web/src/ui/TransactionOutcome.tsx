@@ -113,6 +113,10 @@ const OPERATION_LABELS:Record<string,string>={
   'prepare':'Start ticket preparation',
   'ready':'Mark ticket ready',
   'register':'Save counter register',
+  'printer-config':'Save terminal printer layout',
+  'thermal-test-print':'Queue printer test print',
+  'customer-receipt-print':'Queue customer receipt print',
+  'kitchen-ticket-print':'Queue kitchen ticket print',
 };
 
 export function describeOperation(op:Operation):string{

@@ -2,94 +2,13 @@ import {lazy,Suspense,useCallback,useEffect,useRef,useState,type FormEvent,type 
 import {health,label,type ProbeResult} from './api.mjs';
 import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from './iam';
 import {Administration} from './admin';
+import {PRIMARY_ROUTES,screenMeta,settingsAccessFrom,type RouteId} from './routes';
 import {businessEnabled,operationalBuild,operational} from './qualification-mode';
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
 const PeopleWorkspace = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./people-documents')) : null;
 
-type Route='login'|'owner'|'pos'|'kitchen'|'admin'|'erp'|'menu'|'setup'|'status'|'devices'|'fulfillment'|'reports'|'people'|'documents';
-const routes:{id:Route;name:string;group:string}[]=[
-  {id:'pos',name:'Point of sale',group:'Daily service'},
-  {id:'kitchen',name:'Kitchen board',group:'Daily service'},
-  {id:'fulfillment',name:'Delivery & bookings',group:'Daily service'},
-  {id:'owner',name:'Dashboard & approvals',group:'Operations'},
-  {id:'menu',name:'Menu & products',group:'Operations'},
-  {id:'erp',name:'Inventory & purchasing',group:'Operations'},
-  {id:'reports',name:'Financial reports',group:'Operations'},
-  {id:'people',name:'Staff & attendance',group:'Administration'},
-  {id:'documents',name:'Internal documents',group:'Administration'},
-  {id:'devices',name:'Terminals & pairing',group:'Administration'},
-  {id:'admin',name:'Users & roles',group:'Administration'},
-  {id:'setup',name:'Guided setup',group:'Administration'},
-  {id:'status',name:'System diagnostics',group:'System'},
-  {id:'login',name:'Sign in',group:'System'},
-];
-
-const SUBROUTE_META:Record<string,{title:string;summary:string}>={
-  'erp/balances':{title:'Stock balances',summary:'Live on-hand quantities across active storage locations. Restock directly or start guided item setup.'},
-  'erp/counts':{title:'Physical stock counts',summary:'Record blind or cycle inventory counts without blocking counter sales.'},
-  'erp/adjustments':{title:'Waste, transfers & returns',summary:'Log spoilage, move stock between bars, or return unopened goods.'},
-  'erp/lots':{title:'Lots & expiry tracking',summary:'Monitor batch expiration dates and lot-level depletion.'},
-  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive deliveries, and match invoices.'},
-  'erp/batches':{title:'Multi-line purchase batches',summary:'Create, approve, and receive multi-item supplier orders together.'},
-  'erp/replenishment':{title:'Direct buy & reorder policies',summary:'Record direct petty-cash purchases and maintain par-level reorder rules.'},
-  'erp/payables':{title:'Bills & payables',summary:'Review matched supplier invoices and record vendor payments.'},
-  'erp/parties':{title:'Suppliers & customers',summary:'Manage active vendors and approved credit customer accounts.'},
-  'erp/disbursements':{title:'Supplier disbursements',summary:'Request, approve, and release treasury payouts to suppliers.'},
-  'erp/receivables':{title:'Customer receivables',summary:'Originate and track approved customer credit receivables.'},
-  'erp/items':{title:'Ingredients & packaged items',summary:'Master catalog of ingredients (g, ml, each) and packaged stock; active rows feed pickers.'},
-  'erp/locations':{title:'Storage locations',summary:'Configure branch bars, pantries, and storage rooms holding physical stock.'},
-  'erp/units':{title:'Purchasing units',summary:'Define case, pack, and bag conversions into base stock units.'},
-  'erp/activity':{title:'Stock movement ledger',summary:'Audit trail of stock receipts, sales usage, physical counts, and transfers.'},
-  'menu/products':{title:'Menu products',summary:'Manage sellable drinks, pastries, station routing, and live POS availability.'},
-  'menu/pricing':{title:'Price schedules',summary:'Publish branch or sales-channel price overrides.'},
-  'menu/discounts':{title:'Promotional discounts',summary:'Configure scheduled and coupon discounts enforced at POS.'},
-  'menu/recipes':{title:'Published recipes',summary:'Lock exact base-unit ingredient quantities per menu item.'},
-  'menu/bindings':{title:'Recipe bindings',summary:'Bind published recipes to menu variants or switch to packaged mode.'},
-  'menu/modifiers':{title:'Modifiers & add-ons',summary:'Set milk swaps, espresso shots, and add-on pricing and stock deductions.'},
-  'owner/overview':{title:'Dashboard & approvals',summary:'Branch readiness, pending manager reviews, and daily service shortcuts.'},
-  'owner/registers':{title:'Counter registers',summary:'Manage cash drawers and terminal assignments.'},
-  'owner/tables':{title:'Floor tables',summary:'Configure dining tables, seating capacity, and table transfers.'},
-  'owner/reservations':{title:'Table reservations',summary:'Manage dining room reservations and seating status.'},
-  'owner/shifts':{title:'Shift count reviews',summary:'Verify cash variances and approve counted shift closeouts.'},
-  'owner/evidence':{title:'Payment evidence review',summary:'Confirm or reject digital wallet and bank transfer proofs.'},
-  'owner/drawer-ops':{title:'Drawer movement reviews',summary:'Approve or cancel cash-in, drop, and payout requests.'},
-  'owner/expenses':{title:'Cashier expense requests',summary:'Review and approve drawer expense vouchers.'},
-  'owner/reversals':{title:'Full order reversals',summary:'Authorize pre-preparation full tender reversals.'},
-  'owner/settlements':{title:'Merchant settlement batches',summary:'Reconcile digital clearing queues against bank deposit statements.'},
-  'owner/refunds':{title:'Historical refunds',summary:'Process clearing-first refunds for completed orders.'},
-  'owner/tmethods':{title:'Treasury payment methods',summary:'Link disbursement methods to approved cash and bank accounts.'},
-  'owner/accounting':{title:'Accounting, months & payroll',summary:'Initialize bookkeeping, manage accounting periods, balance adjustments, and payroll exports.'},
-  'owner/closed-shifts':{title:'Closed drawer shifts',summary:'Audit closed shift counts, expected cash, and variances.'},
-  'owner/trace':{title:'Stock & journal trace',summary:'Inspect stocked inventory valuation alongside balanced ledger journals.'},
-  'owner/readiness':{title:'Branch readiness',summary:'Check setup prerequisites required before live daily service.'},
-  'owner/policies':{title:'Business & procurement policies',summary:'Configure branch defaults, rounding, and three-way matching rules.'},
-  'reports/trial-balance':{title:'Trial balance',summary:'Debit and credit totals across active general ledger accounts.'},
-  'reports/income':{title:'Income statement',summary:'Revenue, cost of goods sold, and net operating performance.'},
-  'reports/position':{title:'Statement of financial position',summary:'Branch assets, liabilities, and equity at the selected date.'},
-  'reports/ledger':{title:'General ledger',summary:'Account-level journal postings over the selected date range.'},
-  'reports/aging':{title:'AP & AR aging',summary:'Open supplier bills and customer receivables grouped by age.'},
-  'reports/reconciliation':{title:'Close & cash reconciliation',summary:'Compare closed shift drawer counts with posted ledger entries.'},
-  'reports/margins':{title:'Product profitability',summary:'Revenue, recipe COGS, and gross margin across menu items.'},
-  'reports/sale-costs':{title:'Order cost trace',summary:'Trace ingredient consumption and cost postings per completed sale.'},
-  'reports/records':{title:'Receipts & historical records',summary:'Review and reprint historical customer receipts and shift records.'},
-  'fulfillment/deliveries':{title:'Daily deliveries',summary:'Assign riders, dispatch ready orders, and confirm completed deliveries.'},
-  'fulfillment/rates':{title:'Delivery rates',summary:'Configure delivery fee rates frozen onto orders at checkout.'},
-  'fulfillment/bookings':{title:'Reservation calendar',summary:'Schedule room and coffee cart bookings in Asia/Manila time.'},
-  'fulfillment/commitments':{title:'Booking stock commitments',summary:'Reserve stock against confirmed bookings and convert to unpaid sales.'},
-  'fulfillment/deposits':{title:'Booking deposits',summary:'Record unearned liability deposits and apply or refund after cancellation.'},
-  'fulfillment/resources':{title:'Booking resources',summary:'Configure reservable spaces, events, and mobile coffee carts.'},
-};
-
-function screenMeta(route:Route|'unknown',subRoute:string,activeName?:string){
-  const exact=subRoute?SUBROUTE_META[`${route}/${subRoute}`]:undefined;
-  if(exact)return exact;
-  if(route==='erp')return SUBROUTE_META['erp/balances'];
-  if(route==='menu')return SUBROUTE_META['menu/products'];
-  if(route==='owner')return SUBROUTE_META['owner/overview'];
-  if(route==='reports')return SUBROUTE_META['reports/trial-balance'];
-  if(route==='fulfillment')return SUBROUTE_META['fulfillment/deliveries'];
-  return{title:activeName??'Page not found',summary:''};
-}
+type Route=RouteId;
+const routes=PRIMARY_ROUTES;
 
 function readHash():{route:Route|'unknown';subRoute:string}{
   const raw=location.hash.replace(/^#\/?/,'');
@@ -332,6 +251,7 @@ export function App(){
   const peopleAccess=businessEnabled&&['employee.read','employee.manage','attendance.self','attendance.manage','attendance.approve','incident.read','incident.write'].some(a=>has(effective,'people',a));
   const documentAccess=businessEnabled&&['read','issue','reprint','void'].some(a=>has(effective,'documents',a));
 
+  const settingsAccess=settingsAccessFrom(effective);
   const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
@@ -344,6 +264,7 @@ export function App(){
     (session&&x.id==='menu'&&menuAccess)||
     (session&&x.id==='erp'&&erpAccess)||
     (session&&x.id==='reports'&&reportsAccess)||
+    (session&&x.id==='settings'&&settingsAccess)||
     (session&&x.id==='people'&&peopleAccess)||
     (session&&x.id==='documents'&&documentAccess)||
     (session&&x.id==='devices'&&deviceAccess)||
@@ -380,8 +301,9 @@ export function App(){
   else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
   else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
-  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
+  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='settings'&&settingsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
   else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective} admin={admin}/>;
+  else if(route==='settings')view=<Note title="Access denied">Receipt &amp; branch settings require an authorized administrator or register/stock permission.</Note>;
   else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
   else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
   else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
