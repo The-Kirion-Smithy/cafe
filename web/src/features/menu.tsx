@@ -4,6 +4,7 @@ import {reason} from '../iam';
 import {execute,erp,read,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {CheckCard} from '../ui/FormControls';
 import {humanActionName} from '../ui/Humanize';
 import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,EmptyState,StatStrip,Table,str,baseUnit,stockAmount,projectionLabel,bounded} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
@@ -521,10 +522,10 @@ export function AddProductWizard({
         </div>
 
         <div className="action-row" role="group" aria-label="Allowed order channels">
-          <label><input type="checkbox" checked={chCounter} onChange={e=>setChCounter(e.target.checked)}/> Counter</label>
-          <label><input type="checkbox" checked={chDineIn} onChange={e=>setChDineIn(e.target.checked)}/> Dine-in</label>
-          <label><input type="checkbox" checked={chTakeout} onChange={e=>setChTakeout(e.target.checked)}/> Takeout</label>
-          <label><input type="checkbox" checked={chDelivery} onChange={e=>setChDelivery(e.target.checked)}/> Delivery</label>
+          <CheckCard compact label="Counter" checked={chCounter} onChange={setChCounter}/>
+          <CheckCard compact label="Dine-in" checked={chDineIn} onChange={setChDineIn}/>
+          <CheckCard compact label="Takeout" checked={chTakeout} onChange={setChTakeout}/>
+          <CheckCard compact label="Delivery" checked={chDelivery} onChange={setChDelivery}/>
         </div>
 
         {strategy==='recipe_driven'&&(
@@ -1063,10 +1064,10 @@ export function MenuWorkspace(c:Context){
               </select>
             </label>
             <div className="action-row">
-              <label><input type="checkbox" checked={stationEdit.counter} onChange={e=>setStationEdit({...stationEdit,counter:e.target.checked})}/> Counter</label>
-              <label><input type="checkbox" checked={stationEdit.dineIn} onChange={e=>setStationEdit({...stationEdit,dineIn:e.target.checked})}/> Dine-in</label>
-              <label><input type="checkbox" checked={stationEdit.takeout} onChange={e=>setStationEdit({...stationEdit,takeout:e.target.checked})}/> Takeout</label>
-              <label><input type="checkbox" checked={stationEdit.delivery} onChange={e=>setStationEdit({...stationEdit,delivery:e.target.checked})}/> Delivery</label>
+              <CheckCard compact label="Counter" checked={stationEdit.counter} onChange={val=>setStationEdit({...stationEdit,counter:val})}/>
+              <CheckCard compact label="Dine-in" checked={stationEdit.dineIn} onChange={val=>setStationEdit({...stationEdit,dineIn:val})}/>
+              <CheckCard compact label="Takeout" checked={stationEdit.takeout} onChange={val=>setStationEdit({...stationEdit,takeout:val})}/>
+              <CheckCard compact label="Delivery" checked={stationEdit.delivery} onChange={val=>setStationEdit({...stationEdit,delivery:val})}/>
             </div>
             <Btn className="primary pos-full-btn" disabled={c.busy} onClick={saveStationPolicy}>Save station &amp; channel policy</Btn>
           </div>

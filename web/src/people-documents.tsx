@@ -6,6 +6,7 @@ import {ApiError,change,has,iam,reason,type Effective,type Member} from './iam';
 import {read,id,uid,version,businessPath,type Row,type Receipt} from './qualification-api';
 import {WorkspaceTabs} from './ui/Tabs';
 import {Dialog} from './ui/Dialog';
+import {CheckCard} from './ui/FormControls';
 import {translateFailure} from './ui/TransactionOutcome';
 
 type Props={actor:string;branch:string;effective:Effective;route:string;onError:(e:unknown)=>void};
@@ -223,7 +224,7 @@ function People(c:Ctx){
           )}
           <Field label="Employee code" value={code} set={setCode} maxLength={40} placeholder="e.g. EMP-001"/>
           <Field label="Display name" value={name} set={setName} maxLength={120} placeholder="e.g. Maria Santos"/>
-          <label><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/> Active employee</label>
+          <CheckCard label="Active employee" checked={active} onChange={setActive}/>
           <div className="action-row">
             <Btn disabled={c.busy||!actor||!code.trim()||!name.trim()} onClick={()=>{c.run('people','employee-save',()=>({employeeId:employee?id(employee):uid(),actorId:id(actor),employeeCode:required(code,40),displayName:required(name,120),active,expectedVersion:employeeVersion}));setDrawer('');}}>Save employee</Btn>
             <button type="button" className="secondary" onClick={()=>setDrawer('')}>Cancel</button>

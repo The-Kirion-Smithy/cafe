@@ -5,6 +5,7 @@ import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type E
 import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {CheckCard} from '../ui/FormControls';
 import {CurrencyBarChart,TrendBarChart} from '../ui/Charts';
 import {humanActionName,humanPosting,humanStatus,shortCode} from '../ui/Humanize';
 import { str, Panel, Pick, Table, Input, Btn, Loading, EmptyState, StatStrip, useRead, Freshness, movementLabel, CashierExpenseRequests, stockCells, registerName, bounded } from '../qualification-shared';
@@ -191,8 +192,8 @@ function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFinanceSec
     <Input label="Method code" value={tmCode} set={setTmCode} placeholder="e.g. PETTY, BPI"/>
     <Input label="Method name" value={tmName} set={setTmName} placeholder="e.g. Petty Cash Drawer"/>
     {accounts.data?<Pick label="Funding account" rows={(accounts.data??[]).filter(a=>a.active===true)} field="accountId" display={r=>str(r.code)+' · '+str(r.classification)} value={tmAcc} set={setTmAcc}/>:<Input label="Funding account ID" value={tmAcc} set={setTmAcc}/>}
-    <label><input type="checkbox" checked={tmReqRef} onChange={e=>setTmReqRef(e.target.checked)}/> Require payment reference</label>
-    <label><input type="checkbox" checked={tmEnabled} onChange={e=>setTmEnabled(e.target.checked)}/> Method enabled</label>
+    <CheckCard label="Require payment reference" checked={tmReqRef} onChange={setTmReqRef}/>
+    <CheckCard label="Method enabled" checked={tmEnabled} onChange={setTmEnabled}/>
     <Btn disabled={c.busy||!tmCode.trim()||!tmName.trim()||!tmAcc} onClick={()=>void c.run(()=>erp('treasury-method',{revisionId:uid(),methodId:tmId?id(tmId):uid(),expectedRevisionId:tmRev,code:tmCode.trim(),name:tmName.trim(),fundingAccountId:id(tmAcc),requiresReference:tmReqRef,enabled:tmEnabled}),{title:tmId?'Update treasury payment method':'Create treasury payment method',onSuccess:()=>setDrawer('')})}>Publish treasury method</Btn>
    </div>
   </Dialog>
@@ -228,7 +229,7 @@ function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFinanceSec
     <Input label="Credit limit (PHP)" value={termLimit} set={setTermLimit}/>
     <Input label="Payment term days" value={termDays} set={setTermDays}/>
     <Input label="Grace days" value={termGrace} set={setTermGrace}/>
-    <label><input type="checkbox" checked={termBlock} onChange={e=>setTermBlock(e.target.checked)}/> Block new credit when past grace</label>
+    <CheckCard label="Block new credit when past grace" checked={termBlock} onChange={setTermBlock}/>
     <Btn disabled={c.busy||!termParty} onClick={()=>{const revisionId=uid();void c.run(()=>erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(termParty),expectedRevisionId:null,role:termRole,creditLimitCentavos:cents(termLimit.trim()||'0'),paymentTermsDays:Number(termDays)||7,gracePeriodDays:Number(termGrace)||0,blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}),{title:'Publish party credit terms',onSuccess:()=>setDrawer('')});}}>Publish credit terms</Btn>
    </div>
   </Dialog>

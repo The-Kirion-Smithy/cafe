@@ -55,6 +55,19 @@ const STATUS_MAP:Record<string,string>={
   Dispatched:'Out for delivery',
   Assigned:'Driver assigned',
 
+  // Purchasing, bookings & batch states
+  requested:'Requested',
+  approved:'Approved',
+  rejected:'Rejected',
+  request:'Purchase request',
+  order:'Purchase order',
+  receipt:'Goods receipt',
+  Reserved:'Reserved',
+  Cancelled:'Cancelled',
+  Booking:'Table / space booking',
+  Event:'Private event',
+  CoffeeCart:'Coffee cart',
+
   // Balance adjustment & AR/AP
   BadDebtWriteOff:'Bad debt write-off',
   SupplierCreditNote:'Supplier credit note',

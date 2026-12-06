@@ -482,7 +482,9 @@ for(const alternate of [false,true]){
    expect(batch.body.command.lines).toHaveLength(items.length);
    for(let i=0;i<items.length;i++)assertEntered(batch.body.command.lines[i],ordered,items[i].unit);
    const requestBatchId=batch.body.command.batchId;await refresh(o);await choose(o,'Purchase batch',requestBatchId);
-   const approval=await submit(o,'purchase-batch-approve','Approve entire batch');for(const line of approval.body.command.lines)expect(line).not.toHaveProperty('unit');
+   const approvalPromise=o.waitForResponse(x=>x.url().endsWith('/erp/purchase-batch-approve')&&x.request().method()==='POST');
+   await button(o,'Approve entire batch').click();await button(o,'Approve batch').click();
+   const approval=await approvalPromise;expect(approval.status()).toBe(200);const approvalBody=approval.request().postDataJSON();for(const line of approvalBody.command.lines)expect(line).not.toHaveProperty('unit');
    await refresh(b);await choose(b,'Purchase batch',requestBatchId);
    const amounts=b.getByLabel(/Agreed amount \(PHP\)/);await expect(amounts).toHaveCount(items.length);for(const field of await amounts.all())await field.fill('3');
    const orderBatch=await submit(b,'purchase-batch-order','Issue complete purchase order batch');

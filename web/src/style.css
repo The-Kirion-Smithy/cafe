@@ -1015,7 +1015,11 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 
 /* Clean A4 & Receipt Print Styling */
@@ -1373,12 +1377,43 @@ button.danger:hover:not(:disabled){background:#7f1d1d}
 /* FR-UX-02 Quick-jump workspace bar for <=2-click role discovery */
 .quick-jump-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); }
 .quick-jump-label { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); padding: 0 4px; }
-.quick-jump-pill { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-secondary); font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+.quick-jump-pill { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-secondary); font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
 .quick-jump-pill:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--ink); }
 .quick-jump-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .quick-jump-pill[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 700; }
 @media (max-width: 640px) {
   .quick-jump-bar { gap: 6px; padding: 8px; }
   .quick-jump-label { display: none; }
-  .quick-jump-pill { min-height: 40px; padding: 6px 10px; font-size: 12.5px; }
+  .quick-jump-pill { min-height: 44px; padding: 8px 12px; font-size: 12.5px; }
 }
+
+/* FR-UX-03 Unified >= 44px checkbox card & audit disclosure formatting */
+h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
+.check-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.check-card:hover:not(.disabled) { border-color: var(--border-strong); background: var(--surface-hover); }
+.check-card.checked { border-color: var(--accent); background: #f2f8f4; }
+.check-card.disabled { opacity: 0.6; cursor: not-allowed; }
+.check-card:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.check-card input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
+.check-card.compact { min-height: 44px; padding: 6px 12px; flex: 0 1 auto; }
+.check-card-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.check-card-label { line-height: 1.3; }
+.check-card-badge { margin-left: auto; flex-shrink: 0; }
+.audit-disclosure-list { margin: 8px 0 0; display: grid; gap: 6px; }
+.audit-disclosure-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; padding-top: 4px; border-top: 1px dashed var(--border-grid); }
+.audit-disclosure-row dt { color: var(--ink-muted); font-weight: 600; }
+.audit-disclosure-row dd { margin: 0; color: var(--ink-secondary); word-break: break-all; }

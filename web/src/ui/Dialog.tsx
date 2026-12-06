@@ -89,3 +89,51 @@ export function Dialog({
     </dialog>
   );
 }
+
+export interface ConfirmDialogProps {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+  title: string;
+  subtitle?: string;
+  body: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: 'primary' | 'danger';
+  busy?: boolean;
+}
+
+/**
+ * Accessible in-app confirmation modal replacing blocking native window.confirm() calls.
+ */
+export function ConfirmDialog({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  subtitle,
+  body,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  tone = 'primary',
+  busy = false,
+}: ConfirmDialogProps) {
+  return (
+    <Dialog open={open} onClose={onClose} title={title} subtitle={subtitle} size="sm">
+      <p className="muted" style={{ marginTop: 0 }}>{body}</p>
+      <div className="action-row">
+        <button
+          type="button"
+          className={tone === 'danger' ? 'danger' : 'primary'}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {confirmLabel}
+        </button>
+        <button type="button" className="secondary" disabled={busy} onClick={onClose}>
+          {cancelLabel}
+        </button>
+      </div>
+    </Dialog>
+  );
+}

@@ -1,7 +1,7 @@
 import {businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useState} from 'react';
 import {sales,id,version,type Row} from '../qualification-api';
-import {humanStatus} from '../ui/Humanize';
+import {humanStatus,shortCode} from '../ui/Humanize';
 import {useRead,Panel,Freshness,str,Btn,Loading} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
@@ -153,7 +153,7 @@ export function Kitchen(c:Context){
                         <article className={'kds-ticket'+(age.delayed?' delayed':'')} key={saleId}>
                           <div className="kds-ticket-head">
                             <div>
-                              <span className="kitchen-ref">Ticket #{saleId.slice(0,8).toUpperCase()}</span>
+                              <span className="kitchen-ref">Ticket {shortCode(saleId,'#')}</span>
                               <div className="kds-badges">
                                 {stList.map(st=>(
                                   <span className={'kds-station-badge st-'+st.toLowerCase()} key={st}>{STATION_LABELS[st]??st}</span>

@@ -2,7 +2,8 @@ import {useEffect,useState,type FormEvent} from 'react';
 import {iam,reason,withSessionLock,type Admin,type Role,type Permission} from './iam';
 import {qualification,businessEnabled,operational} from './qualification-mode';
 import {WorkspaceTabs} from './ui/Tabs';
-import {Dialog} from './ui/Dialog';
+import {ConfirmDialog,Dialog} from './ui/Dialog';
+import {CheckCard} from './ui/FormControls';
 
 const platformGrant:Permission={feature:'platform',action:'outbox.read'};
 
@@ -132,6 +133,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
   const [epoch,setEpoch]=useState(0);
   const [tab,setTab]=useState('staff');
   const [addUserOpen,setAddUserOpen]=useState(false);
+  const [pendingConfirm,setPendingConfirm]=useState<{title:string;subtitle?:string;body:string;confirmLabel:string;tone?:'primary'|'danger';run:()=>Promise<void>}|null>(null);
   const [role,setRole]=useState<Role|null>(null);
   const [name,setName]=useState('');
   const [grants,setGrants]=useState<Permission[]>([]);
@@ -271,7 +273,15 @@ export function Administration({actor,branch,refresh,onError}:Props){
                                   value={m.roleId??''}
                                   onChange={e=>{
                                     const id=e.target.value;
-                                    if(id&&window.confirm('Change role for '+m.displayName+'?'))void mutate(()=>iam.assign(branch,m.actorId,id));
+                                    const targetRole=data.roles.find(r=>r.roleId===id);
+                                    if(!id)return;
+                                    setPendingConfirm({
+                                      title:`Change role for ${m.displayName}?`,
+                                      subtitle:`@${m.username}`,
+                                      body:`Assign the ${targetRole?.name??'selected'} role to ${m.displayName}. Their active branch permissions will update on confirmation.`,
+                                      confirmLabel:'Assign role',
+                                      run:()=>mutate(()=>iam.assign(branch,m.actorId,id)),
+                                    });
                                   }}
                                 >
                                   <option value="" disabled>Select role</option>
@@ -304,21 +314,26 @@ export function Administration({actor,branch,refresh,onError}:Props){
                               <strong>{info.title}</strong>
                               <small className="muted">{info.detail}</small>
                             </div>
-                            <label className="action-row" style={{cursor:canToggle?'pointer':'default'}}>
-                              <input
-                                aria-label={'Enable '+f.feature}
-                                type="checkbox"
-                                checked={f.enabled}
-                                disabled={!canToggle}
-                                onChange={e=>{
-                                  const enabled=e.target.checked;
-                                  if(window.confirm((enabled?'Enable ':'Disable ')+info.title+' for this branch?'))void mutate(()=>iam.feature(branch,f.feature,enabled));
-                                }}
-                              />
-                              <span className={'pill '+(f.enabled?'status-delivered':'status-pending')}>
-                                {f.enabled?'Active':'Disabled'}
-                              </span>
-                            </label>
+                            <CheckCard
+                              ariaLabel={'Enable '+f.feature}
+                              label={f.enabled?'Module enabled':'Module disabled'}
+                              checked={f.enabled}
+                              disabled={!canToggle}
+                              compact
+                              badge={<span className={'pill '+(f.enabled?'status-delivered':'status-pending')}>{f.enabled?'Active':'Disabled'}</span>}
+                              onChange={enabled=>{
+                                setPendingConfirm({
+                                  title:`${enabled?'Enable':'Disable'} ${info.title}?`,
+                                  subtitle:'Branch module access',
+                                  body:enabled
+                                    ?`Enable ${info.title} for this branch so staff with matching role grants can open its workspace.`
+                                    :`Disable ${info.title} for this branch? Active data remains intact, but its workspace will be hidden from operators.`,
+                                  confirmLabel:enabled?'Enable module':'Disable module',
+                                  tone:enabled?'primary':'danger',
+                                  run:()=>mutate(()=>iam.feature(branch,f.feature,enabled)),
+                                });
+                              }}
+                            />
                           </div>
                         );
                       })}
@@ -432,6 +447,22 @@ export function Administration({actor,branch,refresh,onError}:Props){
               </div>
             </form>
           </Dialog>
+
+          <ConfirmDialog
+            open={!!pendingConfirm}
+            onClose={()=>setPendingConfirm(null)}
+            title={pendingConfirm?.title??''}
+            subtitle={pendingConfirm?.subtitle}
+            body={pendingConfirm?.body??''}
+            confirmLabel={pendingConfirm?.confirmLabel}
+            tone={pendingConfirm?.tone}
+            busy={busy}
+            onConfirm={()=>{
+              const next=pendingConfirm;
+              setPendingConfirm(null);
+              if(next)void next.run();
+            }}
+          />
         </>
       )}
     </div>

@@ -8,25 +8,11 @@ import {WorkspaceTabs} from '../ui/Tabs';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {closingDispositionGuidance} from '../closing-disposition-guidance';
 import {ReceiptPreviewModal} from '../ui/ReceiptPreviewModal';
+import {formatManilaTime as fmtTime,formatOrderShortRef,isOrderPaid,receiptReference,summarizeConfirmedTenders,summarizeOrderItems,tryParseCents as tryCents} from './pos-models';
 import { movementLabel, Table, str, useRead, Panel, Freshness, Input, Btn, Loading, useErpPages, rowId, useModifierSelection, registerName, Pick, MoreRecords, ModifierFields, CashierExpenseRequests, EmptyState } from '../qualification-shared';
 import type { ModifierPick, Context } from '../qualification-shared';
 
 const movementCell=(r:Row,k:string)=>k==='kind'?movementLabel(r.kind):undefined;
-
-function tryCents(value:string):number|null{if(!value.trim())return null;try{return cents(value);}catch{return null;}}
-
-function fmtTime(v:unknown):string{
- if(typeof v!=='string'||!v)return '—';
- const d=new Date(v);
- if(Number.isNaN(d.getTime()))return '—';
- return new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(d);
-}
-
-function receiptReference(order:Row|undefined):string|undefined{
- const r=order?.receipt as Row|null|undefined;
- if(!r||typeof r.sequenceNumber!=='number')return undefined;
- return 'RCP-'+String(r.sequenceNumber).padStart(6,'0');
-}
 
 export function restore(k:string):unknown{try{return JSON.parse(sessionStorage.getItem(k)??'null');}catch{return null;}}
 
@@ -35,10 +21,6 @@ export function store(k:string,value:unknown){try{if(value===null)sessionStorage
 function validCart(v:unknown):v is CartSelection{try{const x=v as CartSelection;id(x.variantId);id(x.revision);return typeof x.description==='string'&&Number.isSafeInteger(x.quantity)&&x.quantity>0&&x.quantity<=10000&&(x.unitCentavos===null||Number.isSafeInteger(x.unitCentavos));}catch{return false;}}
 
 type CartSelection={variantId:string;revision:string;description:string;quantity:number;unitCentavos:number|null;modifierRevisionId?:string;modifiers?:ModifierPick[]};
-
-function isOrderPaid(order:Row|undefined|null):boolean{
- return !!order&&typeof order.totalCentavos==='number'&&Number.isSafeInteger(order.totalCentavos)&&order.paidCentavos===order.totalCentavos;
-}
 
 function refundLines(command:Row):Row[]{if(!Array.isArray(command.lines)||command.lines.length<1||command.lines.length>100)throw Error('Missing authoritative tender evidence');return command.lines as Row[];}
 
@@ -1140,14 +1122,14 @@ export function Cashier(c:Context){
    )}
    {orders.data?readyCounterOrders.length>0?(
     <Table
-     rows={readyCounterOrders.map(r=>({
-      ...r,
-      orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
-      itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
-      payBadge:`Paid ${money(r.paidCentavos)}`,
-      prepState:humanStatus(r.state),
-      readyAtFmt:fmtTime(r.readyAt),
-     }))}
+      rows={readyCounterOrders.map(r=>({
+       ...r,
+       orderNum:formatOrderShortRef(r.saleId),
+       itemsSummary:summarizeOrderItems(r),
+       payBadge:`Paid ${money(r.paidCentavos)}`,
+       prepState:humanStatus(r.state),
+       readyAtFmt:fmtTime(r.readyAt),
+      }))}
      cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState','Kitchen status'],['readyAtFmt','Ready time']]}
      action={r=>(
       <Btn
@@ -1170,17 +1152,17 @@ export function Cashier(c:Context){
     <p className="muted">Unpaid or paused customer orders remain recoverable here without blocking new checkouts.</p>
     {orders.data?unpaidOrders.length>0?(
      <Table
-      rows={unpaidOrders.map(r=>{
-       const rem=typeof r.totalCentavos==='number'&&typeof r.paidCentavos==='number'?r.totalCentavos-r.paidCentavos:r.totalCentavos;
-       const appr=approvals.data?.find(a=>a.action==='void'&&a.saleId===r.saleId&&a.saleVersion===r.version);
-       return{
-        ...r,
-        orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
-        itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
-        remCentavos:rem,
-        voidState:r.paidCentavos!==0?'Paid/Partial':appr?'Cancel approved':r.pendingExchange?'Recovery pending':'Needs manager approval to cancel',
-       };
-      })}
+       rows={unpaidOrders.map(r=>{
+        const rem=typeof r.totalCentavos==='number'&&typeof r.paidCentavos==='number'?r.totalCentavos-r.paidCentavos:r.totalCentavos;
+        const appr=approvals.data?.find(a=>a.action==='void'&&a.saleId===r.saleId&&a.saleVersion===r.version);
+        return{
+         ...r,
+         orderNum:formatOrderShortRef(r.saleId),
+         itemsSummary:summarizeOrderItems(r),
+         remCentavos:rem,
+         voidState:r.paidCentavos!==0?'Paid/Partial':appr?'Cancel approved':r.pendingExchange?'Recovery pending':'Needs manager approval to cancel',
+        };
+       })}
       cols={[['orderNum','Order'],['itemsSummary','Items'],['totalCentavos','Total',true],['remCentavos','Balance due',true],['voidState','Status']]}
       action={r=>{
        const appr=approvals.data?.find(a=>a.action==='void'&&a.saleId===r.saleId&&a.saleVersion===r.version);
@@ -1215,18 +1197,14 @@ export function Cashier(c:Context){
     <p className="muted">Completed, preparing, ready, fulfilled, and voided orders in the current shift. Original receipts are generated automatically on payment; reprints are audited and labeled REPRINT.</p>
     {orders.data?historyOrders.length>0?(
      <Table
-      rows={historyOrders.map(r=>{
-       const orderTenders=(tenders.data??[]).filter(t=>t.saleId===r.saleId&&t.state==='Confirmed');
-       const tenderLabel=orderTenders.length?orderTenders.map(t=>t.kind==='Cash'?`Cash ${money(t.amountCentavos)}`:`${str(t.channel)} ${money(t.amountCentavos)}`).join(' + '):'—';
-       return{
-        ...r,
-        orderNum:'#'+str(r.saleId).slice(0,6).toUpperCase(),
-        itemsSummary:Array.isArray(r.lines)?(r.lines as Row[]).map(l=>`${str(l.quantity)}× ${str(l.description)}`).join(', '):`${str(r.quantity)}× ${str(r.description)}`,
-        tenderLabel,
-        lifeLabel:humanStatus(r.state),
-        rcptRef:receiptReference(r)??(r.state==='Voided'?'Cancelled':'Recorded'),
-       };
-      })}
+      rows={historyOrders.map(r=>({
+       ...r,
+       orderNum:formatOrderShortRef(r.saleId),
+       itemsSummary:summarizeOrderItems(r),
+       tenderLabel:summarizeConfirmedTenders(tenders.data,r.saleId),
+       lifeLabel:humanStatus(r.state),
+       rcptRef:receiptReference(r)??(r.state==='Voided'?'Cancelled':'Recorded'),
+      }))}
       cols={[['orderNum','Order'],['itemsSummary','Items'],['totalCentavos','Total',true],['tenderLabel','Payments'],['lifeLabel','Status'],['rcptRef','Receipt']]}
       action={r=>isOrderPaid(r)?(
        <button

@@ -4,6 +4,7 @@ import {execute,erp,register,uid,id,version,cents,quantity,type Row} from '../qu
 import {Btn,Freshness,Input,Loading,Panel,Pick,Table,useRead,useErpPages,rowId,str,baseUnit,stockAmount,businessDate,registerName} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 import {iam,reason,withSessionLock} from '../iam';
+import {ConfirmDialog} from '../ui/Dialog';
 import {AddProductWizard} from './menu';
 
 const SAMPLE_CSV: Record<'Locations'|'Items'|'Parties', string> = {
@@ -51,6 +52,7 @@ export function OnboardingWorkspace(c:Context){
   const [modBusy,setModBusy]=useState(false);
   const [modMsg,setModMsg]=useState('');
   const [modErr,setModErr]=useState('');
+  const [pendingModuleToggle,setPendingModuleToggle]=useState<{feature:string;title:string;enable:boolean}|null>(null);
 
   // Step 3: Register & fixed opening float
   const [regLabel,setRegLabel]=useState('Front Counter 01');
@@ -227,10 +229,7 @@ export function OnboardingWorkspace(c:Context){
                         type="button"
                         className={f.enabled?'secondary compact-btn':'primary compact-btn'}
                         disabled={modBusy}
-                        onClick={()=>{
-                          if(window.confirm(`${f.enabled?'Disable':'Enable'} ${info.title} for this branch?`))
-                            void toggleModule(f.feature,!f.enabled);
-                        }}
+                        onClick={()=>setPendingModuleToggle({feature:f.feature,title:info.title,enable:!f.enabled})}
                       >
                         {f.enabled?'Disable':'Enable'}
                       </button>
@@ -243,6 +242,23 @@ export function OnboardingWorkspace(c:Context){
           <div className="action-row" style={{marginTop:'14px'}}>
             <button type="button" className="primary" onClick={()=>setActiveStep(2)}>Continue to Step 2 (Staff &amp; roles) →</button>
           </div>
+          <ConfirmDialog
+            open={!!pendingModuleToggle}
+            onClose={()=>setPendingModuleToggle(null)}
+            title={pendingModuleToggle?`${pendingModuleToggle.enable?'Enable':'Disable'} ${pendingModuleToggle.title}?`:''}
+            subtitle="Step 1 · Branch modules"
+            body={pendingModuleToggle?.enable
+              ?`Enabling ${pendingModuleToggle.title} makes its workspace visible to staff whose role includes access.`
+              :`Disabling ${pendingModuleToggle?.title??'this module'} hides its workspace from branch operators while keeping saved records intact.`}
+            confirmLabel={pendingModuleToggle?.enable?'Enable module':'Disable module'}
+            tone={pendingModuleToggle?.enable?'primary':'danger'}
+            busy={modBusy}
+            onConfirm={()=>{
+              const next=pendingModuleToggle;
+              setPendingModuleToggle(null);
+              if(next)void toggleModule(next.feature,next.enable);
+            }}
+          />
         </Panel>
       )}
 
