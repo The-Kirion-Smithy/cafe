@@ -28,6 +28,8 @@ export function SettingsWorkspace(c:Context){
 
  const policies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read',true);
  const policyHistory=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policy-history?limit=25&offset=0':'','stock_read',true);
+ const stockAdjPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'&&c.grant('erp','stock_read')?'stock-adjustment-policies':'','stock_read',false);
+ const creditPrepPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'credit-prep-policies':'','shift.read',false,'sales');
  const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
  const registers=useRead<Row[]>(c,'sales','registers','shift.read',false);
 
@@ -398,6 +400,24 @@ export function SettingsWorkspace(c:Context){
          />
         ):<EmptyState title="No custom operational policies set yet" message="Branch defaults remain active until an override revision is saved above."/>
        ):<Loading q={policies}/>}
+       {stockAdjPolicies.allowed&&stockAdjPolicies.data&&stockAdjPolicies.data.length>0&&(
+        <>
+         <h3>Inventory self-adjustment thresholds</h3>
+         <Table
+          rows={stockAdjPolicies.data.map(r=>({...r,statusLabel:r.enabled===true?'Active':'Disabled'}))}
+          cols={[['maxSelfAdjustQty','Self-adjust qty'],['maxSelfAdjustCentavos','Self-adjust value',true],['investigationQty','Investigation qty'],['investigationCentavos','Investigation value',true],['statusLabel','Status'],['reason','Policy reason']]}
+         />
+        </>
+       )}
+       {creditPrepPolicies.allowed&&creditPrepPolicies.data&&creditPrepPolicies.data.length>0&&(
+        <>
+         <h3>Credit-prep order limits</h3>
+         <Table
+          rows={creditPrepPolicies.data.map(r=>({...r,statusLabel:r.enabled===true?'Active':'Disabled'}))}
+          cols={[['maxOrderCreditCentavos','Max credit per order',true],['statusLabel','Status'],['reason','Policy reason']]}
+         />
+        </>
+       )}
       </div>
      )}
     </Panel>

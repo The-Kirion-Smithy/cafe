@@ -28,15 +28,15 @@ export const projectionLabel=(value:unknown)=>typeof value==='string'&&Object.pr
 export const movementLabel=(kind:unknown)=>kind==='Expense'?'Cash expense':kind==='CashIn'?'Cash in':kind==='CashOut'?'Cash out':kind==='Drop'?'Cash drop':str(kind);
 
 export function useRead<T>(c:Context,m:string,p:string,grant:string,watch=false,permissionFeature=m){
- const [data,setData]=useState<T|undefined>(),[error,setError]=useState(''),[observed,setObserved]=useState<number|null>(null),[loadedKey,setLoadedKey]=useState(''),[loadedCtx,setLoadedCtx]=useState('');
+ const [data,setData]=useState<T|undefined>(),[error,setError]=useState(''),[errorStatus,setErrorStatus]=useState<number|null>(null),[observed,setObserved]=useState<number|null>(null),[loadedKey,setLoadedKey]=useState(''),[loadedCtx,setLoadedCtx]=useState('');
  const granted=c.grant(permissionFeature,grant),allowed=!!p&&granted,idle=!p&&granted;
  const ctxKey=JSON.stringify([c.scope,c.sessionReadIdentity,m,p,permissionFeature,grant,allowed]);
  const readKey=JSON.stringify([ctxKey,c.rev]);
  // Immediately clear on scope, route, session, or permission revocation; keep current snapshot while same-scope c.rev reloads.
- if(loadedCtx&&loadedCtx!==ctxKey){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setObserved(null);}
- useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;if(!allowed){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setObserved(null);}async function load(){try{const v=await read<T>(c.branch,m,p,a.signal);if(live){setData(v);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError('');setObserved(Date.now());}}catch(e){if(live){if(e instanceof ApiError&&(e.status===401||e.status===403))setData(undefined);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch)timer=setTimeout(()=>void load(),2500);}}if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};},[c.branch,readKey,ctxKey,allowed,c.onError,watch]);
+ if(loadedCtx&&loadedCtx!==ctxKey){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setErrorStatus(null);setObserved(null);}
+ useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;if(!allowed){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setErrorStatus(null);setObserved(null);}async function load(){try{const v=await read<T>(c.branch,m,p,a.signal);if(live){setData(v);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError('');setErrorStatus(null);setObserved(Date.now());}}catch(e){if(live){if(e instanceof ApiError&&(e.status===401||e.status===403))setData(undefined);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError(reason(e));setErrorStatus(e instanceof ApiError?e.status:null);if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch)timer=setTimeout(()=>void load(),2500);}}if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};},[c.branch,readKey,ctxKey,allowed,c.onError,watch]);
  const sameCtx=allowed&&loadedCtx===ctxKey;
- return{data:sameCtx?data:undefined,error:sameCtx?error:'',allowed,idle,observed:sameCtx?observed:null,current:sameCtx&&loadedKey===readKey};
+ return{data:sameCtx?data:undefined,error:sameCtx?error:'',errorStatus:sameCtx?errorStatus:null,allowed,idle,observed:sameCtx?observed:null,current:sameCtx&&loadedKey===readKey};
 }
 
 // Explicitly extend an operator's loaded record window through the existing bounded list API.

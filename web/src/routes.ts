@@ -96,12 +96,20 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'settings/receipts':{title:'Receipt customization',summary:'Customize persisted non-fiscal receipt footer, paper width, and live 58/80mm sample previews.'},
   'settings/printers':{title:'Terminal printers & queue',summary:'Configure 58/80mm printer bindings, queue test prints, and inspect closed shift print history.'},
   'settings/policies':{title:'Branch operational policies',summary:'Manage branch-level defaults for kitchen warnings, deposits, lot expiry alerts, and dine-in drafts.'},
+  'fulfillment/floor':{title:'Floor tables & reservations',summary:'Configure dining room tables, track active seating, transfer table orders, and manage table bookings.'},
   'fulfillment/deliveries':{title:'Daily deliveries',summary:'Assign riders, dispatch ready orders, and confirm completed deliveries.'},
   'fulfillment/rates':{title:'Delivery rates',summary:'Configure delivery fee rates frozen onto orders at checkout.'},
   'fulfillment/bookings':{title:'Reservation calendar',summary:'Schedule room and coffee cart bookings in Asia/Manila time.'},
   'fulfillment/commitments':{title:'Booking stock commitments',summary:'Reserve stock against confirmed bookings and convert to unpaid sales.'},
   'fulfillment/deposits':{title:'Booking deposits',summary:'Record unearned liability deposits and apply or refund after cancellation.'},
   'fulfillment/resources':{title:'Booking resources',summary:'Configure reservable spaces, events, and mobile coffee carts.'},
+  'pos/sell':{title:'Counter sell & tender',summary:'Ring orders, apply discounts or parked drafts, and complete cash or verified digital payments.'},
+  'pos/handoff':{title:'Ready for handoff',summary:'Serve prepared orders to counter or dine-in customers after kitchen completion.'},
+  'pos/open-orders':{title:'Open & parked orders',summary:'Resume unpaid orders, park dining carts safely, or process manager-approved cancellations.'},
+  'pos/history':{title:'Sales history & reprints',summary:'Review completed orders, verify tender records, print audited receipt copies, and view print logs.'},
+  'pos/shift':{title:'My shift & cash count',summary:'Open register custody, perform blind cash counts, and complete shift closeout wizards.'},
+  'pos/shift-records':{title:'Shift receipts & print queue',summary:'Reprint shift Z-close reports and monitor thermal printer jobs.'},
+  'pos/exceptions':{title:'Expenses, transfers & reversals',summary:'Submit cash expense requests, handle manager-approved drawer movements, and review carry-overs.'},
 };
 
 export function screenMeta(route:RouteId|'unknown',subRoute:string,activeName?:string){
@@ -131,4 +139,30 @@ export function settingsAccessFrom(effective:Effective|null):boolean{
     (erpOn&&(has(effective,'erp','stock_read')||has(effective,'erp','stock_setup')||has(effective,'erp','procurement_read')))||
     (salesOn&&(has(effective,'sales','register.manage')||has(effective,'sales','approve-close')))
   );
+}
+
+/**
+ * Derive role-first landing destination strictly from active features and effective grants (G2).
+ * Finance-only users without Sales land directly in Financial Reports instead of a Sales-gated overview.
+ */
+export function landingRouteFrom(effective:Effective|null):RouteId{
+  if(!effective)return 'owner';
+  const admin=has(effective,'iam','admin');
+  const salesOn=businessEnabled&&effective.features.some(f=>f.feature==='sales'&&f.enabled&&f.available);
+  const erpOn=businessEnabled&&effective.features.some(f=>f.feature==='erp'&&f.enabled&&f.available);
+  const peopleOn=businessEnabled&&effective.features.some(f=>f.feature==='people'&&f.enabled&&f.available);
+  const docsOn=businessEnabled&&effective.features.some(f=>f.feature==='documents'&&f.enabled&&f.available);
+
+  if(salesOn&&(has(effective,'sales','approve-close')||has(effective,'sales','report.read')))return 'owner';
+  if(admin&&(salesOn||erpOn))return 'owner';
+  if(admin)return 'admin';
+  if(erpOn&&(has(effective,'erp','finance_read')||has(effective,'erp','journal_read')))return 'reports';
+  if(salesOn&&(has(effective,'sales','prepare')||has(effective,'sales','ready')||has(effective,'sales','kitchen.read')))return 'kitchen';
+  if(salesOn&&(has(effective,'sales','close')||has(effective,'sales','shift.read')))return 'pos';
+  if(salesOn&&(has(effective,'sales','delivery.read')||has(effective,'sales','booking.read')))return 'fulfillment';
+  if(erpOn&&(has(effective,'erp','stock_read')||has(effective,'erp','procurement_read')))return 'erp';
+  if(erpOn&&(has(effective,'erp','catalog_read')||has(effective,'erp','catalog_write')))return 'menu';
+  if(peopleOn&&(has(effective,'people','attendance.self')||has(effective,'people','employee.read')||has(effective,'people','attendance.manage')))return 'people';
+  if(docsOn&&has(effective,'documents','read'))return 'documents';
+  return 'owner';
 }

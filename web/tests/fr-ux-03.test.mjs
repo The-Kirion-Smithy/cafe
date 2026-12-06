@@ -92,3 +92,30 @@ test('FR-UX-03 eliminates all native window.confirm() calls across web/src', () 
   roots.forEach(walk);
   assert.deepEqual(matches, [], 'No native window.confirm() calls may remain in presentation code');
 });
+
+test('G2 role-first landing routes finance-only, cashier, kitchen, buyer, admin, and owner cleanly', async () => {
+  const {landingRouteFrom, SUBROUTE_META} = await loadModule('src/routes.ts');
+
+  const mk = (features, permissions) => ({
+    features: features.map(f => ({feature: f, enabled: true, available: true})),
+    permissions: permissions.map(([feature, action]) => ({feature, action})),
+  });
+
+  // Finance / accountant user without sales module must land in Financial Reports (G2)
+  assert.equal(landingRouteFrom(mk(['erp'], [['erp', 'finance_read'], ['erp', 'journal_read']])), 'reports');
+  // Inventory / buyer user without sales or finance lands in Inventory & purchasing
+  assert.equal(landingRouteFrom(mk(['erp'], [['erp', 'stock_read'], ['erp', 'procurement_read']])), 'erp');
+  // Cashier lands in Point of Sale
+  assert.equal(landingRouteFrom(mk(['sales'], [['sales', 'shift.read'], ['sales', 'confirm-cart']])), 'pos');
+  // Barista / Kitchen lands in Kitchen Board
+  assert.equal(landingRouteFrom(mk(['sales'], [['sales', 'kitchen.read'], ['sales', 'prepare']])), 'kitchen');
+  // Pure IAM admin without sales/erp lands in Admin
+  assert.equal(landingRouteFrom(mk(['iam'], [['iam', 'admin']])), 'admin');
+  // Owner / branch manager lands in Owner overview
+  assert.equal(landingRouteFrom(mk(['sales', 'erp'], [['sales', 'approve-close'], ['erp', 'finance_read']])), 'owner');
+
+  // Consolidated FR-UX-03B canonical subroutes are registered
+  for (const key of ['fulfillment/floor', 'pos/sell', 'pos/handoff', 'pos/open-orders', 'pos/history', 'pos/shift', 'pos/shift-records', 'pos/exceptions']) {
+    assert.ok(SUBROUTE_META[key]?.title, `Missing SUBROUTE_META for ${key}`);
+  }
+});

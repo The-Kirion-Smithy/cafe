@@ -5,7 +5,7 @@ import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {ExportBar} from '../ui/ExportBar';
 import {CurrencyBarChart,CompositionChart,TrendBarChart} from '../ui/Charts';
 import {humanPosting,humanStatus,shortCode,splitRecordDetails} from '../ui/Humanize';
-import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, StatStrip, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
+import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, EmptyState, StatStrip, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 
 
@@ -174,7 +174,43 @@ function GeneralLedger(c:Context&{openJournal:(journal:string)=>void}){
 
 
 export function ErpReports(c:Context){
- const available=reportTypes.filter(x=>c.grant('erp',x.grant));const [localDest,setLocalDest]=useState('trial-balance');const activeDest=c.subRoute&&/^[a-z-]+$/.test(c.subRoute)?c.subRoute:localDest;const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[search,setSearch]=useState(''),[kind,setKind]=useState('All'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[detail,setDetail]=useState<Row|null>(null),[journal,setJournal]=useState('');
+ const available=reportTypes.filter(x=>c.grant('erp',x.grant));
+ const hasFinanceOrJournal=c.grant('erp','journal_read')||c.grant('erp','finance_read');
+ const categories:SubnavCategory[]=[
+  ...(hasFinanceOrJournal?[{
+   id:'statements',
+   label:'Financial statements',
+   items:[
+    {id:'trial-balance',label:'Trial balance & party statements'},
+    ...(qualification&&c.grant('erp','journal_read')?[{id:'income',label:'Income statement'},{id:'position',label:'Financial position'}]:[]),
+   ],
+  }]:[]),
+  {
+   id:'ledgers',
+   label:'Ledgers & aging',
+   items:[
+    ...(qualification&&c.grant('erp','journal_read')?[{id:'ledger',label:'General ledger'}]:[]),
+    ...(qualification&&c.grant('erp','finance_read')?[{id:'aging',label:'AP / AR aging'}]:[]),
+    ...(c.grant('erp','journal_read')?[{id:'reconciliation',label:'Ledger reconciliation'}]:[]),
+   ],
+  },
+  ...(qualification&&c.grant('erp','stock_read')&&c.grant('sales','report.read')?[{
+   id:'profitability',
+   label:'Margins & costs',
+   items:[{id:'margins',label:'Margin summary'},{id:'sale-costs',label:'Historical sale costs'}],
+  }]:[]),
+  ...(available.length>0?[{
+   id:'records',
+   label:'Records browser',
+   items:[{id:'records',label:'Branch records'}],
+  }]:[]),
+ ].filter(cat=>cat.items.length>0);
+ const allDest=categories.flatMap(cat=>cat.items);
+ const defaultDest=allDest[0]?.id??'records';
+ const [localDest,setLocalDest]=useState(defaultDest);
+ const requestedDest=c.subRoute&&/^[a-z-]+$/.test(c.subRoute)?c.subRoute:localDest;
+ const currentDest=allDest.some(i=>i.id===requestedDest)?requestedDest:defaultDest;
+ const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[search,setSearch]=useState(''),[kind,setKind]=useState('All'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[detail,setDetail]=useState<Row|null>(null),[journal,setJournal]=useState('');
  const report=available.find(x=>x.id===selected)??available[0];const pageSize=25;
  const rows=useRead<Row[]>(c,'erp',report?report.id+'?limit='+pageSize+'&offset='+offset:'',report?.grant??'',true);
  const items=useErpPages(c,'items','stock_read',rowId('itemId')),locations=useErpPages(c,'locations','stock_read',rowId('locationId')),parties=useErpPages(c,'parties','party_read',rowId('partyId')),accounts=useErpPages(c,'accounts','journal_read',rowId('accountId'));
@@ -222,38 +258,6 @@ export function ErpReports(c:Context){
    })()}
    {journal&&journalDetail.allowed&&<Panel title={`Posted journal detail · ${shortCode(journal)}`}><Freshness q={journalDetail}/>{currentJournal?<><p><strong>{humanPosting(currentJournal.header.postingType)}</strong> · {str(currentJournal.header.businessDate)}</p><details className="audit-disclosure" style={{marginBottom:'10px'}}><summary>Technical &amp; audit references</summary><dl className="report-detail" style={{marginTop:'8px'}}><div><dt>Journal ID</dt><dd className="mono-num">{journal}</dd></div><div><dt>Source reference</dt><dd className="mono-num">{str(currentJournal.header.sourceId)}</dd></div><div><dt>Subject reference</dt><dd className="mono-num">{str(currentJournal.header.subjectId)}</dd></div></dl></details>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??shortCode(r.accountId)}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>;
 
- const categories:SubnavCategory[]=[
-  {
-   id:'statements',
-   label:'Financial statements',
-   items:[
-    {id:'trial-balance',label:'Trial balance & party statements'},
-    ...(qualification&&c.grant('erp','journal_read')?[{id:'income',label:'Income statement'},{id:'position',label:'Financial position'}]:[]),
-   ],
-  },
-  {
-   id:'ledgers',
-   label:'Ledgers & aging',
-   items:[
-    ...(qualification&&c.grant('erp','journal_read')?[{id:'ledger',label:'General ledger'}]:[]),
-    ...(qualification&&c.grant('erp','finance_read')?[{id:'aging',label:'AP / AR aging'}]:[]),
-    ...(c.grant('erp','journal_read')?[{id:'reconciliation',label:'Ledger reconciliation'}]:[]),
-   ],
-  },
-  ...(qualification&&c.grant('erp','stock_read')&&c.grant('sales','report.read')?[{
-   id:'profitability',
-   label:'Margins & costs',
-   items:[{id:'margins',label:'Margin summary'},{id:'sale-costs',label:'Historical sale costs'}],
-  }]:[]),
-  {
-   id:'records',
-   label:'Records browser',
-   items:[{id:'records',label:'Branch records'}],
-  },
- ];
- const allDest=categories.flatMap(cat=>cat.items);
- const currentDest=allDest.some(i=>i.id===activeDest)?activeDest:(allDest[0]?.id??'records');
-
  function renderReport(){
   switch(currentDest){
    case 'income':return <IncomeStatement {...c}/>;
@@ -275,7 +279,7 @@ export function ErpReports(c:Context){
     {label:'Active view',value:allDest.find(i=>i.id===currentDest)?.label??'—'},
     {label:'Records on page',value:pageRows?pageRows.length:'—'}
    ]}/>
-   <Subnav categories={categories} activeId={currentDest} baseRoute="reports" onSelect={setLocalDest} ariaLabel="Financial report sections"/>
+   {categories.length>0?<Subnav categories={categories} activeId={currentDest} baseRoute="reports" onSelect={setLocalDest} ariaLabel="Financial report sections"/>:<EmptyState title="No reports authorized" message="Ask an administrator to grant financial or branch record report permissions."/>}
    {renderReport()}
   </div>
  );

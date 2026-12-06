@@ -655,7 +655,9 @@ export function MenuWorkspace(c:Context){
   const channelPolicies=useRead<Row[]>(c,'erp',qualification?'channel-policies?limit=100&offset=0':'','catalog_read');
   const variantStrategies=useRead<Row[]>(c,'erp',qualification?'variant-strategies?limit=100&offset=0':'','catalog_read');
   const bindings=useRead<Row[]>(c,'sales','recipe-bindings','recipe.manage');
+  const priceSchedules=useErpPages(c,qualification?'price-schedules':'','catalog_read',rowId('priceId'));
   const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','approve-cash-operation',false,'sales');
+  const discountGovernances=useRead<Row[]>(c,'erp',qualification?'discount-governances':'','approve-cash-operation',false,'sales');
   const now=new Date(),today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
   const [search,setSearch]=useState('');
   const [statusFilter,setStatusFilter]=useState('All');
@@ -671,7 +673,7 @@ export function MenuWorkspace(c:Context){
 
   // Pricing & discounts drawer state
   const [priceDrawer,setPriceDrawer]=useState(false);
-  const [priceVar,setPriceVar]=useState(''),[priceScope,setPriceScope]=useState<'CompanyBase'|'BranchOverride'|'ChannelOverride'>('BranchOverride'),[priceAmt,setPriceAmt]=useState(''),[priceReason,setPriceReason]=useState('Scheduled branch price update');
+  const [priceVar,setPriceVar]=useState(''),[priceScope,setPriceScope]=useState<'CompanyBase'|'BranchOverride'|'ChannelOverride'>('BranchOverride'),[priceChannel,setPriceChannel]=useState<'Counter'|'DineIn'|'Takeout'|'Delivery'>('DineIn'),[priceFrom,setPriceFrom]=useState(today),[priceTo,setPriceTo]=useState(''),[priceAmt,setPriceAmt]=useState(''),[priceReason,setPriceReason]=useState('Scheduled branch price update');
   const [discountDrawer,setDiscountDrawer]=useState(false);
   const [discCode,setDiscCode]=useState(''),[discName,setDiscName]=useState(''),[discKind,setDiscKind]=useState<'Scheduled'|'Product'|'Customer'|'Quantity'|'Discretionary'>('Scheduled'),[discPct,setDiscPct]=useState('10'),[discFixed,setDiscFixed]=useState('0'),[discReason,setDiscReason]=useState('Promotional discount rule');
 
@@ -964,13 +966,24 @@ export function MenuWorkspace(c:Context){
           <div className="action-row">
             {c.grant('erp','catalog_write')&&<Btn disabled={c.busy||!catalog.data?.length} onClick={()=>setPriceDrawer(true)}>+ Publish price update</Btn>}
           </div>
-          <p className="muted">Update menu prices by branch or sales channel without changing underlying item identity.</p>
+          <p className="muted">Published company base, branch override, and channel-specific price schedules resolved dynamically at checkout (Channel &gt; Branch &gt; Company base).</p>
+          <Freshness q={priceSchedules}/>
+          {priceSchedules.data?(
+            priceSchedules.data.length>0?(
+              <Table
+                rows={priceSchedules.data.map(r=>({...r,itemName:str(catalog.data?.find(m=>m.variantId===r.variantId)?.description??r.variantId),scopeLabel:r.scope==='ChannelOverride'?'Channel override':r.scope==='BranchOverride'?'Branch override':'Company base',channelLabel:r.channel==='ALL'?'All channels':humanActionName(r.channel),dateRange:r.effectiveTo?`${str(r.effectiveFrom)} → ${str(r.effectiveTo)}`:`${str(r.effectiveFrom)} onward`,statusLabel:r.enabled===true?'Active':'Disabled'}))}
+                cols={[['itemName','Menu item'],['scopeLabel','Scope'],['channelLabel','Channel'],['unitCentavos','Scheduled price',true],['dateRange','Effective window'],['statusLabel','Status'],['reason','Reason']]}
+              />
+            ):<EmptyState title="No scheduled price overrides yet" message="Catalog items currently use their default base catalog price. Publish a price schedule above to override by branch, channel, or date window."/>
+          ):<Loading q={priceSchedules}/>}
+          <MoreRecords label="Price schedules" q={priceSchedules} busy={c.busy}/>
+          <h3>Current base catalog pricing</h3>
           {catalog.data?(
             catalog.data.length>0?(
               <Table
                 rows={catalog.data.map(r=>({...r,availabilityText:projectionLabel(r.availabilityStatus)}))}
-                cols={[['description','Menu item'],['unitCentavos','Current price',true],['availabilityText','Status']]}
-                action={c.grant('erp','catalog_write')?r=><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPriceVar(str(r.variantId));setPriceAmt(((Number(r.unitCentavos)||0)/100).toFixed(2));setPriceDrawer(true);}}>Update price</button>:undefined}
+                cols={[['description','Menu item'],['unitCentavos','Base catalog price',true],['availabilityText','Status']]}
+                action={c.grant('erp','catalog_write')?r=><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPriceVar(str(r.variantId));setPriceAmt(((Number(r.unitCentavos)||0)/100).toFixed(2));setPriceFrom(today);setPriceTo('');setPriceDrawer(true);}}>Schedule price</button>:undefined}
               />
             ):<EmptyState title="No menu items priced" message="Add a menu product first to schedule price updates."/>
           ):<Loading q={catalog}/>}
@@ -993,6 +1006,20 @@ export function MenuWorkspace(c:Context){
                   />
                 ):<EmptyState title="No discount rules" message="Create a scheduled or coupon discount rule for POS cashiers."/>
               ):<Loading q={discountRules}/>}
+              {discountGovernances.allowed&&(
+                <>
+                  <h3>Discount governance &amp; safety caps</h3>
+                  <Freshness q={discountGovernances}/>
+                  {discountGovernances.data?(
+                    discountGovernances.data.length>0?(
+                      <Table
+                        rows={discountGovernances.data.map(g=>({...g,maxPctLabel:`${((Number(g.maxCombinedBps)||0)/100).toFixed(2)}%`,stackLabel:g.allowStackingDefault?'Allowed':'Single discount default',statusLabel:g.enabled===true?'Active':'Disabled'}))}
+                        cols={[['maxPctLabel','Max combined %'],['maxCombinedCentavos','Max combined cap',true],['minSellingPriceCentavos','Floor price',true],['discretionaryApprovalThresholdCentavos','Manager approval above',true],['stackLabel','Stacking'],['statusLabel','Status'],['reason','Policy reason']]}
+                      />
+                    ):<EmptyState title="No custom discount cap published" message="Server defaults apply until a branch discount governance cap is published."/>
+                  ):<Loading q={discountGovernances}/>}
+                </>
+              )}
             </>
           ):<EmptyState title="Discount management restricted" message="Discount configuration requires supervisor cash approval authority."/>}
         </Panel>
@@ -1114,9 +1141,16 @@ export function MenuWorkspace(c:Context){
         <div className="form-stack">
           <label>Menu item<select value={priceVar} onChange={e=>setPriceVar(e.target.value)}><option value="">Select menu item…</option>{(catalog.data??[]).map(m=><option key={str(m.variantId)} value={str(m.variantId)}>{str(m.description)} · current {money(m.unitCentavos)}</option>)}</select></label>
           <label>Price scope<select value={priceScope} onChange={e=>setPriceScope(e.target.value as 'CompanyBase'|'BranchOverride'|'ChannelOverride')}><option value="CompanyBase">Company base price</option><option value="BranchOverride">Branch price override</option><option value="ChannelOverride">Sales channel override</option></select></label>
+          {priceScope==='ChannelOverride'&&(
+            <label>Sales channel<select value={priceChannel} onChange={e=>setPriceChannel(e.target.value as 'Counter'|'DineIn'|'Takeout'|'Delivery')}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option><option value="Delivery">Delivery</option></select></label>
+          )}
+          <div className="form-grid-2">
+            <Input label="Effective from (YYYY-MM-DD)" type="date" value={priceFrom} set={setPriceFrom}/>
+            <Input label="Effective through (optional)" type="date" value={priceTo} set={setPriceTo}/>
+          </div>
           <Input label="New unit price (PHP)" value={priceAmt} set={setPriceAmt} inputMode="decimal"/>
           <Input label="Reason" value={priceReason} set={setPriceReason}/>
-          <Btn disabled={c.busy||!priceVar||!priceAmt.trim()||!priceReason.trim()} onClick={()=>{const priceId=uid();void c.run(()=>erp('price-schedule',{sourceId:priceId,priceId,variantId:id(priceVar),scope:priceScope,channel:priceScope==='ChannelOverride'?'DineIn':'All',unitCentavos:cents(priceAmt.trim()),effectiveFrom:today,effectiveTo:null,enabled:true,reason:priceReason.trim()}),{title:'Publish price schedule',onSuccess:()=>setPriceDrawer(false)});}}>Publish price schedule</Btn>
+          <Btn disabled={c.busy||!priceVar||!priceAmt.trim()||!priceFrom.trim()||!priceReason.trim()} onClick={()=>{const priceId=uid();void c.run(()=>erp('price-schedule',{sourceId:priceId,priceId,variantId:id(priceVar),scope:priceScope,channel:priceScope==='ChannelOverride'?priceChannel:'ALL',unitCentavos:cents(priceAmt.trim()),effectiveFrom:priceFrom.trim(),effectiveTo:priceTo.trim()||null,enabled:true,reason:priceReason.trim()}),{title:'Publish price schedule',onSuccess:()=>{setPriceTo('');setPriceDrawer(false);}});}}>Publish price schedule</Btn>
         </div>
       </Dialog>
 

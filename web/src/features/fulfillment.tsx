@@ -10,6 +10,7 @@ import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {humanActionName,humanStatus,shortCode} from '../ui/Humanize';
 import { useRead, useErpPages, rowId, Panel, Freshness, Table, Loading, Pick, str, Input, Btn, useModifierSelection, MoreRecords, ModifierFields, bounded, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
+import { MerchantSettlementAndGovernancePanel } from './owner';
 
 
 function manilaInput(v:unknown){if(typeof v!=='string'||!Number.isFinite(Date.parse(v)))return '';return new Date(Date.parse(v)+8*3600000).toISOString().slice(0,16);}
@@ -63,6 +64,7 @@ export function Fulfillment(c:Context){
  function resetBooking(){setBookingEdit(null);setResource('');setCustomer('');setContact('');setStart('');setEnd('');setHeadcount('1');setVenue('');setNotes('');}
  async function checkedAction(path:string,grant:string,row:Row,field:string,make:()=>Operation,meta?:Parameters<Context['run']>[1]){if(guard.current||c.busy||!c.grant('sales',grant))return;guard.current=true;setChecking(true);setProblem('');try{const current=await read<Row[]>(c.branch,'sales',path);const match=current.find(r=>r[field]===row[field]);if(!match||match.version!==row.version||('saleVersion'in row&&row.saleVersion!==match.saleVersion)||('state'in row&&row.state!==match.state)){setProblem('Record changed. Refresh and explicitly review the current version before trying again. No command sent.');c.refresh();return;}void c.run(make,meta);}catch(e){setProblem(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}finally{guard.current=false;setChecking(false);}}
  function bookingBody(){if(!selectedResource||selectedResource.enabled!==true)throw Error('Select an enabled resource.');const begins=bookingDate(start),ends=bookingDate(end);if(Date.parse(begins)<=Date.now()||Date.parse(ends)<=Date.parse(begins)||Date.parse(ends)-Date.parse(begins)>31*86400000)throw Error('Choose a future interval up to 31 days.');const n=whole(headcount,10000);if(typeof selectedResource.capacity!=='number'||n>selectedResource.capacity)throw Error('Headcount exceeds resource capacity.');if(notes.length>500)throw Error('Notes maximum 500 characters.');return{bookingId:bookingEdit?id(bookingEdit.bookingId):uid(),resourceId:id(selectedResource.resourceId),resourceVersion:version(selectedResource.version),kind:str(selectedResource.kind),customerName:bounded(customer,160),contact:bounded(contact,100),startsAt:begins,endsAt:ends,headcount:n,location:bounded(venue,500),notes:notes.trim()};}
+ const hasFloor=qualification&&(c.grant('sales','menu.read')||c.grant('sales','booking.read'));
  const navCategories:SubnavCategory[]=[
   {id:'dispatch',label:'Delivery dispatch',items:[
    ...(deliveries.allowed?[{id:'deliveries',label:'Daily deliveries',badge:deliveries.data?.length||undefined}]:[]),
@@ -76,12 +78,15 @@ export function Fulfillment(c:Context){
    ]:[]),
    ...(resources.allowed?[{id:'resources',label:'Booking resources'}]:[]),
   ]},
+  ...(hasFloor?[{id:'floor',label:'Floor service',items:[
+   {id:'floor',label:'Tables & dining reservations'},
+  ]}]:[]),
  ].filter(cat=>cat.items.length>0);
  const validDests=new Set(navCategories.flatMap(cat=>cat.items.map(i=>i.id)));
- const defaultDest=deliveries.allowed?'deliveries':bookings.allowed?'bookings':rates.allowed?'rates':'resources';
+ const defaultDest=deliveries.allowed?'deliveries':bookings.allowed?'bookings':rates.allowed?'rates':resources.allowed?'resources':'floor';
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
  const selectDest=(dest:string)=>{window.location.hash='#/fulfillment/'+dest;};
- if(!rates.allowed&&!deliveries.allowed&&!resources.allowed&&!bookings.allowed){
+ if(!rates.allowed&&!deliveries.allowed&&!resources.allowed&&!bookings.allowed&&!hasFloor){
   return <div className="thermal-stack">{problem&&<p role="alert">{problem}</p>}<Panel title="Fulfillment unavailable"><p>No effective fulfillment read grants.</p></Panel></div>;
  }
  return (
@@ -98,6 +103,12 @@ export function Fulfillment(c:Context){
    )}
    {activeDest==='commitments'&&qualification&&bookings.allowed&&<BookingStockCommitments {...c}/>}
    {activeDest==='deposits'&&qualification&&bookings.allowed&&<BookingDepositsPanel {...c}/>}
+   {activeDest==='floor'&&hasFloor&&(
+    <div className="thermal-stack">
+     <MerchantSettlementAndGovernancePanel {...c} section="tables"/>
+     <MerchantSettlementAndGovernancePanel {...c} section="reservations"/>
+    </div>
+   )}
    {activeDest==='rates'&&rates.allowed&&(
     <Panel title="Published delivery rates"><Freshness q={rates}/>{rates.data?<><Table rows={rates.data.map(r=>({...r,enabledLabel:r.enabled===true?'Active':'Disabled'}))} cols={[['description','Rate'],['feeCentavos','Fee',true],['enabledLabel','Status']]} action={r=>r.enabled===true&&c.grant('sales','delivery-rate-disable')?<Btn disabled={c.busy} onClick={()=>void c.run(()=>sales('delivery-rate-disable',{revisionId:id(r.revisionId)}),{title:'Disable delivery rate',critical:true,confirmTitle:`Disable delivery rate "${str(r.description)}"?`,confirmBody:'Future orders cannot select this rate. Existing bills keep their frozen fee.',confirmLabel:'Disable rate',confirmTone:'danger'})}>Disable rate</Btn>:null}/>{c.grant('sales','delivery-rate-publish')&&<div className="form-stack"><Input label="Delivery rate name" value={rateName} set={setRateName}/><Input label="Delivery fee (PHP)" value={fee} set={setFee}/><Btn disabled={c.busy||!rateName.trim()||!fee} onClick={()=>void c.run(()=>sales('delivery-rate-publish',{revisionId:uid(),description:bounded(rateName,160),feeCentavos:cents(fee)}),{title:'Publish delivery rate',onSuccess:()=>{setRateName('');setFee('');}})}>Publish delivery rate</Btn></div>}</>:<Loading q={rates}/>}</Panel>
    )}

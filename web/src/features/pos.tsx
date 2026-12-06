@@ -3,8 +3,8 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {change,reason} from '../iam';
 import {sales,erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Wizard,type WizardStep} from '../ui/Wizard';
+import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {humanStatus,humanActionName,parsePolicyValue,shortCode} from '../ui/Humanize';
-import {WorkspaceTabs} from '../ui/Tabs';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {closingDispositionGuidance} from '../closing-disposition-guidance';
 import {ReceiptPreviewModal} from '../ui/ReceiptPreviewModal';
@@ -47,6 +47,10 @@ export function Cashier(c:Context){
  const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
  const branchPolicies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read');
  const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
+ const additionalFundings=useRead<Row[]>(c,'erp',qualification?'opening-additional-fundings':'','shift.read',false,'sales');
+ const shiftCashTransfers=useRead<Row[]>(c,'erp',qualification?'shift-cash-transfers':'','shift.read',false,'sales');
+ const [printAuditSaleId,setPrintAuditSaleId]=useState('');
+ const orderPrints=useRead<Row[]>(c,'erp',qualification&&printAuditSaleId?'order-prints?saleId='+encodeURIComponent(printAuditSaleId)+'&limit=25&offset=0':'','orders.read',false,'sales');
 
  const [cart,setCart]=useState<CartSelection[]>(()=>{const value=restore(c.scope+'/cart');return Array.isArray(value)?value.filter(validCart).slice(0,100):[];});
  const [cartError,setCartError]=useState('');
@@ -1206,24 +1210,54 @@ export function Cashier(c:Context){
        rcptRef:receiptReference(r)??(r.state==='Voided'?'Cancelled':'Recorded'),
       }))}
       cols={[['orderNum','Order'],['itemsSummary','Items'],['totalCentavos','Total',true],['tenderLabel','Payments'],['lifeLabel','Status'],['rcptRef','Receipt']]}
-      action={r=>isOrderPaid(r)?(
-       <button
-        type="button"
-        className="secondary compact-btn"
-        disabled={c.busy}
-        onClick={async()=>{
-         const res=await c.run(()=>erp('order-document-render',{printId:uid(),saleId:id(r.saleId),documentKind:'CustomerReceipt',reason:'Cashier sales history reprint'}));
-         if(res){
-          const copy=typeof res.result?.sequenceNumber==='number'?res.result.sequenceNumber:1;
-          setHistoryPreview({order:r,reprintCopy:copy});
-         }
-        }}
-       >
-        Reprint Receipt
-       </button>
-      ):null}
+      action={r=>(
+       <div className="action-row">
+        {isOrderPaid(r)&&(
+         <button
+          type="button"
+          className="secondary compact-btn"
+          disabled={c.busy}
+          onClick={async()=>{
+           const res=await c.run(()=>erp('order-document-render',{printId:uid(),saleId:id(r.saleId),documentKind:'CustomerReceipt',reason:'Cashier sales history reprint'}));
+           if(res){
+            const copy=typeof res.result?.sequenceNumber==='number'?res.result.sequenceNumber:1;
+            setHistoryPreview({order:r,reprintCopy:copy});
+           }
+          }}
+         >
+          Reprint Receipt
+         </button>
+        )}
+        {qualification&&(
+         <button
+          type="button"
+          className="secondary compact-btn"
+          onClick={()=>{const sid=id(r.saleId);setPrintAuditSaleId(prev=>prev===sid?'':sid);}}
+         >
+          {printAuditSaleId===id(r.saleId)?'Hide print log':'Print log'}
+         </button>
+        )}
+       </div>
+      )}
      />
     ):<EmptyState title="No completed or voided orders yet" message="Paid and voided transactions appear here once completed."/>:<Loading q={orders}/>}
+    {printAuditSaleId&&(
+     <div className="notice" style={{marginTop:'12px'}}>
+      <div className="panel-head">
+       <strong>Order document print log · {formatOrderShortRef(printAuditSaleId)}</strong>
+       <button type="button" className="secondary compact-btn" onClick={()=>setPrintAuditSaleId('')}>Close</button>
+      </div>
+      <Freshness q={orderPrints}/>
+      {orderPrints.data?(
+       orderPrints.data.length>0?(
+        <Table
+         rows={orderPrints.data.map(p=>({...p,kindLabel:humanActionName(p.documentKind),copyLabel:p.isReprint?'Reprint #'+str(p.sequenceNumber):'Original #'+str(p.sequenceNumber),printedAt:fmtTime(p.createdAt),printRef:shortCode(p.printId)}))}
+         cols={[['kindLabel','Document'],['copyLabel','Copy'],['reason','Reason'],['printedAt','Recorded'],['printRef','Print ref']]}
+        />
+       ):<p className="muted">No document render or reprint entries recorded for this order yet.</p>
+      ):<Loading q={orderPrints}/>}
+     </div>
+    )}
    </Panel>
    {historyPreview&&(
     <ReceiptPreviewModal
@@ -1243,7 +1277,7 @@ export function Cashier(c:Context){
   </div>
  );
 
- const exceptionsPanel=<div className="thermal-stack"><div className="operational-grid">{drawerOps.allowed&&<Panel title="Drawer movement and recovery"><Freshness q={drawerOps}/><p className="muted">Complete any pending cash movement before starting another. Only manager-approved movements can be initiated.</p>{drawerOps.data?<><h3>Cash movement history</h3><Table rows={drawerOps.data.map(r=>({...r,kindLabel:humanActionName(r.kind),stateLabel:humanStatus(r.state),journalShort:r.journalId?shortCode(r.journalId):'—',shiftLabel:s&&r.shiftId===s.shiftId?'Current shift':'Previous shift'}))} cols={[['kindLabel','Movement'],['amountCentavos','Amount',true],['reason','Reason'],['shiftLabel','Shift'],['stateLabel','Status'],['journalShort','Journal ref']]} action={r=>r.state==='Pending'?<Btn disabled={c.busy||s?.state!=='Open'||r.shiftId!==s?.shiftId||r.shiftVersion!==s?.version} onClick={()=>command('drawer-operation-complete',()=>({custody:custody(),operationId:id(r.operationId)}),{title:'Complete existing drawer movement',critical:true,confirmTitle:`Confirm ${humanActionName(r.kind)} (${money(r.amountCentavos)}) occurred?`,confirmBody:operational?'Attest the original cash movement already occurred exactly once. Do not repeat the movement.':'Attest the existing synthetic movement only, without repeating cash handling.',confirmLabel:'Complete movement'})}>Complete existing movement</Btn>:null}/>{approvals.data?<><h3>Approved drawer movements</h3><Freshness q={approvals}/><Table rows={movementApprovals.map(r=>({...r,expiresAtFmt:fmtTime(r.expiresAt)}))} displayCell={movementCell} cols={[['kind','Movement'],['amountCentavos','Amount',true],['reason','Approved reason'],['expiresAtFmt','Expires']]} action={r=><Btn disabled={c.busy||s?.state!=='Open'||!c.grant('sales','drawer-operation-intent')||drawerOps.data?.some(d=>d.state==='Pending')} onClick={()=>command('drawer-operation-intent',()=>({custody:custody(),operationId:id(r.operationId),kind:str(r.kind),amountCentavos:version(r.amountCentavos),approvalId:id(r.approvalId),reason:str(r.reason)}),{title:'Begin approved drawer movement',critical:true,confirmTitle:`Start ${humanActionName(r.kind)} (${money(r.amountCentavos)})?`,confirmBody:operational?'Record the exact approved movement intent before physical cash handling. Do not move cash twice.':'Record this exact approved synthetic movement intent without moving cash twice.',confirmLabel:'Begin movement'})}>Begin approved movement</Btn>}/></>:<Loading q={approvals}/>}</>:<Loading q={drawerOps}/>}</Panel>}{(refundApprovals.allowed||refundPending.allowed)&&<Panel title="Approved reversal and recovery"><p className="muted">Start or complete manager-approved order reversals here.</p>{refundPending.allowed&&<><h3>Pending reversals</h3>{refundPending.data?refundPending.data.length?refundPending.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><Btn disabled={c.busy||s?.state!=='Open'||row.shiftVersion!==s?.version} onClick={()=>refundCommand(row,true,{title:'Complete full reversal',critical:true,confirmTitle:'Complete pending order reversal?',confirmBody:operational?'Confirm ALL original-channel effects already occurred exactly once. Do not repeat payout.':'Synthetic qualification only: confirm ALL original-channel effects occurred once.',confirmLabel:'Complete reversal'})}>Complete existing full reversal</Btn></div>):<p className="muted">No pending reversals.</p>:<Loading q={refundPending}/>}</>}{refundApprovals.allowed&&<><h3>Approved reversals</h3>{refundApprovals.data?refundApprovals.data.length?refundApprovals.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><span>Approval expires {fmtTime(row.expiresAt)}</span><Btn disabled={c.busy||pendingMixed||s?.state!=='Open'||!refundPending.data} onClick={()=>refundCommand(row,false,{title:'Begin approved reversal',critical:true,confirmTitle:'Begin approved full order reversal?',confirmBody:operational?'Record the approved full reversal intent before any physical or provider refund. Do not repeat any refund.':'Persist exact refund intent before any external payout.',confirmLabel:'Begin reversal'})}>Begin approved full reversal</Btn></div>):<p className="muted">No approved reversals waiting.</p>:<Loading q={refundApprovals}/>}</>}</Panel>}</div>{qualification&&<CashierExpenseRequests {...c} mode="cashier"/>}</div>;
+ const exceptionsPanel=<div className="thermal-stack"><div className="operational-grid">{drawerOps.allowed&&<Panel title="Drawer movement and recovery"><Freshness q={drawerOps}/><p className="muted">Complete any pending cash movement before starting another. Only manager-approved movements can be initiated.</p>{drawerOps.data?<><h3>Cash movement history</h3><Table rows={drawerOps.data.map(r=>({...r,kindLabel:humanActionName(r.kind),stateLabel:humanStatus(r.state),journalShort:r.journalId?shortCode(r.journalId):'—',shiftLabel:s&&r.shiftId===s.shiftId?'Current shift':'Previous shift'}))} cols={[['kindLabel','Movement'],['amountCentavos','Amount',true],['reason','Reason'],['shiftLabel','Shift'],['stateLabel','Status'],['journalShort','Journal ref']]} action={r=>r.state==='Pending'?<Btn disabled={c.busy||s?.state!=='Open'||r.shiftId!==s?.shiftId||r.shiftVersion!==s?.version} onClick={()=>command('drawer-operation-complete',()=>({custody:custody(),operationId:id(r.operationId)}),{title:'Complete existing drawer movement',critical:true,confirmTitle:`Confirm ${humanActionName(r.kind)} (${money(r.amountCentavos)}) occurred?`,confirmBody:operational?'Attest the original cash movement already occurred exactly once. Do not repeat the movement.':'Attest the existing synthetic movement only, without repeating cash handling.',confirmLabel:'Complete movement'})}>Complete existing movement</Btn>:null}/>{approvals.data?<><h3>Approved drawer movements</h3><Freshness q={approvals}/><Table rows={movementApprovals.map(r=>({...r,expiresAtFmt:fmtTime(r.expiresAt)}))} displayCell={movementCell} cols={[['kind','Movement'],['amountCentavos','Amount',true],['reason','Approved reason'],['expiresAtFmt','Expires']]} action={r=><Btn disabled={c.busy||s?.state!=='Open'||!c.grant('sales','drawer-operation-intent')||drawerOps.data?.some(d=>d.state==='Pending')} onClick={()=>command('drawer-operation-intent',()=>({custody:custody(),operationId:id(r.operationId),kind:str(r.kind),amountCentavos:version(r.amountCentavos),approvalId:id(r.approvalId),reason:str(r.reason)}),{title:'Begin approved drawer movement',critical:true,confirmTitle:`Start ${humanActionName(r.kind)} (${money(r.amountCentavos)})?`,confirmBody:operational?'Record the exact approved movement intent before physical cash handling. Do not move cash twice.':'Record this exact approved synthetic movement intent without moving cash twice.',confirmLabel:'Begin movement'})}>Begin approved movement</Btn>}/></>:<Loading q={approvals}/>}</>:<Loading q={drawerOps}/>}</Panel>}{(refundApprovals.allowed||refundPending.allowed)&&<Panel title="Approved reversal and recovery"><p className="muted">Start or complete manager-approved order reversals here.</p>{refundPending.allowed&&<><h3>Pending reversals</h3>{refundPending.data?refundPending.data.length?refundPending.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><Btn disabled={c.busy||s?.state!=='Open'||row.shiftVersion!==s?.version} onClick={()=>refundCommand(row,true,{title:'Complete full reversal',critical:true,confirmTitle:'Complete pending order reversal?',confirmBody:operational?'Confirm ALL original-channel effects already occurred exactly once. Do not repeat payout.':'Synthetic qualification only: confirm ALL original-channel effects occurred once.',confirmLabel:'Complete reversal'})}>Complete existing full reversal</Btn></div>):<p className="muted">No pending reversals.</p>:<Loading q={refundPending}/>}</>}{refundApprovals.allowed&&<><h3>Approved reversals</h3>{refundApprovals.data?refundApprovals.data.length?refundApprovals.data.map(row=><div className="notice" key={id(row.approvalId)}><RefundSummary command={row.command as Row}/><span>Approval expires {fmtTime(row.expiresAt)}</span><Btn disabled={c.busy||pendingMixed||s?.state!=='Open'||!refundPending.data} onClick={()=>refundCommand(row,false,{title:'Begin approved reversal',critical:true,confirmTitle:'Begin approved full order reversal?',confirmBody:operational?'Record the approved full reversal intent before any physical or provider refund. Do not repeat any refund.':'Persist exact refund intent before any external payout.',confirmLabel:'Begin reversal'})}>Begin approved full reversal</Btn></div>):<p className="muted">No approved reversals waiting.</p>:<Loading q={refundApprovals}/>}</>}</Panel>}</div>{qualification&&<CashierExpenseRequests {...c} mode="cashier"/>}{qualification&&(additionalFundings.allowed||shiftCashTransfers.allowed)&&(()=>{const regLabel=(did:unknown)=>{const reg=registers.data?.find(x=>x.drawerId===did);return reg?registerName(reg):'Register '+shortCode(did);};return <div className="operational-grid"><Panel title="Approved opening float additions"><Freshness q={additionalFundings}/>{additionalFundings.data?additionalFundings.data.length>0?<Table rows={additionalFundings.data.map(r=>({...r,registerLabel:regLabel(r.drawerId),statusLabel:r.consumedByShiftId?'Applied to shift':'Ready at next shift open'}))} cols={[['registerLabel','Register'],['amountCentavos','Amount',true],['reason','Reason'],['statusLabel','Status']]}/>:<EmptyState title="No additional opening fundings" message="Manager-approved extra float allocations appear here."/>:<Loading q={additionalFundings}/>}</Panel><Panel title="Verified shift-to-shift cash transfers"><Freshness q={shiftCashTransfers}/>{shiftCashTransfers.data?shiftCashTransfers.data.length>0?<Table rows={shiftCashTransfers.data.map(r=>({...r,registerLabel:regLabel(r.drawerId),statusLabel:r.acceptedByShiftId?'Accepted by successor':'Pending next shift'}))} cols={[['registerLabel','Register'],['amountCentavos','Amount',true],['evidenceReference','Evidence'],['statusLabel','Status']]}/>:<EmptyState title="No pending or recent shift cash transfers" message="Verified closing drawer carry-overs between shifts appear here."/>:<Loading q={shiftCashTransfers}/>}</Panel></div>;})()}</div>;
 
  const shiftTabContent=(
   <div className="thermal-stack">
@@ -1298,16 +1332,56 @@ export function Cashier(c:Context){
  );
 
  const openAndParkedBadge=(unpaidOrders.length+(parkedDrafts.data?.length??0))||undefined;
+ const ordersGroupBadge=(readyCounterOrders.length+unpaidOrders.length+(parkedDrafts.data?.length??0))||undefined;
+ const moreGroupBadge=(movementApprovals.length+(refundPending.data?.length??0))||undefined;
 
- const posTabs=[
-  {id:'sell',label:'Sell & Tender',badge:totalCartQty||undefined,content:<div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>},
-  {id:'handoff',label:'Ready for Handoff',badge:readyCounterOrders.length||undefined,content:handoffPanel},
-  {id:'open-orders',label:'Open & Parked',badge:openAndParkedBadge,content:openAndParkedPanel},
-  {id:'history',label:'Sales History',badge:historyOrders.length||undefined,content:historyPanel},
-  {id:'shift',label:'Shift & Close',badge:s?humanStatus(s.state):'Closed',content:shiftTabContent},
-  {id:'shift-records',label:'Shift Receipts & Queue',content:shiftRecordsPanel},
-  {id:'exceptions',label:'Expenses & Reversals',badge:(movementApprovals.length+(refundPending.data?.length??0))||undefined,content:exceptionsPanel},
+ const posCategories:SubnavCategory[]=[
+  {
+   id:'counter',
+   label:'Counter',
+   badge:totalCartQty||undefined,
+   items:[{id:'sell',label:'Sell & Tender',badge:totalCartQty||undefined}],
+  },
+  {
+   id:'orders',
+   label:'Orders',
+   badge:ordersGroupBadge,
+   items:[
+    {id:'handoff',label:'Ready for Handoff',badge:readyCounterOrders.length||undefined},
+    {id:'open-orders',label:'Open & Parked',badge:openAndParkedBadge},
+    {id:'history',label:'Sales History',badge:historyOrders.length||undefined},
+   ],
+  },
+  {
+   id:'my-shift',
+   label:'My shift',
+   badge:s?humanStatus(s.state):'Closed',
+   items:[{id:'shift',label:'Shift & Close',badge:s?humanStatus(s.state):'Closed'}],
+  },
+  {
+   id:'more',
+   label:'More',
+   badge:moreGroupBadge,
+   items:[
+    {id:'shift-records',label:'Shift Receipts & Queue'},
+    {id:'exceptions',label:'Expenses & Reversals',badge:moreGroupBadge},
+   ],
+  },
  ];
+
+ const isPairingError=shift.errorStatus===403||/pair|custody|terminal|device|unpaired|revoked/i.test(shift.error);
+
+ function renderPosDest(){
+  switch(posTab){
+   case 'handoff':return handoffPanel;
+   case 'open-orders':return openAndParkedPanel;
+   case 'history':return historyPanel;
+   case 'shift':return shiftTabContent;
+   case 'shift-records':return shiftRecordsPanel;
+   case 'exceptions':return exceptionsPanel;
+   default:return <div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>;
+  }
+ }
 
  const [pairToken,setPairToken]=useState(''),[pairBusy,setPairBusy]=useState(false),[pairErr,setPairErr]=useState('');
  async function pairInline(){
@@ -1324,7 +1398,7 @@ export function Cashier(c:Context){
 
  return (
   <div className="thermal-stack">
-   {shift.error&&(
+   {shift.error&&(isPairingError?(
     <section className="setup-welcome-banner" role="region" aria-label="Contextual terminal pairing">
      <div className="setup-welcome-copy">
       <h2>Pair this counter browser to a register</h2>
@@ -1339,7 +1413,17 @@ export function Cashier(c:Context){
       </div>
      )}
     </section>
-   )}
+   ):(
+    <div className="notice" role="alert" style={{borderLeft:'4px solid #b45309',background:'#fffbeb'}}>
+     <div className="panel-head" style={{marginBottom:0}}>
+      <div>
+       <strong>Shift status temporarily unavailable</strong>
+       <div className="muted" style={{fontSize:'13px'}}>{shift.error}</div>
+      </div>
+      <button type="button" className="secondary compact-btn" onClick={()=>c.refresh()}>Retry shift status</button>
+     </div>
+    </div>
+   ))}
    {readyAlerts.length>0&&(
     <div className="notice" role="status" aria-live="polite" style={{borderLeft:'4px solid #15803d',background:'#f0fdf4'}}>
      <div className="panel-head" style={{marginBottom:0}}>
@@ -1361,7 +1445,8 @@ export function Cashier(c:Context){
     </div>
     {!s&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('shift')}>Open Shift</button>}
    </div>
-   <WorkspaceTabs label="Point of sale sections" idPrefix="pos" tabs={posTabs} activeId={posTab} onSelect={setPosTab}/>
+   <Subnav categories={posCategories} activeId={posTab} baseRoute="pos" onSelect={setPosTab} ariaLabel="Point of sale sections"/>
+   {renderPosDest()}
   </div>
  );
 }

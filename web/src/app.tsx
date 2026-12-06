@@ -2,7 +2,7 @@ import {lazy,Suspense,useCallback,useEffect,useRef,useState,type FormEvent,type 
 import {health,label,type ProbeResult} from './api.mjs';
 import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from './iam';
 import {Administration} from './admin';
-import {PRIMARY_ROUTES,screenMeta,settingsAccessFrom,type RouteId} from './routes';
+import {PRIMARY_ROUTES,landingRouteFrom,screenMeta,settingsAccessFrom,type RouteId} from './routes';
 import {businessEnabled,operationalBuild,operational} from './qualification-mode';
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
 const PeopleWorkspace = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./people-documents')) : null;
@@ -18,14 +18,7 @@ function readHash():{route:Route|'unknown';subRoute:string}{
 }
 
 function landingRoute(effective:Effective):Route{
-  if(has(effective,'iam','admin')||has(effective,'sales','approve-close')||has(effective,'sales','report.read')||has(effective,'erp','finance_read')||has(effective,'erp','journal_read'))return 'owner';
-  if(has(effective,'sales','prepare')||has(effective,'sales','ready'))return 'kitchen';
-  if(has(effective,'sales','close')||has(effective,'sales','shift.read'))return 'pos';
-  if(has(effective,'sales','delivery.read')||has(effective,'sales','booking.read'))return 'fulfillment';
-  if(has(effective,'erp','stock_read')||has(effective,'erp','procurement_read'))return 'erp';
-  if(has(effective,'people','employee.read')||has(effective,'people','attendance.self')||has(effective,'people','attendance.manage'))return 'people';
-  if(has(effective,'documents','read'))return 'documents';
-  return 'owner';
+  return landingRouteFrom(effective);
 }
 
 const checking:ProbeResult={state:'checking'};
@@ -231,6 +224,7 @@ export function App(){
   const onError=useCallback((e:unknown)=>{if(e instanceof ApiError&&e.status===401){clear();setError('Session expired or revoked. Sign in again.');location.hash='/login';}else if(e instanceof ApiError&&e.status===403){setEffective(null);setError(reason(e));}},[clear]);
   const refresh=useCallback(async()=>{const id=++generation.current;let current:Effective|null=null;try{const s=await iam.session();const bs=await iam.branches();if(id!==generation.current)return null;setSession(s);setBranches(bs);const choice=bs.some(b=>b.branchId===selected.current)?selected.current:bs.length===1?bs[0].branchId:'';selected.current=choice;setBranchId(choice);if(!choice)setEffective(null);if(choice){const e=await iam.effective(choice);if(id===generation.current){if(e.branchId===choice){current=e;setEffective(e);}else setEffective(null);}}if(id===generation.current)setError('');return current;}catch(e){if(id!==generation.current)return null;clear();if(!(e instanceof ApiError&&e.status===401))setError(reason(e));return null;}finally{if(id===generation.current)setLoading(false);else if(!selected.current)setLoading(false);}},[clear]);
   useEffect(()=>{void refresh();return()=>{generation.current++;};},[refresh]);
+  useEffect(()=>{if(session&&effective&&route==='login')location.hash='/'+landingRoute(effective);},[session,effective,route]);
   useEffect(()=>{const update=()=>{setHashState(readHash());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
   useEffect(()=>{if(lastRoute.current!==undefined&&lastRoute.current!==route)mainRef.current?.focus({preventScroll:true});lastRoute.current=route;},[route]);
   useEffect(()=>{if(!session||busy)return;const focus=()=>{if(document.visibilityState==='visible')void refresh();};const onFocus=()=>void refresh();const timer=window.setInterval(onFocus,60000);window.addEventListener('focus',onFocus);window.addEventListener('online',onFocus);document.addEventListener('visibilitychange',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',onFocus);window.removeEventListener('online',onFocus);document.removeEventListener('visibilitychange',focus);};},[session,busy,refresh]);
@@ -255,13 +249,16 @@ export function App(){
   const settingsAccess=settingsAccessFrom(effective);
   const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
+  const ownerFinanceAccess=erp&&(has(effective,'erp','finance_read')||has(effective,'erp','journal_read'));
+  const ownerAccess=sales||ownerFinanceAccess;
+
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
   const visible=routes.filter(x=>
     (!session&&x.id==='login')||
     (session&&x.id==='pos'&&pos)||
     (session&&x.id==='kitchen'&&kitchen)||
     (session&&x.id==='fulfillment'&&fulfillmentAccess)||
-    (session&&x.id==='owner')||
+    (session&&x.id==='owner'&&ownerAccess)||
     (session&&x.id==='menu'&&menuAccess)||
     (session&&x.id==='erp'&&erpAccess)||
     (session&&x.id==='reports'&&reportsAccess)||
@@ -302,7 +299,7 @@ export function App(){
   else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
   else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
-  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='settings'&&settingsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
+  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='settings'&&settingsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&ownerAccess)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?landingRoute(effective):route} subRoute={subRoute} onError={onError} onRefreshAccess={()=>{void refresh();}}/></Suspense>;
   else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective} admin={admin}/>;
   else if(route==='settings')view=<Note title="Access denied">Receipt &amp; branch settings require an authorized administrator or register/stock permission.</Note>;
   else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
@@ -330,12 +327,15 @@ export function App(){
           </button>
           <a className="brand" href={session&&effective?'#/'+landingRoute(effective):session?'#/owner':'#/login'}>
             <span className="mark" aria-hidden="true">C</span>
-            <span>Cafe <b>ERP</b><small>OPERATIONS WORKSPACE</small></span>
+            <span className="brand-title">Cafe <b>ERP</b><small>OPERATIONS WORKSPACE</small></span>
           </a>
         </div>
         <div className="top-status">
           {branch&&branches.length===1&&<span className="branch-chip">{branch.name}</span>}
-          <span className="pill">{session?session.displayName:'Unauthenticated'}</span>
+          <span className={'pill '+(value[1].state==='ok'?'status-delivered':value[1].state==='checking'?'':'status-pending')} title="Server & database connectivity">
+            {value[1].state==='ok'?'Online':value[1].state==='checking'?'Checking…':'Degraded'}
+          </span>
+          <span className="pill actor-pill">{session?session.displayName:'Unauthenticated'}</span>
           {session&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>void logout()}>Sign out</button>}
         </div>
       </header>
@@ -418,6 +418,18 @@ export function App(){
         {session&&error&&<div className="notice" role="alert">{error}</div>}
         {view}
       </main>
+      {session&&route!=='login'&&visible.length>0&&(
+        <nav className="mobile-footnav" aria-label="Mobile quick navigation">
+          {visible.filter(x=>x.id!=='setup'&&x.id!=='status').slice(0,4).map(x=>(
+            <a key={x.id} href={`#/${x.id}`} className="mobile-footnav-link" aria-current={route===x.id?'page':undefined}>
+              <span>{x.name.replace('Point of sale','Counter').replace('Inventory & purchasing','Stock').replace('Dashboard & approvals','Today').replace('Financial reports','Reports').replace('Kitchen board','Kitchen').replace('Delivery & bookings','Fulfill')}</span>
+            </a>
+          ))}
+          <button type="button" className="mobile-footnav-more" onClick={()=>setNav(v=>!v)} aria-expanded={nav} aria-controls="navigation">
+            More
+          </button>
+        </nav>
+      )}
     </div>
   );
 }

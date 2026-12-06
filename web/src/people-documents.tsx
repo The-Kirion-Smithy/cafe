@@ -20,8 +20,8 @@ const local=(x:unknown)=>typeof x==='string'&&Number.isFinite(Date.parse(x))?new
 function date(s:string){if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'+08:00')))throw Error('Enter a valid Manila date and time.');return s+':00+08:00';}
 function required(s:string,max:number){const v=s.trim();if(!v||v.length>max)throw Error('Required text must be at most '+max+' characters.');return v;}
 
-function useRecords(c:Ctx,m:string,path:string,action:string):Records{
-  const allowed=c.grant(m,action),[rows,setRows]=useState<Row[]|undefined>(),[error,setError]=useState('');
+function useRecords(c:Ctx,m:string,path:string,action:string,permFeature=m):Records{
+  const allowed=c.grant(permFeature,action),[rows,setRows]=useState<Row[]|undefined>(),[error,setError]=useState('');
   useEffect(()=>{
     let live=true;const controller=new AbortController();setRows(undefined);setError('');
     if(allowed)void read<Row[]>(c.branch,m,path,controller.signal).then(r=>{if(live){if(!Array.isArray(r))throw Error('Unexpected register');setRows(r);}}).catch(e=>{if(live){setRows(undefined);setError(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}});
@@ -61,6 +61,8 @@ function People(c:Ctx){
   const attendance=useRecords(c,'people','attendance','attendance.manage');
   const corrections=useRecords(c,'people','corrections','attendance.approve');
   const incidents=useRecords(c,'people','incidents','incident.read');
+  const shiftLinksPerm=c.grant('sales','approve-close')?'approve-close':c.grant('sales','approve-cash-operation')?'approve-cash-operation':'shift.read';
+  const shiftLinks=useRecords(c,'erp','shift-attendance-links?limit=50&offset=0',shiftLinksPerm,'sales');
   const canManage=c.grant('people','employee.manage'),canAdmin=c.grant('iam','admin');
 
   const [members,setMembers]=useState<Member[]>([]),[directoryError,setDirectoryError]=useState('');
@@ -185,6 +187,22 @@ function People(c:Ctx){
           {attendance.allowed&&(
             <Panel title="Branch attendance log">
               <Register q={attendance} columns={attendanceColumns} emptyText="No branch attendance recorded yet."/>
+            </Panel>
+          )}
+          {shiftLinks.allowed&&(
+            <Panel title="Shift clock-in & custody linkage (informational)">
+              <p className="muted">Records employee clock-in status at shift open. Register custody remains governed separately from HR attendance.</p>
+              <Register
+                q={shiftLinks}
+                emptyText="No shift-attendance links recorded yet."
+                columns={[
+                  ['Employee',r=>str(r.employeeName)!=='—'?`${str(r.employeeName)} (${str(r.employeeCode)})`:str(r.cashierActorId).slice(0,8)],
+                  ['Shift status',r=>str(r.shiftState)],
+                  ['At shift open',r=>r.clockedInAtShiftOpen===true?'Clocked in':'Not clocked in'],
+                  ['Custody fence',r=>r.custodyAuthorityDistinct===true?'Custody independent':'Shared'],
+                  dated('Linked at','linkedAt'),
+                ]}
+              />
             </Panel>
           )}
         </div>

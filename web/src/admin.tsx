@@ -363,11 +363,16 @@ export function Administration({actor,branch,refresh,onError}:Props){
                       </div>
                       <div className="action-row" style={{marginBottom:'12px'}}>
                         {(['Cashier','Kitchen','Manager'] as const).map(k=>(
-                          <button key={k} type="button" className="secondary compact-btn" disabled={busy} onClick={()=>applyPreset(k)}>
+                          <button key={k} type="button" className="secondary compact-btn" disabled={busy} onClick={()=>applyPreset(k)} title={ROLE_PRESETS[k].desc}>
                             + {ROLE_PRESETS[k].label}
                           </button>
                         ))}
                       </div>
+                      <ul className="muted" style={{margin:'0 0 12px',paddingLeft:'18px',fontSize:'12.5px',lineHeight:'1.45'}}>
+                        {(['Cashier','Kitchen','Manager'] as const).map(k=>(
+                          <li key={k}><strong>{ROLE_PRESETS[k].label}:</strong> {ROLE_PRESETS[k].desc}</li>
+                        ))}
+                      </ul>
                       <div className="rows">
                         {data.roles.length===0?(
                           <p className="muted">No custom roles created yet. Choose a preset above to create your first role.</p>
@@ -388,6 +393,12 @@ export function Administration({actor,branch,refresh,onError}:Props){
                         <h3>{role?`Edit role · ${role.name}`:'Create role'}</h3>
                         <label>Role name<input required maxLength={100} autoComplete="off" value={name} onChange={e=>setName(e.target.value)} disabled={busy} placeholder="e.g. Cashier"/></label>
                         <p className="muted" style={{margin:0}}>Selected permissions: <strong>{grants.length}</strong>. Expand any module below to customize individual capabilities.</p>
+                        {(name===ROLE_PRESETS.Manager.label||grants.length>=25)&&(
+                          <div className="notice" role="status" style={{margin:0,borderLeft:'4px solid #b45309',background:'#fffbeb'}}>
+                            <strong>Broad multi-module authority ({grants.length} permissions)</strong>
+                            <span style={{fontSize:'13px'}}>Includes non-IAM operations across modules. Remove accounting approvals or vendor settlement grants if creating a front-of-house supervisor only.</span>
+                          </div>
+                        )}
                         {groupedCatalog.map(g=>{
                           const selectedCount=g.items.filter(p=>grants.some(x=>x.feature===p.feature&&x.action===p.action)).length;
                           return (
@@ -411,6 +422,20 @@ export function Administration({actor,branch,refresh,onError}:Props){
                             </details>
                           );
                         })}
+                        {role&&(()=>{
+                          const added=grants.filter(g=>!role.permissions.some(r=>r.feature===g.feature&&r.action===g.action));
+                          const removed=role.permissions.filter(r=>!grants.some(g=>g.feature===r.feature&&g.action===r.action));
+                          if(!added.length&&!removed.length)return null;
+                          return (
+                            <div className="notice" role="status" style={{margin:0}}>
+                              <strong>Unsaved permission changes (+{added.length} / −{removed.length})</strong>
+                              <div style={{fontSize:'12.5px'}}>
+                                {added.length>0&&<div><strong>+ Added:</strong> {added.slice(0,8).map(p=>humanAction(p.action)).join(', ')}{added.length>8?` +${added.length-8} more`:''}</div>}
+                                {removed.length>0&&<div><strong>− Removed:</strong> {removed.slice(0,8).map(p=>humanAction(p.action)).join(', ')}{removed.length>8?` +${removed.length-8} more`:''}</div>}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         <div className="action-row">
                           <button type="submit" className="primary" disabled={busy||!name.trim()}>{role?'Save role changes':'Create role'}</button>
                           {role&&grants.some(x=>x.feature==='sales'&&x.action==='confirm-cart')&&!['cash-intent','cash-complete','electronic-confirm','fulfill'].every(req=>grants.some(x=>x.feature==='sales'&&x.action===req))&&(
