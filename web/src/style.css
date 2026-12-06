@@ -315,7 +315,7 @@ main {
 .export-btn { min-height: 44px; padding: 8px 14px; font-size: 14px; }
 
 /* Forms (Modern Web Guidance: font-size >= 1rem, min-height >= 48px) */
-.form-stack { display: grid; gap: 10px; margin-top: 10px; }
+.form-stack { display: grid; gap: 10px; margin-top: 10px; max-width: 720px; }
 .form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-actions { grid-column: 1 / -1; display: flex; gap: 10px; flex-wrap: wrap; }
 .form-stack label, .scope label, .assignment, .inline-field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; min-width: 0; color: var(--ink); }
@@ -1384,23 +1384,9 @@ button.danger:hover:not(:disabled){background:#7f1d1d}
 .variance-banner.overage { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-ink); }
 .receipt-footer-preview { margin-top: 6px; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
 
-/* FR-UX-02 Quick-jump workspace bar for <=2-click role discovery */
-.quick-jump-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); }
-.quick-jump-label { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-muted); padding: 0 4px; }
-.quick-jump-pill { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-subtle); color: var(--ink-secondary); font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
-.quick-jump-pill:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--ink); }
-.quick-jump-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.quick-jump-pill[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 700; }
-@media (max-width: 640px) {
-  .quick-jump-bar { gap: 6px; padding: 8px; }
-  .quick-jump-label { display: none; }
-  .quick-jump-pill { min-height: 44px; padding: 8px 12px; font-size: 12.5px; }
-}
-
 /* Mobile bottom navigation bar (<= 767px) per FR-UX-03B */
 .mobile-footnav { display: none; }
 @media (max-width: 767px) {
-  .quick-jump-bar { display: none; }
   main { padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px)); }
   .mobile-footnav {
     position: fixed;

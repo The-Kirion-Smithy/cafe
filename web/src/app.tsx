@@ -382,7 +382,6 @@ export function App(){
         {(()=>{
           const meta=screenMeta(route,subRoute,active?.name);
           const showParentTag=!!active?.name&&meta.title!==active.name;
-          const quickTargets=session?visible.filter(x=>x.id!=='setup'&&x.id!=='status').slice(0,5):[];
           return <>
             <nav className="breadcrumb" aria-label="Breadcrumb">
               <span>Cafe ERP</span>
@@ -391,16 +390,6 @@ export function App(){
               {active?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${route}`}>{active.name}</a>:<span className="breadcrumb-current">{active.name}</span>}</>}
               {showParentTag&&<><span aria-hidden="true">/</span><span className="breadcrumb-current">{meta.title}</span></>}
             </nav>
-            {route!=='login'&&quickTargets.length>=2&&(
-              <nav className="quick-jump-bar" aria-label="Quick module switch">
-                <span className="quick-jump-label">Quick switch</span>
-                {quickTargets.map(x=>(
-                  <a key={x.id} href={`#/${x.id}`} className="quick-jump-pill" aria-current={route===x.id?'page':undefined}>
-                    {x.name}
-                  </a>
-                ))}
-              </nav>
-            )}
             {route!=='login'&&(
               <div className="page-title">
                 <div className="page-title-main">

@@ -418,7 +418,32 @@ export function Owner(c:Context){
       </section>
      )}
 
-     <Panel title="Branch performance overview" subtitle="Operational health, closed-shift cash totals, and pending manager approvals.">
+     {approvalQueueItems.length>0?(
+      <section className="panel" aria-label="Manager inbox notifications" style={{padding:'12px 16px',borderLeft:'4px solid #b45309',background:'#fffbeb'}}>
+       <div className="panel-head" style={{marginBottom:'8px'}}>
+        <strong>Action required · {approvalQueueItems.reduce((a,x)=>a+x.count,0)} pending approval{approvalQueueItems.reduce((a,x)=>a+x.count,0)===1?'':'s'}</strong>
+        <span className="muted" style={{fontSize:'12.5px'}}>Verify before closing shifts, voids, or refunds</span>
+       </div>
+       <div className="action-row" style={{flexWrap:'wrap'}}>
+        {approvalQueueItems.map(item=>(
+         <a key={item.id} className="primary compact-btn secondary-link-btn" style={{background:'#1e4d3b',color:'#fff',borderColor:'#1e4d3b'}} href={`#/owner/${item.id}`}>
+          {item.label} ({item.count}) →
+         </a>
+        ))}
+       </div>
+      </section>
+     ):(
+      <div className="panel-head" role="status" style={{padding:'10px 14px',borderRadius:'10px',border:'1px solid var(--border)',background:'var(--surface)',margin:0}}>
+       <span style={{fontSize:'13.5px'}}><strong>Inbox clear</strong> · <span className="muted">No pending shift, void, payment, or reversal approvals.</span></span>
+       <div className="action-row" style={{flexWrap:'wrap'}}>
+        {c.grant('erp','procurement_read')&&<a className="secondary compact-btn secondary-link-btn" href="#/erp/orders">PO &amp; disbursements</a>}
+        {c.grant('erp','stock_read')&&<a className="secondary compact-btn secondary-link-btn" href="#/erp/adjustments">Stock adjustments</a>}
+        {c.grant('erp','hr_read')&&<a className="secondary compact-btn secondary-link-btn" href="#/people/leave">Leave &amp; HR</a>}
+       </div>
+      </div>
+     )}
+
+     <Panel title="Branch performance overview" subtitle="Operational health and closed-shift cash totals.">
       <div className="action-row" style={{justifyContent:'space-between',alignItems:'center',marginBottom:'14px'}}>
        <div className="pill-tabs" role="group" aria-label="Overview timeframe">
         <button type="button" className={overviewPeriod==='7d'?'active':''} onClick={()=>setOverviewPeriod('7d')}>Last 7 days</button>
@@ -463,65 +488,6 @@ export function Owner(c:Context){
        </>
       )}
      </Panel>
-
-     {approvalQueueItems.length>0?(
-      <Panel title="Action required · Manager inbox" subtitle="Items waiting for supervisor verification before shifts, voids, or refunds can finish.">
-       <div className="donor-flow-grid">
-        {approvalQueueItems.map(item=>(
-         <div className="donor-flow-card" key={item.id}>
-          <div className="panel-head" style={{marginBottom:'4px'}}>
-           <h3 style={{margin:0}}>{item.label}</h3>
-           <span className="pill status-pending">{item.count}</span>
-          </div>
-          <p className="muted" style={{margin:'0 0 10px'}}>{item.hint}</p>
-          <a className="primary-link-btn" href={`#/owner/${item.id}`}>Review now →</a>
-         </div>
-        ))}
-       </div>
-      </Panel>
-     ):(
-      <div className="notice" role="status" style={{marginBottom:0}}>
-       <strong>Manager inbox clear</strong>
-       <span>No shift variances, unpaid order cancellations, payment proofs, drawer movements, or reversals are waiting.</span>
-      </div>
-     )}
-     {(c.grant('erp','procurement_read')||c.grant('erp','stock_read')||c.grant('erp','hr_read'))&&(
-      <div className="action-row" style={{flexWrap:'wrap'}}>
-       {c.grant('erp','procurement_read')&&<a className="secondary-link-btn" href="#/erp/orders">PO &amp; supplier disbursements →</a>}
-       {c.grant('erp','stock_read')&&<a className="secondary-link-btn" href="#/erp/adjustments">Stock adjustments &amp; wastage →</a>}
-       {c.grant('erp','hr_read')&&<a className="secondary-link-btn" href="#/people/leave">Leave &amp; HR requests →</a>}
-      </div>
-     )}
-
-     <div className="donor-flow-grid">
-      <div className="donor-flow-card">
-       <h3>Daily service &amp; floor</h3>
-       <p className="muted">Counter orders, kitchen tickets, and dining room seating.</p>
-       <div className="rows">
-        {c.grant('sales','shift.read')&&<div><div><strong>Point of Sale</strong><small className="muted">Take orders, collect payments &amp; run shifts</small></div><a className="secondary-link-btn" href="#/pos">Open</a></div>}
-        {c.grant('sales','kitchen.read')&&<div><div><strong>Kitchen Board</strong><small className="muted">Track drink &amp; food preparation tickets</small></div><a className="secondary-link-btn" href="#/kitchen">Open</a></div>}
-        {(c.grant('sales','menu.read')||c.grant('sales','booking.read'))&&<div><div><strong>Floor service &amp; Reservations</strong><small className="muted">Dining tables, table transfers &amp; bookings</small></div><a className="secondary-link-btn" href="#/fulfillment/floor">Open</a></div>}
-       </div>
-      </div>
-      <div className="donor-flow-card">
-       <h3>Catalog, stock &amp; purchasing</h3>
-       <p className="muted">Menu pricing, recipes, supplier deliveries, and inventory counts.</p>
-       <div className="rows">
-        {c.grant('erp','catalog_read')&&<div><div><strong>Menu &amp; Products</strong><small className="muted">Drinks, pastries, recipes, prices &amp; modifiers</small></div><a className="secondary-link-btn" href="#/menu">Open</a></div>}
-        {c.grant('erp','stock_read')&&<div><div><strong>Inventory &amp; Purchasing</strong><small className="muted">Stock levels, purchase orders, receiving &amp; suppliers</small></div><a className="secondary-link-btn" href="#/erp">Open</a></div>}
-       </div>
-      </div>
-      <div className="donor-flow-card">
-       <h3>Finance, settings &amp; staff</h3>
-       <p className="muted">Accounting reports, custom receipts, team roles, and hardware.</p>
-       <div className="rows">
-        {(c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<div><div><strong>Financial Reports</strong><small className="muted">Income statement, balance sheet &amp; aging charts</small></div><a className="secondary-link-btn" href="#/reports">Open</a></div>}
-        {(c.grant('erp','stock_read')||c.grant('sales','register.manage'))&&<div><div><strong>Settings &amp; Receipts</strong><small className="muted">Customize receipt footer, 58/80mm width &amp; policies</small></div><a className="secondary-link-btn" href="#/settings">Customize</a></div>}
-        {c.grant('iam','admin')&&<div><div><strong>Staff &amp; roles</strong><small className="muted">Named cashiers, baristas, and shift managers</small></div><a className="secondary-link-btn" href="#/admin">Manage</a></div>}
-        {(c.grant('iam','admin')||c.grant('platform','device.pair')||regs.allowed)&&<div><div><strong>Terminals &amp; pairing</strong><small className="muted">{regs.data?`${regs.data.registers.filter(r=>r.enabled===true).length} active ${regs.data.registers.filter(r=>r.enabled===true).length===1?'register':'registers'} · pairing & printers`:'Pair counter browsers & thermal printers'}</small></div><a className="secondary-link-btn" href="#/devices">Open</a></div>}
-       </div>
-      </div>
-     </div>
     </div>
     );
    })()}
