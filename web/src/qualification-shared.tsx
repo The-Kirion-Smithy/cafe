@@ -7,7 +7,7 @@ import {WorkspaceTabs} from './ui/Tabs';
 import {ExportBar} from './ui/ExportBar';
 import {ShiftCloseThermalPanel} from './ui/PrintControls';
 import type {TransactionMeta} from './ui/TransactionOutcome';
-export type Props={actor:string;branch:string;effective:Effective;route:string;subRoute?:string;sessionReadIdentity:string;onError:(e:unknown)=>void};
+export type Props={actor:string;branch:string;effective:Effective;route:string;subRoute?:string;sessionReadIdentity:string;onError:(e:unknown)=>void;onRefreshAccess?:()=>void};
 
 export type Context=Props&{last:Receipt|null;clearLast:()=>void;scope:string;rev:number;refresh:()=>void;run:(op:()=>Operation,meta?:TransactionMeta)=>Promise<Receipt|null>;busy:boolean;submitting:boolean;grant:(m:string,a:string)=>boolean};
 
@@ -28,23 +28,28 @@ export const projectionLabel=(value:unknown)=>typeof value==='string'&&Object.pr
 export const movementLabel=(kind:unknown)=>kind==='Expense'?'Cash expense':kind==='CashIn'?'Cash in':kind==='CashOut'?'Cash out':kind==='Drop'?'Cash drop':str(kind);
 
 export function useRead<T>(c:Context,m:string,p:string,grant:string,watch=false,permissionFeature=m){
- const [data,setData]=useState<T|undefined>(),[error,setError]=useState(''),[observed,setObserved]=useState<number|null>(null),[loadedKey,setLoadedKey]=useState('');const granted=c.grant(permissionFeature,grant);const allowed=!!p&&granted;const idle=!p&&granted;const readKey=JSON.stringify([c.scope,c.sessionReadIdentity,c.rev,m,p,permissionFeature,grant,allowed]);
- // Clear on the denied render too: revoke then regrant must not revive a retained snapshot.
- if(loadedKey&&loadedKey!==readKey){setData(undefined);setLoadedKey('');setError('');setObserved(null);}
- useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;setData(undefined);setError('');setObserved(null);async function load(){try{const v=await read<T>(c.branch,m,p,a.signal);if(live){setData(v);setLoadedKey(readKey);setError('');setObserved(Date.now());}}catch(e){if(live){setData(undefined);setLoadedKey(readKey);setError(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch)timer=setTimeout(()=>void load(),2500);}}if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};},[c.branch,readKey,allowed,c.onError,watch]);
- return{data:allowed&&loadedKey===readKey?data:undefined,error:loadedKey===readKey?error:'',allowed,idle,observed:loadedKey===readKey?observed:null,current:allowed&&loadedKey===readKey};
+ const [data,setData]=useState<T|undefined>(),[error,setError]=useState(''),[observed,setObserved]=useState<number|null>(null),[loadedKey,setLoadedKey]=useState(''),[loadedCtx,setLoadedCtx]=useState('');
+ const granted=c.grant(permissionFeature,grant),allowed=!!p&&granted,idle=!p&&granted;
+ const ctxKey=JSON.stringify([c.scope,c.sessionReadIdentity,m,p,permissionFeature,grant,allowed]);
+ const readKey=JSON.stringify([ctxKey,c.rev]);
+ // Immediately clear on scope, route, session, or permission revocation; keep current snapshot while same-scope c.rev reloads.
+ if(loadedCtx&&loadedCtx!==ctxKey){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setObserved(null);}
+ useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;if(!allowed){setData(undefined);setLoadedKey('');setLoadedCtx('');setError('');setObserved(null);}async function load(){try{const v=await read<T>(c.branch,m,p,a.signal);if(live){setData(v);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError('');setObserved(Date.now());}}catch(e){if(live){if(e instanceof ApiError&&(e.status===401||e.status===403))setData(undefined);setLoadedKey(readKey);setLoadedCtx(ctxKey);setError(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch)timer=setTimeout(()=>void load(),2500);}}if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};},[c.branch,readKey,ctxKey,allowed,c.onError,watch]);
+ const sameCtx=allowed&&loadedCtx===ctxKey;
+ return{data:sameCtx?data:undefined,error:sameCtx?error:'',allowed,idle,observed:sameCtx?observed:null,current:sameCtx&&loadedKey===readKey};
 }
 
 // Explicitly extend an operator's loaded record window through the existing bounded list API.
 export function useErpPages(c:Context,path:string,grant:string,identity:(r:Row)=>string,watch=false,permissionFeature="erp"){
  const [window,setWindow]=useState({scope:c.scope,pages:1});
  const pages=window.scope===c.scope?window.pages:1,allowed=!!path&&c.grant(permissionFeature,grant);
- const readKey=JSON.stringify([c.scope,c.sessionReadIdentity,c.rev,path,pages,permissionFeature,allowed,path==='catalog'?c.grant('erp','stock_read'):null]);
- const [snapshot,setSnapshot]=useState<{key:string;rows:Row[];more:boolean;observed:number}|null>(null);
- const [failure,setFailure]=useState<{key:string;message:string}|null>(null);
+ const ctxKey=JSON.stringify([c.scope,c.sessionReadIdentity,path,pages,permissionFeature,allowed,path==='catalog'?c.grant('erp','stock_read'):null]);
+ const readKey=JSON.stringify([ctxKey,c.rev]);
+ const [snapshot,setSnapshot]=useState<{key:string;ctx:string;rows:Row[];more:boolean;observed:number}|null>(null);
+ const [failure,setFailure]=useState<{key:string;ctx:string;message:string}|null>(null);
  // Discard protected snapshots on scope/permission changes, including revoke then regrant.
- if(snapshot&&snapshot.key!==readKey)setSnapshot(null);
- if(failure&&failure.key!==readKey)setFailure(null);
+ if(snapshot&&snapshot.ctx!==ctxKey)setSnapshot(null);
+ if(failure&&failure.ctx!==ctxKey)setFailure(null);
  useEffect(()=>{let live=true;const a=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
   async function load(){try{
    const rows:Row[]=[],seen=new Set<string>();let more=false;
@@ -54,12 +59,13 @@ export function useErpPages(c:Context,path:string,grant:string,identity:(r:Row)=
     for(const row of result){const k=identity(row);if(!k||seen.has(k))throw Error('Record pages changed during loading. Refresh server data and try again.');seen.add(k);rows.push(row);}
     more=result.length===100;if(!more)break;
    }
-   if(live){setSnapshot({key:readKey,rows,more,observed:Date.now()});setFailure(null);}
-  }catch(e){if(live){setSnapshot(null);setFailure({key:readKey,message:reason(e)});if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch&&pages===1)timer=setTimeout(()=>void load(),2500);}}
+   if(live){setSnapshot({key:readKey,ctx:ctxKey,rows,more,observed:Date.now()});setFailure(null);}
+  }catch(e){if(live){if(e instanceof ApiError&&(e.status===401||e.status===403))setSnapshot(null);setFailure({key:readKey,ctx:ctxKey,message:reason(e)});if(e instanceof ApiError&&e.status===401)c.onError(e);}}finally{if(live&&watch&&pages===1)timer=setTimeout(()=>void load(),2500);}}
   if(allowed)void load();return()=>{live=false;a.abort();if(timer)clearTimeout(timer);};
- },[c.branch,readKey,allowed,c.onError,watch]);
- const current=allowed&&snapshot?.key===readKey;
- return {allowed,current,data:current?snapshot?.rows:undefined,error:allowed&&failure?.key===readKey?failure.message:'',observed:current?snapshot?.observed??null:null,more:current&&snapshot?.more===true,loadMore:()=>{if(current&&snapshot?.more)setWindow({scope:c.scope,pages:pages+1});}};
+ },[c.branch,readKey,ctxKey,allowed,c.onError,watch]);
+ const sameCtx=allowed&&snapshot?.ctx===ctxKey;
+ const current=sameCtx&&snapshot?.key===readKey;
+ return {allowed,current,data:sameCtx?snapshot?.rows:undefined,error:allowed&&failure?.ctx===ctxKey?failure.message:'',observed:sameCtx?snapshot?.observed??null:null,more:sameCtx&&snapshot?.more===true,loadMore:()=>{if(sameCtx&&snapshot?.more)setWindow({scope:c.scope,pages:pages+1});}};
 }
 
 export const rowId=(field:string)=>(r:Row)=>id(r[field]);

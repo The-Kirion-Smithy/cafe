@@ -35,13 +35,41 @@ const ACTION_LABELS:Record<string,string>={
   'count':'Submit blind cash count',
   'menu.read':'View sellable menu',
   'orders.read':'View branch orders',
-  'confirm-cart':'Create & confirm counter orders',
-  'cash-exchange':'Collect cash & give change',
-  'tender-record':'Record GCash / card / bank tenders',
+  'confirm':'Confirm single-item POS orders',
+  'confirm-cart':'Create & confirm POS orders',
+  'confirm-delivery':'Create delivery orders',
+  'cash-intent':'Start cash payment & calculate change',
+  'cash-complete':'Confirm cash received & complete payment',
+  'evidence-submit':'Record GCash / Maya / Card / Bank tenders',
+  'fulfill':'Hand off prepared orders to customers',
+  'void-unpaid':'Void unpaid order (with manager approval)',
+  'exchange-cancel':'Cancel pending cash exchange (with approval)',
+  'approve-exchange-cancel':'Approve pending cash exchange cancellation',
+  'approve_void':'Approve order void / refund',
+  'void-intent':'Start cash refund for voided order',
+  'void-complete':'Complete cash refund for voided order',
+  'drawer-operation-intent':'Start approved drawer cash movement',
+  'drawer-operation-complete':'Complete approved drawer cash movement',
+  'drawer-operation-cancel':'Cancel pending drawer cash movement',
   'kitchen.read':'View Kitchen Board',
   'kitchen-ack':'Accept kitchen tickets',
   'prepare':'Start order preparation',
   'ready':'Mark orders ready for handoff',
+  'delivery-rates.read':'View delivery fee rates',
+  'delivery-rate-publish':'Publish delivery fee rates',
+  'delivery-rate-disable':'Disable delivery fee rates',
+  'delivery.read':'View delivery dispatch queue',
+  'delivery-assign':'Assign riders to delivery orders',
+  'delivery-dispatch':'Dispatch delivery orders',
+  'delivery-deliver':'Confirm completed deliveries',
+  'delivery-fail':'Record failed deliveries',
+  'delivery-recover':'Approve supervised delivery retry',
+  'booking-resources.read':'View booking resources',
+  'booking.read':'View reservations & bookings',
+  'booking-resource-save':'Configure booking resources',
+  'booking-reserve':'Create reservations',
+  'booking-revise':'Revise reservations',
+  'booking-cancel':'Cancel reservations',
   'register.manage':'Create & manage counter registers',
   'recipe.manage':'Link menu items to recipes',
   'report.read':'View sales & shift reports',
@@ -74,11 +102,13 @@ function humanAction(action:string):string{
   return action.replace(/[._-]+/g,' ').replace(/^\w/,ch=>ch.toUpperCase());
 }
 
+export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
+
 const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager',{label:string;desc:string;match:(p:Permission)=>boolean}>={
   Cashier:{
     label:'Cashier',
-    desc:'Point of Sale, shift open/close, order payment, and terminal pairing',
-    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='sales'&&['shift.read','open','close','count','menu.read','orders.read','confirm-cart','cash-exchange','tender-record','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'].includes(p.action)),
+    desc:'Point of Sale, shift open/close, cash & split payments, order handoff, and terminal pairing',
+    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='sales'&&CASHIER_SALES_ACTIONS.includes(p.action)),
   },
   Kitchen:{
     label:'Barista / Kitchen',
@@ -159,6 +189,7 @@ export function Administration({actor,branch,refresh,onError}:Props){
   }
 
   const catalog=(data?.permissionCatalog??[platformGrant]).filter(p=>p.feature==='platform'||businessEnabled);
+  const rolesMissingPayment=(data?.roles??[]).filter(r=>r.permissions.some(p=>p.feature==='sales'&&p.action==='confirm-cart')&&!['cash-intent','cash-complete'].every(req=>r.permissions.some(p=>p.feature==='sales'&&p.action===req)));
   const groupedCatalog=Array.from(new Set(catalog.map(p=>p.feature))).map(feature=>({
     feature,
     title:MODULE_LABELS[feature]?.title??feature,
@@ -197,6 +228,19 @@ export function Administration({actor,branch,refresh,onError}:Props){
                           + Add staff member
                         </button>
                       </div>
+                      {rolesMissingPayment.length>0&&(
+                        <div className="notice" role="alert" style={{marginBottom:'12px'}}>
+                          <strong>Action needed: POS payment permissions missing on {rolesMissingPayment.map(r=>`"${r.name}"`).join(', ')}</strong>
+                          <span>Cashiers assigned to a role with order creation need <strong>Start cash payment</strong>, <strong>Confirm cash received</strong>, <strong>Hand off orders</strong>, and <strong>Submit GCash / Maya / Bank tenders</strong> to collect payment.</span>
+                          <div className="action-row" style={{marginTop:'6px'}}>
+                            {rolesMissingPayment.map(r=>(
+                              <button key={r.roleId} type="button" className="primary compact-btn" onClick={()=>{edit(r);setTab('roles');}}>
+                                Fix {r.name} permissions →
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       {!data.roles.length&&(
                         <div className="notice" style={{marginBottom:'12px'}}>
                           <strong>Create a staff role first</strong>
@@ -353,6 +397,12 @@ export function Administration({actor,branch,refresh,onError}:Props){
                         })}
                         <div className="action-row">
                           <button type="submit" className="primary" disabled={busy||!name.trim()}>{role?'Save role changes':'Create role'}</button>
+                          {role&&grants.some(x=>x.feature==='sales'&&x.action==='confirm-cart')&&!['cash-intent','cash-complete','fulfill'].every(req=>grants.some(x=>x.feature==='sales'&&x.action===req))&&(
+                            <button type="button" className="secondary" disabled={busy} onClick={()=>{
+                              const missing=catalog.filter(ROLE_PRESETS.Cashier.match).filter(p=>!grants.some(x=>x.feature===p.feature&&x.action===p.action));
+                              setGrants(prev=>[...prev,...missing]);
+                            }}>+ Add Cashier payment &amp; handoff grants</button>
+                          )}
                           {!name.trim()&&<span className="hint-text">Enter a role name or choose a preset on the left.</span>}
                         </div>
                       </form>

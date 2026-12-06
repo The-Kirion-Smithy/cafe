@@ -247,6 +247,49 @@ export function formatTransactionOutcome(op:Operation,receipt:Receipt,meta?:Tran
       auditRef,
     };
   }
+  if(pathKey==='confirm-cart'){
+    return {
+      title:'Order confirmed',
+      message:`Order is ready for payment collection below${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='cash-intent'){
+    const rec=typeof r.receivedCentavos==='number'?money(r.receivedCentavos):undefined;
+    const chg=typeof r.changeCentavos==='number'?money(r.changeCentavos):undefined;
+    const app=typeof r.appliedCentavos==='number'?money(r.appliedCentavos):undefined;
+    return {
+      title:'Cash exchange started',
+      message:`Received ${rec??'cash'}${chg&&r.changeCentavos!==0?` · change due ${chg}`:''}${app?` · applied ${app}`:''}. Tap "Confirm cash received" to complete payment and send the kitchen ticket${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='cash-complete'){
+    return {
+      title:'Payment completed',
+      message:`Cash payment posted to the branch ledger and order sent to the Kitchen Board${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='evidence-submit'){
+    return {
+      title:'Electronic tender submitted for review',
+      message:`Waiting for a manager or owner to confirm payment evidence in Approvals before applying to the balance${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='fulfill'){
+    return {
+      title:'Order handed off',
+      message:`Order marked Fulfilled${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
   if(pathKey==='onboarding-import-commit'){
     return {
       title:'CSV import completed',

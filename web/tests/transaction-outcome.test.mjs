@@ -93,4 +93,25 @@ test('formatTransactionOutcome returns plain-language confirmations with no raw 
   );
   assert.equal(acctOutcome.title, 'Café bookkeeping initialized');
   assert.match(acctOutcome.message, /24 accounts, 18 posting rules/);
+
+  const cashIntent = formatTransactionOutcome(
+    {module:'sales',path:'cash-intent',method:'POST',body:{}},
+    {result:{receivedCentavos:10000,changeCentavos:0,appliedCentavos:10000},replayed:false}
+  );
+  assert.equal(cashIntent.title, 'Cash exchange started');
+  assert.match(cashIntent.message, /Confirm cash received/);
+
+  const cashDone = formatTransactionOutcome(
+    {module:'sales',path:'cash-complete',method:'POST',body:{}},
+    {result:{state:'Confirmed',journalId:'11111111-2222-4333-8444-555555555555'},replayed:false}
+  );
+  assert.equal(cashDone.title, 'Payment completed');
+  assert.doesNotMatch(cashDone.message, UUID_RE);
+});
+
+test('Cashier role preset matches real IamPolicy payment grants (cash-intent, cash-complete, evidence-submit, fulfill)', async () => {
+  const fs = await import('node:fs/promises');
+  const adminSrc = await fs.readFile('src/admin.tsx', 'utf8');
+  assert.match(adminSrc, /CASHIER_SALES_ACTIONS.*cash-intent.*cash-complete.*evidence-submit.*fulfill/);
+  assert.doesNotMatch(adminSrc, /cash-exchange|tender-record/);
 });

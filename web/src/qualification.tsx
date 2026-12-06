@@ -116,7 +116,7 @@ export default function Qualification(p:Props){
     <span className="muted" style={{fontSize:'13px'}}>{operational?'Live branch workspace · Online only':'Isolated qualification workspace'}</span>
     <div className="action-row">
      {(operational?durable.blocked&&!pending:busy)&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
-     <button type="button" className="secondary compact-btn" disabled={busy} onClick={refresh}>Refresh data</button>
+     <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{refresh();p.onRefreshAccess?.();}}>Refresh data</button>
     </div>
    </div>
    {operational&&durable.notice}
