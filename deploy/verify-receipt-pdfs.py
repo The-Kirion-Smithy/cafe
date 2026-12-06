@@ -52,7 +52,7 @@ def inspect_pdf(pdf_path: Path, png_dir: Path):
     width_mm = round(float(size_m.group(1)) / PTS_PER_MM, 2) if size_m else 0.0
     height_mm = round(float(size_m.group(2)) / PTS_PER_MM, 2) if size_m else 0.0
 
-    text = subprocess.check_output(["pdftotext", "-layout", str(pdf_path), "-"], text=True, stderr=subprocess.STDOUT)
+    text = subprocess.check_output(["pdftotext", str(pdf_path), "-"], text=True, stderr=subprocess.STDOUT)
     png_dir.mkdir(parents=True, exist_ok=True)
     prefix = png_dir / pdf_path.stem
     subprocess.check_call(["pdftoppm", "-png", "-r", "180", str(pdf_path), str(prefix)])
