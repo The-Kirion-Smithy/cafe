@@ -83,24 +83,59 @@ function Login({onLogin,busy,error}:{onLogin:(u:string,p:string)=>Promise<void>;
   );
 }
 
-function Overview({branch,effective}:{branch:Branch;effective:Effective}){
+const MODULE_LABELS:Record<string,{name:string;detail:string}>={
+  sales:{name:'Point of Sale & Kitchen',detail:'Counter orders, cash shifts, kitchen board, delivery & bookings'},
+  erp:{name:'Inventory & Accounting',detail:'Menu catalog, recipes, stock balances, purchasing & financial reports'},
+  people:{name:'Staff & Attendance',detail:'Employee directory, time clock & shift attendance'},
+  documents:{name:'Internal Documents',detail:'Issued receipts, reprints & document records'},
+  platform:{name:'Core Platform',detail:'Terminal pairing, device custody & audit trail'},
+  iam:{name:'Users & Roles',detail:'Named staff accounts & branch access control'},
+};
+
+function Overview({branch,effective,admin}:{branch:Branch;effective:Effective;admin:boolean}){
+  const enabledCount=effective.features.filter(f=>f.enabled&&f.available).length;
+  const availableDisabled=effective.features.filter(f=>f.available&&!f.enabled&&f.feature!=='iam');
   return (
-    <>
-      <div className="panel scope-summary">
-        <span className="eyebrow">AUTHORIZED BRANCH</span>
-        <h2>{branch.name}</h2>
-        <p>{effective.features.filter(f=>f.enabled&&f.available).length} enabled platform capabilities · {effective.permissions.length} effective grants</p>
-      </div>
-      <div className="metric-grid">
-        {['Net sales','Drawer variance','Stock availability','Branch freshness'].map(x=>(
-          <section className="metric" key={x}><span>{x}</span><strong>—</strong><small>Reporting API unavailable</small></section>
-        ))}
-      </div>
-      <section className="panel">
-        <h2>Branch capabilities</h2>
-        <div className="rows">{effective.features.map(f=><div key={f.feature}><strong>{f.feature}</strong><span className="pill">{!f.available?'Unavailable':f.enabled?'Enabled':'Disabled'}</span></div>)}</div>
+    <div className="thermal-stack">
+      <section className="setup-welcome-banner" role="region" aria-label="Branch workspace home">
+        <div className="setup-welcome-copy">
+          <span className="eyebrow">BRANCH HOME · {branch.name}</span>
+          <h2>{availableDisabled.length>0?'Activate your café modules to begin':'Welcome to '+branch.name}</h2>
+          <p>{availableDisabled.length>0
+            ?`${enabledCount} module${enabledCount===1?' is':'s are'} active. Enable Point of Sale and Inventory & Accounting in Guided Setup to start configuring registers, staff, and your menu.`
+            :`${enabledCount} active café modules are ready for this branch.`}</p>
+        </div>
+        <div className="setup-welcome-actions">
+          {admin&&<a href="#/setup" className="primary-link-btn">Open guided setup</a>}
+          {admin&&<a href="#/admin" className="secondary-link-btn">Modules &amp; staff</a>}
+        </div>
       </section>
-    </>
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <h2>Café modules</h2>
+            <p className="muted">Modules enabled for this branch appear in your sidebar based on your role.</p>
+          </div>
+          {admin&&<a className="secondary compact-btn" href="#/admin">Manage modules</a>}
+        </div>
+        <div className="rows">
+          {effective.features.map(f=>{
+            const info=MODULE_LABELS[f.feature]??{name:f.feature,detail:'Branch capability'};
+            return (
+              <div key={f.feature}>
+                <div>
+                  <strong>{info.name}</strong>
+                  <small className="muted">{info.detail}</small>
+                </div>
+                <span className={'pill '+(!f.available?'':f.enabled?'status-delivered':'status-pending')}>
+                  {!f.available?'Unavailable':f.enabled?'Active':'Not enabled'}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -272,11 +307,11 @@ export function App(){
   );
   else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
   else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={async()=>{await refresh();}} onError={onError}/>;
-  else if(route==='setup')view=Qualification&&businessEnabled&&erpAccess?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" onError={onError}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
+  else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" onError={onError}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
   else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
   else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
-  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective}/>;
+  else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective} admin={admin}/>;
   else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
   else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
   else if(route==='fulfillment')view=<Note title="Access denied">Delivery and reservations require available qualified server grants.</Note>;
