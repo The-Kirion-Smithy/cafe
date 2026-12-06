@@ -1,7 +1,7 @@
 import {businessEnabled as qualification} from '../qualification-mode';
 import {useState} from 'react';
 import {erp,uid,id,money,type Row} from '../qualification-api';
-import {WorkspaceTabs} from '../ui/Tabs';
+import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {ExportBar} from '../ui/ExportBar';
 import { useRead, Panel, Input, businessDate, Freshness, Table, Loading, StatStrip, str, Btn, useErpPages, rowId, MoreRecords, Pick, stockCells, projectionLabel, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
@@ -92,7 +92,7 @@ function GeneralLedger(c:Context&{openJournal:(journal:string)=>void}){
 
 
 export function ErpReports(c:Context){
- const available=reportTypes.filter(x=>c.grant('erp',x.grant));const [reportTab,setReportTab]=useState('statements');const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[search,setSearch]=useState(''),[kind,setKind]=useState('All'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[detail,setDetail]=useState<Row|null>(null),[journal,setJournal]=useState('');
+ const available=reportTypes.filter(x=>c.grant('erp',x.grant));const [localDest,setLocalDest]=useState('trial-balance');const activeDest=c.subRoute&&/^[a-z-]+$/.test(c.subRoute)?c.subRoute:localDest;const [selected,setSelected]=useState(''),[offset,setOffset]=useState(0),[search,setSearch]=useState(''),[kind,setKind]=useState('All'),[from,setFrom]=useState(''),[to,setTo]=useState(''),[detail,setDetail]=useState<Row|null>(null),[journal,setJournal]=useState('');
  const report=available.find(x=>x.id===selected)??available[0];const pageSize=25;
  const rows=useRead<Row[]>(c,'erp',report?report.id+'?limit='+pageSize+'&offset='+offset:'',report?.grant??'',true);
  const items=useErpPages(c,'items','stock_read',rowId('itemId')),locations=useErpPages(c,'locations','stock_read',rowId('locationId')),parties=useErpPages(c,'parties','party_read',rowId('partyId')),accounts=useErpPages(c,'accounts','journal_read',rowId('accountId'));
@@ -106,22 +106,65 @@ export function ErpReports(c:Context){
  const dateFilter=!!report?.cols.some(([k])=>k==='businessDate'||k==='actualPaidDate');
  const currentJournal=journalDetail.current&&journalDetail.data?.header.journalId===journal?journalDetail.data:undefined;
  function changeReport(value:string){setSelected(value);setOffset(0);setSearch('');setKind('All');setFrom('');setTo('');setDetail(null);setJournal('');}
- const reportTabs=[
-  {id:'statements',label:'Financial statements',content:<div className="thermal-stack"><AuthoritativeReports {...c}/>{qualification&&<div className="operational-grid"><IncomeStatement {...c}/><FinancialPosition {...c}/></div>}</div>},
-  {id:'ledgers',label:'Ledgers & aging',content:<div className="thermal-stack">{qualification&&<div className="operational-grid"><GeneralLedger {...c} openJournal={j=>{setJournal(j);setReportTab('records');}}/><AgingReport {...c}/></div>}<LedgerReconciliation {...c}/></div>},
-  ...(qualification&&c.grant('erp','stock_read')&&c.grant('sales','report.read')?[{id:'profitability',label:'Margins & costs',content:<div className="operational-grid"><HistoricalProfitability {...c}/><HistoricalSaleCosts {...c}/></div>}]:[]),
-  {id:'records',label:'Records browser',content:<div className="thermal-stack"><Panel title="Inventory and financial records"><p className="muted">Authoritative branch records, paginated. Refresh before financial decisions.</p><div className="form-stack form-grid-2"><label>Report<select aria-label="Report" value={report?.id??''} onChange={e=>changeReport(e.target.value)}>{available.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label><Input label="Search current page" value={search} set={setSearch}/>{report?.id==='documents'&&<label>Document type<select aria-label="Document type" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>AP</option><option>AR</option></select></label>}{report?.id==='purchase-orders'&&<label>Receiving progress<select aria-label="Receiving progress" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>Awaiting delivery</option><option>Partially received</option><option>Fully received</option><option>Unknown</option></select></label>}{dateFilter&&<><Input label={report?.id==='allocations'?'From actual paid date':'From business date'} type="date" value={from} set={setFrom}/><Input label={report?.id==='allocations'?'Through actual paid date':'Through business date'} type="date" value={to} set={setTo}/></>}</div><MoreRecords label="Report ingredient names" q={items}/><MoreRecords label="Report location names" q={locations}/><MoreRecords label="Report party names" q={parties}/><MoreRecords label="Report accounts" q={accounts}/>{from&&to&&from>to&&<p role="alert">Start date is after end date.</p>}<Freshness q={{...rows,data:pageRows}}/>{pageRows&&report?<><div className="report-summary"><strong>{visible.length} displayed of {pageRows.length} returned records</strong>{report.id==='stock'&&<span>Displayed carrying value {money(sum('valueCentavos'))}</span>}{report.id==='documents'&&<><span>Displayed AP outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AP')))}</span><span>Displayed AR outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AR')))}</span></>}{report.id==='purchase-orders'&&<><span>Displayed agreed order value {money(sum('totalCentavos'))}</span><span>Displayed received value {money(sum('receivedCentavos'))}</span><span>Displayed unreceived order value {money(sum('unreceivedCentavos'))}</span></>}{report.id==='supplier-invoices'&&<span>Displayed supplier outstanding {money(sum('outstandingCentavos'))}</span>}</div><Table rows={visible} cols={report.cols} displayCell={stockCells(items.data,report.id==='stock'?['onHand','reserved','allocated','available']:report.id==='movements'?['quantityDelta','reservedDelta']:['purchase-requests','purchase-orders','receiving-reports','supplier-returns'].includes(report.id)?['quantity','orderedQuantity','receivedQuantity','remainingQuantity']:[])} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setDetail(r);setJournal(typeof r.journalId==='string'&&c.grant('erp','journal_read')?id(r.journalId):'');}}>View record</button>}/><div className="panel-head"><button type="button" className="secondary" disabled={offset===0} onClick={()=>{setOffset(x=>Math.max(0,x-pageSize));setDetail(null);setJournal('');}}>Previous page</button><span>Page {offset/pageSize+1}</span><button type="button" className="secondary" disabled={pageRows.length<pageSize} onClick={()=>{setOffset(x=>x+pageSize);setDetail(null);setJournal('');}}>Next page</button></div></>:<Loading q={rows}/>}</Panel>
+ const recordsScreen=<div className="thermal-stack"><Panel title="Inventory and financial records"><p className="muted">Authoritative branch records, paginated. Refresh before financial decisions.</p><div className="form-stack form-grid-2"><label>Report<select aria-label="Report" value={report?.id??''} onChange={e=>changeReport(e.target.value)}>{available.map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></label><Input label="Search current page" value={search} set={setSearch}/>{report?.id==='documents'&&<label>Document type<select aria-label="Document type" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>AP</option><option>AR</option></select></label>}{report?.id==='purchase-orders'&&<label>Receiving progress<select aria-label="Receiving progress" value={kind} onChange={e=>setKind(e.target.value)}><option>All</option><option>Awaiting delivery</option><option>Partially received</option><option>Fully received</option><option>Unknown</option></select></label>}{dateFilter&&<><Input label={report?.id==='allocations'?'From actual paid date':'From business date'} type="date" value={from} set={setFrom}/><Input label={report?.id==='allocations'?'Through actual paid date':'Through business date'} type="date" value={to} set={setTo}/></>}</div><MoreRecords label="Report ingredient names" q={items}/><MoreRecords label="Report location names" q={locations}/><MoreRecords label="Report party names" q={parties}/><MoreRecords label="Report accounts" q={accounts}/>{from&&to&&from>to&&<p role="alert">Start date is after end date.</p>}<Freshness q={{...rows,data:pageRows}}/>{pageRows&&report?<><div className="report-summary"><strong>{visible.length} displayed of {pageRows.length} returned records</strong>{report.id==='stock'&&<span>Displayed carrying value {money(sum('valueCentavos'))}</span>}{report.id==='documents'&&<><span>Displayed AP outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AP')))}</span><span>Displayed AR outstanding {money(sum('outstandingCentavos',visible.filter(r=>(r as Row).kind==='AR')))}</span></>}{report.id==='purchase-orders'&&<><span>Displayed agreed order value {money(sum('totalCentavos'))}</span><span>Displayed received value {money(sum('receivedCentavos'))}</span><span>Displayed unreceived order value {money(sum('unreceivedCentavos'))}</span></>}{report.id==='supplier-invoices'&&<span>Displayed supplier outstanding {money(sum('outstandingCentavos'))}</span>}</div><Table rows={visible} cols={report.cols} displayCell={stockCells(items.data,report.id==='stock'?['onHand','reserved','allocated','available']:report.id==='movements'?['quantityDelta','reservedDelta']:['purchase-requests','purchase-orders','receiving-reports','supplier-returns'].includes(report.id)?['quantity','orderedQuantity','receivedQuantity','remainingQuantity']:[])} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setDetail(r);setJournal(typeof r.journalId==='string'&&c.grant('erp','journal_read')?id(r.journalId):'');}}>View record</button>}/><div className="panel-head"><button type="button" className="secondary" disabled={offset===0} onClick={()=>{setOffset(x=>Math.max(0,x-pageSize));setDetail(null);setJournal('');}}>Previous page</button><span>Page {offset/pageSize+1}</span><button type="button" className="secondary" disabled={pageRows.length<pageSize} onClick={()=>{setOffset(x=>x+pageSize);setDetail(null);setJournal('');}}>Next page</button></div></>:<Loading q={rows}/>}</Panel>
    {detail&&report&&c.grant('erp',report.grant)&&pageRows&&<Panel title="Record detail"><button type="button" className="secondary" onClick={()=>{setDetail(null);setJournal('');}}>Close record detail</button><dl className="report-detail">{Object.entries(detail).filter(([,v])=>v===null||['string','number','boolean'].includes(typeof v)).map(([k,v])=><div key={k}><dt>{k.replace(/([A-Z])/g,' $1')}</dt><dd>{k.endsWith('Centavos')?money(v):str(v)}</dd></div>)}</dl></Panel>}
-   {journal&&journalDetail.allowed&&<Panel title="Posted journal detail"><Freshness q={journalDetail}/>{currentJournal?<><p>{str(currentJournal.header.postingType)} · {str(currentJournal.header.businessDate)}</p><p>Source {str(currentJournal.header.sourceId)} · Subject {str(currentJournal.header.subjectId)}</p>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??r.accountId}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>}
+   {journal&&journalDetail.allowed&&<Panel title="Posted journal detail"><Freshness q={journalDetail}/>{currentJournal?<><p>{str(currentJournal.header.postingType)} · {str(currentJournal.header.businessDate)}</p><p>Source {str(currentJournal.header.sourceId)} · Subject {str(currentJournal.header.subjectId)}</p>{typeof currentJournal.header.reversalOf==='string'&&<Btn onClick={()=>setJournal(id(currentJournal.header.reversalOf))}>View original journal</Btn>}<Table rows={currentJournal.lines.map(r=>({...r,accountCode:accounts.data?.find(a=>a.accountId===r.accountId)?.code??r.accountId}))} cols={[['accountCode','Account'],['debitCentavos','Debit',true],['creditCentavos','Credit',true]]}/>{(()=>{const debit=sum('debitCentavos',currentJournal.lines),credit=sum('creditCentavos',currentJournal.lines);return <p role={debit!==credit?'alert':'status'}>Journal debit {money(debit)} · Credit {money(credit)} · {debit!==null&&credit!==null&&debit===credit?'Balanced':'Not verified'}</p>;})()}</>:<Loading q={journalDetail}/>}</Panel>}</div>;
+
+ const categories:SubnavCategory[]=[
+  {
+   id:'statements',
+   label:'Financial statements',
+   items:[
+    {id:'trial-balance',label:'Trial balance & party statements'},
+    ...(qualification&&c.grant('erp','journal_read')?[{id:'income',label:'Income statement'},{id:'position',label:'Financial position'}]:[]),
+   ],
+  },
+  {
+   id:'ledgers',
+   label:'Ledgers & aging',
+   items:[
+    ...(qualification&&c.grant('erp','journal_read')?[{id:'ledger',label:'General ledger'}]:[]),
+    ...(qualification&&c.grant('erp','finance_read')?[{id:'aging',label:'AP / AR aging'}]:[]),
+    ...(c.grant('erp','journal_read')?[{id:'reconciliation',label:'Ledger reconciliation'}]:[]),
+   ],
+  },
+  ...(qualification&&c.grant('erp','stock_read')&&c.grant('sales','report.read')?[{
+   id:'profitability',
+   label:'Margins & costs',
+   items:[{id:'margins',label:'Margin summary'},{id:'sale-costs',label:'Historical sale costs'}],
+  }]:[]),
+  {
+   id:'records',
+   label:'Records browser',
+   items:[{id:'records',label:'Branch records'}],
+  },
  ];
+ const allDest=categories.flatMap(cat=>cat.items);
+ const currentDest=allDest.some(i=>i.id===activeDest)?activeDest:(allDest[0]?.id??'records');
+
+ function renderReport(){
+  switch(currentDest){
+   case 'income':return <IncomeStatement {...c}/>;
+   case 'position':return <FinancialPosition {...c}/>;
+   case 'ledger':return <GeneralLedger {...c} openJournal={j=>{setJournal(j);location.hash='#/reports/records';setLocalDest('records');}}/>;
+   case 'aging':return <AgingReport {...c}/>;
+   case 'reconciliation':return <LedgerReconciliation {...c}/>;
+   case 'margins':return <HistoricalProfitability {...c}/>;
+   case 'sale-costs':return <HistoricalSaleCosts {...c}/>;
+   case 'records':return recordsScreen;
+   default:return <AuthoritativeReports {...c}/>;
+  }
+ }
+
  return (
   <div className="thermal-stack">
    <StatStrip items={[
     {label:'Report datasets',value:available.length},
-    {label:'Active browser view',value:report?.label??'—'},
+    {label:'Active view',value:allDest.find(i=>i.id===currentDest)?.label??'—'},
     {label:'Records on page',value:pageRows?pageRows.length:'—'}
    ]}/>
-   <WorkspaceTabs label="Financial report sections" idPrefix="reports" tabs={reportTabs} activeId={reportTab} onSelect={setReportTab}/>
+   <Subnav categories={categories} activeId={currentDest} baseRoute="reports" onSelect={setLocalDest} ariaLabel="Financial report sections"/>
+   {renderReport()}
   </div>
  );
 }

@@ -1139,3 +1139,16 @@ button:active:not(:disabled),.primary-link-btn:active,.secondary-link-btn:active
 @media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation-duration:.01ms!important}}
 .setup-progress-track{height:6px;width:100%;max-width:340px;margin-top:8px;border-radius:999px;background:var(--border);overflow:hidden}
 .setup-progress-fill{height:100%;background:var(--accent);border-radius:999px;transition:width 200ms ease}
+
+/* UX-R1 Issue #57 & #56: Shallow Subnav (1-screen 1-purpose) + TransactionOutcome styling */
+.subnav-shell{display:flex;flex-direction:column;gap:8px;margin-bottom:4px}
+.subnav-cat-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.subnav-action{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.subnav-dest-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface)}
+.subnav-dest-pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:600;color:var(--ink-muted);text-decoration:none;border:1px solid transparent;transition:background-color 140ms ease,color 140ms ease,border-color 140ms ease}
+.subnav-dest-pill:hover{background:var(--surface-subtle);color:var(--ink)}
+.subnav-dest-pill.active{background:var(--accent-soft);color:var(--accent);border-color:rgba(30,77,59,0.28)}
+.subnav-dest-pill.active .ws-tab-badge{background:var(--accent);color:#fff}
+button.danger{background:var(--danger-ink,#991b1b);color:#fff;border:1px solid var(--danger-ink,#991b1b)}
+button.danger:hover:not(:disabled){background:#7f1d1d}
+.outcome-banner{background:var(--ok-bg,#ecfdf5);border-color:rgba(30,77,59,0.28);color:var(--ok-ink,#14532d)}

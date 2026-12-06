@@ -6,6 +6,7 @@ import {ApiError,change,has,iam,reason,type Effective,type Member} from './iam';
 import {read,id,uid,version,businessPath,type Row,type Receipt} from './qualification-api';
 import {WorkspaceTabs} from './ui/Tabs';
 import {Dialog} from './ui/Dialog';
+import {translateFailure} from './ui/TransactionOutcome';
 
 type Props={actor:string;branch:string;effective:Effective;route:string;onError:(e:unknown)=>void};
 type Cmd={module:'people'|'documents';path:string;body:{sourceId:string;key:string;command:Row}};
@@ -418,10 +419,10 @@ export default function PeopleWorkspace(p:Props){
         <button className="secondary compact-btn" type="button" disabled={busy} onClick={()=>{setRev(v=>v+1);setReceipt(null);}}>Refresh data</button>
       </div>
       {operational&&durable.notice}
-      {error&&<div role="alert" className="notice">{error}</div>}
-      {conflict&&<div className="notice"><strong>Review current records before another command.</strong><button type="button" className="secondary" onClick={()=>{setConflict(false);setError('');}}>Reconfirm current state</button></div>}
-      {!operational&&fenced&&<div className="notice" role="alert"><strong>Commit status uncertain — new writes blocked.</strong><p>{pending?'Retry the identical request without changing its contents.':'Original command is no longer in memory. Ask an authorized supervisor to reconcile the retained operation identity against server records.'}</p>{pending&&<button type="button" className="secondary" disabled={busy} onClick={()=>void send(pending,true)}>Recheck exact request</button>}</div>}
-      {receipt&&<div className="notice" role="status"><strong>{receipt.replayed?'Existing server receipt':'Saved to server'}</strong><span>Refreshed records follow.</span></div>}
+      {error&&(()=>{const f=translateFailure(error);return <div role="alert" className="notice"><strong>{f.headline}</strong><span>{f.guidance}</span></div>;})()}
+      {conflict&&<div className="notice"><strong>Records updated — review before trying again.</strong><button type="button" className="secondary" onClick={()=>{setConflict(false);setError('');}}>Acknowledge</button></div>}
+      {!operational&&fenced&&<div className="notice" role="alert"><strong>Submission status uncertain — new changes paused.</strong><p>{pending?'Recheck the identical request without changing its details.':'Ask an authorized supervisor to verify this request against server records.'}</p>{pending&&<button type="button" className="primary compact-btn" disabled={busy} onClick={()=>void send(pending,true)}>Recheck exact request</button>}</div>}
+      {receipt&&<div className="notice" role="status"><strong>{receipt.replayed?'Already recorded on server':'Change confirmed'}</strong><span>Updated records are shown below.</span></div>}
       {p.route==='people'?<People {...c}/>:<Documents {...c}/>}
     </div>
   );

@@ -24,9 +24,11 @@ const routes:{id:Route;name:string;group:string}[]=[
   {id:'login',name:'Sign in',group:'System'},
 ];
 
-function readRoute():Route|'unknown'{
-  const v=location.hash.replace(/^#\/?/,'');
-  return v===''?'login':routes.some(x=>x.id===v)?v as Route:'unknown';
+function readHash():{route:Route|'unknown';subRoute:string}{
+  const raw=location.hash.replace(/^#\/?/,'');
+  const [head='',...rest]=raw.split('/');
+  const route=head===''?'login':routes.some(x=>x.id===head)?head as Route:'unknown';
+  return{route,subRoute:rest.join('/')};
 }
 
 function landingRoute(effective:Effective):Route{
@@ -191,7 +193,8 @@ function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh
 }
 
 export function App(){
-  const [route,setRoute]=useState(readRoute),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [hashState,setHashState]=useState(readHash),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const route=hashState.route,subRoute=hashState.subRoute;
   const generation=useRef(0),selected=useRef(''),authBusy=useRef(false),lastRoute=useRef<Route|'unknown'|undefined>(undefined);
   const menuBtnRef=useRef<HTMLButtonElement>(null),closeNavBtnRef=useRef<HTMLButtonElement>(null),mainRef=useRef<HTMLElement>(null),headerRef=useRef<HTMLElement>(null),asideRef=useRef<HTMLElement>(null);
   const [isNarrow,setIsNarrow]=useState(()=>typeof window!=='undefined'&&window.matchMedia('(max-width: 860px)').matches);
@@ -241,13 +244,13 @@ export function App(){
   const onError=useCallback((e:unknown)=>{if(e instanceof ApiError&&e.status===401){clear();setError('Session expired or revoked. Sign in again.');location.hash='/login';}else if(e instanceof ApiError&&e.status===403){setEffective(null);setError(reason(e));}},[clear]);
   const refresh=useCallback(async()=>{const id=++generation.current;let current:Effective|null=null;try{const s=await iam.session();const bs=await iam.branches();if(id!==generation.current)return null;setSession(s);setBranches(bs);const choice=bs.some(b=>b.branchId===selected.current)?selected.current:bs.length===1?bs[0].branchId:'';selected.current=choice;setBranchId(choice);if(!choice)setEffective(null);if(choice){const e=await iam.effective(choice);if(id===generation.current){if(e.branchId===choice){current=e;setEffective(e);}else setEffective(null);}}if(id===generation.current)setError('');return current;}catch(e){if(id!==generation.current)return null;clear();if(!(e instanceof ApiError&&e.status===401))setError(reason(e));return null;}finally{if(id===generation.current)setLoading(false);else if(!selected.current)setLoading(false);}},[clear]);
   useEffect(()=>{void refresh();return()=>{generation.current++;};},[refresh]);
-  useEffect(()=>{const update=()=>{setRoute(readRoute());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
+  useEffect(()=>{const update=()=>{setHashState(readHash());setNav(false);};window.addEventListener('hashchange',update);return()=>window.removeEventListener('hashchange',update);},[]);
   useEffect(()=>{if(lastRoute.current!==undefined&&lastRoute.current!==route)mainRef.current?.focus({preventScroll:true});lastRoute.current=route;},[route]);
   useEffect(()=>{if(!session||busy)return;const focus=()=>{void refresh();};const timer=window.setInterval(focus,60000);window.addEventListener('focus',focus);window.addEventListener('online',focus);return()=>{clearInterval(timer);window.removeEventListener('focus',focus);window.removeEventListener('online',focus);};},[session,busy,refresh]);
 
-  async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);const e=await refresh();if(readRoute()==='login')location.hash='/'+(e?landingRoute(e):'owner');}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
+  async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);const e=await refresh();if(readHash().route==='login')location.hash='/'+(e?landingRoute(e):'owner');}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
   async function logout(){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.logout();clear();location.hash='/login';}catch(e){clear();setError('Sign-out not confirmed. '+reason(e));location.hash='/login';}finally{authBusy.current=false;setBusy(false);}}
-  async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const firstSelection=!selected.current;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id){setEffective(e);if(firstSelection&&(readRoute()==='login'||readRoute()==='owner'))location.hash='/'+landingRoute(e);}}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
+  async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const firstSelection=!selected.current;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id){setEffective(e);if(firstSelection&&(readHash().route==='login'||readHash().route==='owner'))location.hash='/'+landingRoute(e);}}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
 
   const branch=branches.find(b=>b.branchId===branchId);
   const admin=has(effective,'iam','admin');
@@ -307,10 +310,10 @@ export function App(){
   );
   else if(restricted)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
   else if(route==='admin')view=<Administration key={session.actorId+branchId} actor={session.actorId} branch={branchId} refresh={async()=>{await refresh();}} onError={onError}/>;
-  else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" onError={onError}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
+  else if(route==='setup')view=Qualification&&businessEnabled&&(erpAccess||admin)?<Suspense fallback={<section className="panel">Loading guided setup…</section>}><Qualification key={session.actorId+branchId+'setup'} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route="setup" subRoute={subRoute} onError={onError}/></Suspense>:<SetupGuide branch={branch} effective={effective} admin={admin} deviceAccess={deviceAccess} sales={sales} erpAccess={erpAccess} pos={pos} kitchen={kitchen}/>;
   else if(PeopleWorkspace&&((route==='people'&&peopleAccess)||(route==='documents'&&documentAccess)))view=<Suspense fallback={<section className="panel">Loading records…</section>}><PeopleWorkspace key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} effective={effective} route={route} onError={onError}/></Suspense>;
   else if(route==='people'||route==='documents')view=<Note title="Access denied">This workspace requires an available server feature and current action grant.</Note>;
-  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} onError={onError}/></Suspense>;
+  else if(Qualification&&businessEnabled&&((route==='menu'&&menuAccess)||(route==='reports'&&reportsAccess)||(route==='fulfillment'&&fulfillmentAccess)||(route==='devices'&&deviceAccess)||(route==='pos'&&pos)||(route==='kitchen'&&kitchen)||(route==='erp'&&erpAccess)||((route==='owner'||route==='login')&&sales)))view=<Suspense fallback={<section className="panel">Loading operations…</section>}><Qualification key={session.actorId+branchId+route} actor={session.actorId} branch={branchId} sessionReadIdentity={session.expiresAt} effective={effective} route={route==='login'?'owner':route} subRoute={subRoute} onError={onError}/></Suspense>;
   else if(route==='owner'||route==='login')view=<Overview branch={branch} effective={effective} admin={admin}/>;
   else if(route==='menu')view=<Note title="Access denied">Menu management requires an available ERP catalog grant.</Note>;
   else if(route==='reports')view=<Note title="Access denied">Reporting requires an available ERP read grant.</Note>;
@@ -386,7 +389,7 @@ export function App(){
         </footer>
       </aside>
       <main id="main" ref={mainRef} tabIndex={-1}>
-        <div className="breadcrumb">Cafe ERP / {active?.group??'Workspace'}</div>
+        <div className="breadcrumb">Cafe ERP / {active?.group??'Workspace'}{active?.name?` / ${active.name}`:''}{subRoute?` / ${subRoute.replace(/[-/]/g,' ')}`:''}</div>
         {route!=='login'&&<div className="page-title"><h1>{active?.name??'Page not found'}</h1>{session&&branch&&branches.length>1&&<label className="page-branch"><span>Current branch</span><select aria-label="Workspace branch" value={branchId} onChange={e=>void selectBranch(e.target.value)} disabled={busy}>{branches.map(b=><option key={b.branchId} value={b.branchId}>{b.name}</option>)}</select></label>}</div>}
         {session&&error&&<div className="notice" role="alert">{error}</div>}
         {view}

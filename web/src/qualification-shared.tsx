@@ -6,9 +6,10 @@ import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,busi
 import {WorkspaceTabs} from './ui/Tabs';
 import {ExportBar} from './ui/ExportBar';
 import {ShiftCloseThermalPanel} from './ui/PrintControls';
-export type Props={actor:string;branch:string;effective:Effective;route:string;sessionReadIdentity:string;onError:(e:unknown)=>void};
+import type {TransactionMeta} from './ui/TransactionOutcome';
+export type Props={actor:string;branch:string;effective:Effective;route:string;subRoute?:string;sessionReadIdentity:string;onError:(e:unknown)=>void};
 
-export type Context=Props&{last:Receipt|null;clearLast:()=>void;scope:string;rev:number;refresh:()=>void;run:(op:()=>Operation)=>void;busy:boolean;grant:(m:string,a:string)=>boolean};
+export type Context=Props&{last:Receipt|null;clearLast:()=>void;scope:string;rev:number;refresh:()=>void;run:(op:()=>Operation,meta?:TransactionMeta)=>Promise<Receipt|null>;busy:boolean;submitting:boolean;grant:(m:string,a:string)=>boolean};
 
 export const str=(x:unknown)=>typeof x==='boolean'?(x?'Yes':'No'):typeof x==='string'?x:typeof x==='number'&&Number.isFinite(x)?String(x):'—';
 

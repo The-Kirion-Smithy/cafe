@@ -83,15 +83,25 @@ export function OnboardingWorkspace(c:Context){
   const checks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
   const findCheck=(key:string)=>checks.find(x=>str(x.key)===key||str(x.label).toLowerCase().includes(key.toLowerCase()));
 
+  const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);
+  const locLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
+  const activeLocations=(locations.data??[]).filter(l=>l.active===true);
+  const activeItems=(items.data??[]).filter(i=>i.active===true);
+  const activeLocationIds=new Set(activeLocations.map(l=>str(l.locationId)));
+  const activeItemIds=new Set(activeItems.map(i=>str(i.itemId)));
+  const allStocks:Row[]=(stock.data??[]).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId),itemName:itemLabel(r.itemId),locationName:locLabel(r.locationId)}));
+  const activeStocks=allStocks.filter(s=>activeLocationIds.has(str(s.locationId))&&activeItemIds.has(str(s.itemId)));
+  const coaReady=findCheck('chart of accounts')?.ready===true;
+  const mapsReady=findCheck('posting maps')?.ready===true;
+  const periodReady=findCheck('accounting period')?.ready===true;
+  const accountingReady=coaReady&&mapsReady&&periodReady;
+
   const stepStatus=useMemo(()=>{
     const modulesReady=salesEnabled&&erpEnabled;
-    const coaReady=findCheck('chart of accounts')?.ready===true;
-    const mapsReady=findCheck('posting maps')?.ready===true;
-    const periodReady=findCheck('accounting period')?.ready===true;
     const regReady=(regAdmin.data?.registers??[]).some(r=>r.enabled===true)||(findCheck('registers')?.ready===true);
     const floatReady=(floatPolicies.data??[]).some(p=>p.enabled===true);
-    const locsReady=(locations.data??[]).some(l=>l.active===true)||(findCheck('storage locations')?.ready===true);
-    const itemsReady=(items.data??[]).some(i=>i.active===true)||(findCheck('inventory items')?.ready===true);
+    const locsReady=activeLocations.length>0||(findCheck('storage locations')?.ready===true);
+    const itemsReady=activeItems.length>0||(findCheck('inventory items')?.ready===true);
     const stockReady=(stock.data??[]).some(s=>typeof s.onHand==='number'&&s.onHand>0);
     const menuReady=(catalog.data??[]).some(v=>v.enabled===true)||(findCheck('sellable menu')?.ready===true);
     const coreReady=readiness.data?.configurationReady===true;
@@ -99,12 +109,12 @@ export function OnboardingWorkspace(c:Context){
       {id:1,title:'Café modules',done:modulesReady,detail:modulesReady?'POS & Inventory active':'Enable core modules'},
       {id:2,title:'Staff & roles',done:findCheck('employees')?.ready===true,detail:findCheck('employees')?.ready===true?'Named staff configured':'Add Cashier & Kitchen accounts'},
       {id:3,title:'Register & float',done:regReady&&floatReady,detail:`Register ${regReady?'✓':'pending'} · Opening float ${floatReady?'✓':'pending'}`},
-      {id:4,title:'Storage & items',done:locsReady&&itemsReady,detail:`${(locations.data??[]).length} areas · ${(items.data??[]).length} ingredients`},
-      {id:5,title:'Opening stock',done:stockReady,detail:`${(stock.data??[]).filter(s=>typeof s.onHand==='number'&&s.onHand>0).length} stocked balances`},
-      {id:6,title:'Menu & recipes',done:menuReady,detail:`${(catalog.data??[]).filter(v=>v.enabled===true).length} live items · ${(recipes.data??[]).length} recipes`},
-      {id:7,title:'Accounting & launch',done:coaReady&&mapsReady&&periodReady&&coreReady&&stockReady&&floatReady,detail:coreReady?'Ready for first sale':'Books, month & final checks'},
+      {id:4,title:'Bookkeeping & month',done:accountingReady,detail:accountingReady?'Accounts & open month active':'Initialize CoA & open month'},
+      {id:5,title:'Storage & items',done:locsReady&&itemsReady,detail:`${activeLocations.length} areas · ${activeItems.length} ingredients`},
+      {id:6,title:'Opening stock',done:stockReady,detail:`${(stock.data??[]).filter(s=>typeof s.onHand==='number'&&s.onHand>0).length} stocked balances`},
+      {id:7,title:'Menu & launch',done:menuReady&&coreReady,detail:coreReady?'Ready for first sale':'Publish items & launch'},
     ];
-  },[salesEnabled,erpEnabled,checks,regAdmin.data,floatPolicies.data,locations.data,items.data,stock.data,catalog.data,recipes.data,readiness.data]);
+  },[salesEnabled,erpEnabled,checks,regAdmin.data,floatPolicies.data,activeLocations.length,activeItems.length,accountingReady,stock.data,catalog.data,readiness.data]);
 
   const completedCount=stepStatus.filter(s=>s.done).length;
   const firstIncomplete=stepStatus.find(s=>!s.done)?.id??7;
@@ -119,10 +129,8 @@ export function OnboardingWorkspace(c:Context){
 
   const canImport=entityKind==='Parties'?c.grant('erp','party_write'):c.grant('erp','stock_setup');
   const previewRows=Array.isArray(preview?.rows)?preview.rows as Row[]:[];
-  const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);
-  const locLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
-  const stocks:Row[]=(stock.data??[]).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId),itemName:itemLabel(r.itemId),locationName:locLabel(r.locationId)}));
-  const selectedRecvStock=stocks.find(s=>s.selection===recvStockSel);
+  const selectedRecvStock=activeStocks.find(s=>s.selection===recvStockSel);
+  const chosenPrepBalance=prepLoc&&prepItem?allStocks.find(s=>s.locationId===prepLoc&&s.itemId===prepItem):undefined;
   const enabledRegisters=(regAdmin.data?.registers??[]).filter(r=>r.enabled===true);
   const canCreateRegister=c.grant('sales','register.manage')&&(operational||!!regAdmin.data?.qualificationTerminalId);
 
@@ -336,20 +344,107 @@ export function OnboardingWorkspace(c:Context){
           )}
           <div className="action-row" style={{marginTop:'14px'}}>
             <a className="primary-link-btn" href="#/devices">Open Terminals &amp; pairing →</a>
-            <button type="button" className="secondary" onClick={()=>setActiveStep(4)}>Continue to Step 4 (Storage &amp; items) →</button>
+            <button type="button" className="secondary" onClick={()=>setActiveStep(4)}>Continue to Step 4 (Bookkeeping &amp; month) →</button>
           </div>
         </Panel>
       )}
 
       {currentStep===4&&(
+        <Panel title="Step 4 · Bookkeeping defaults & open accounting month">
+          <p className="muted">Initialize your café accounts and open the current month first so opening stock receipts, sales, and shift closes post cleanly.</p>
+          {stdAcc.data&&(
+            <div className="notice" style={{background:'var(--surface-subtle)',borderColor:'var(--border)',color:'var(--ink)'}}>
+              <strong>{Number(stdAcc.data.activeAccountCount)>0?'Bookkeeping template active':'Bookkeeping not initialized yet'}</strong>
+              <span>{Number(stdAcc.data.activeAccountCount)>0?`${str(stdAcc.data.activeAccountCount)} active accounts · ${str(stdAcc.data.approvedPostingMapCount)} posting rules configured`:'Click "1. Initialize café bookkeeping" below before adding monetary opening stock.'}</span>
+            </div>
+          )}
+          <div className="notice" style={{background:'var(--surface-subtle)',borderColor:'var(--border)',color:'var(--ink)'}}>
+            <strong>Accounting readiness</strong>
+            <span>Chart of accounts: {coaReady?'✓ Ready':'Pending'} · Posting rules: {mapsReady?'✓ Ready':'Pending'} · Open accounting month: {periodReady?'✓ Open':'Pending'}</span>
+          </div>
+          <div className="form-stack">
+            {c.grant('erp','approve_finance')?(
+              <>
+                <div className="action-row">
+                  <Btn
+                    disabled={c.busy}
+                    onClick={()=>void c.run(
+                      ()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Initial cafe standard CoA and posting rules'}),
+                      {
+                        title:'Café bookkeeping initialized',
+                        critical:true,
+                        confirmTitle:'Initialize café bookkeeping?',
+                        confirmBody:'This provisions standard asset, liability, revenue, expense accounts, and inventory posting rules for this branch.',
+                        confirmLabel:'Initialize bookkeeping',
+                      }
+                    )}
+                  >
+                    1. Initialize café bookkeeping
+                  </Btn>
+                </div>
+                <div className="form-stack form-grid-2">
+                  <Input label="Year" value={mYear} set={setMYear} inputMode="numeric"/>
+                  <Input label="Month (1–12)" value={mMonth} set={setMMonth} inputMode="numeric"/>
+                </div>
+                <div className="action-row">
+                  <Btn
+                    disabled={c.busy}
+                    onClick={()=>{
+                      const yr=Number(mYear),mo=Number(mMonth);
+                      const monthLabel=(Number.isInteger(yr)&&Number.isInteger(mo)&&mo>=1&&mo<=12)
+                        ?new Intl.DateTimeFormat('en-PH',{month:'long',year:'numeric'}).format(new Date(yr,mo-1,1))
+                        :`${mYear}-${mMonth}`;
+                      void c.run(
+                        ()=>erp('monthly-period-open',{periodId:uid(),year:yr,month:mo,reason:'Initial open accounting month'}),
+                        {
+                          title:`${monthLabel} accounting month opened`,
+                          critical:true,
+                          confirmTitle:`Open ${monthLabel} accounting month?`,
+                          confirmBody:`Allow inventory receipts, supplier invoices, and sales postings during ${monthLabel}.`,
+                          confirmLabel:`Open ${monthLabel}`,
+                        }
+                      );
+                    }}
+                  >
+                    2. Open accounting month
+                  </Btn>
+                </div>
+              </>
+            ):(
+              <p role="alert" className="muted">Requires finance approval permission to initialize bookkeeping.</p>
+            )}
+            <details className="details-disclosure">
+              <summary>Accounting template details</summary>
+              <p className="muted" style={{marginTop:'6px',fontSize:'13px'}}>Uses the internal café chart of accounts with pre-configured sales, cost of goods, cash drawer, and supplier payable accounts.</p>
+            </details>
+          </div>
+          <div className="action-row" style={{marginTop:'14px'}}>
+            <button type="button" className="primary" onClick={()=>setActiveStep(5)}>Continue to Step 5 (Storage &amp; items) →</button>
+          </div>
+        </Panel>
+      )}
+
+      {currentStep===5&&(
         <div className="thermal-stack">
-          <Panel title="Step 4 · Storage areas & ingredients">
-            <p className="muted">Add where you store stock (for example, Main Bar or Pantry) and the raw ingredients or packaged items you track in grams (<code>g</code>), milliliters (<code>ml</code>), or pieces (<code>each</code>).</p>
+          <Panel title="Step 5 · Storage areas & ingredients">
+            <p className="muted">Add where you store stock (for example, Main Bar or Pantry) and the active ingredients or packaged items you track in grams (<code>g</code>), milliliters (<code>ml</code>), or pieces (<code>each</code>).</p>
             <div className="operational-grid">
               <div className="form-stack">
                 <h3>1. Add storage area</h3>
                 <Input label="Storage area name" value={locName} set={setLocName} placeholder="Main Bar"/>
-                <Btn disabled={c.busy||!locName.trim()||!c.grant('erp','stock_setup')} onClick={()=>{c.run(()=>erp('location',{locationId:uid(),name:locName.trim(),active:true,expectedVersion:null}));setLocName('');}}>
+                <Btn
+                  disabled={c.busy||!locName.trim()||!c.grant('erp','stock_setup')}
+                  onClick={()=>{
+                    const name=locName.trim();
+                    void c.run(
+                      ()=>erp('location',{locationId:uid(),name,active:true,expectedVersion:null}),
+                      {
+                        title:`Storage area added — ${name}`,
+                        onSuccess:()=>setLocName(''),
+                      }
+                    );
+                  }}
+                >
                   Add storage area
                 </Btn>
               </div>
@@ -365,7 +460,19 @@ export function OnboardingWorkspace(c:Context){
                     </select>
                   </label>
                 </div>
-                <Btn disabled={c.busy||!itemName.trim()||!c.grant('erp','stock_setup')} onClick={()=>{c.run(()=>erp('item',{itemId:uid(),name:itemName.trim(),baseUnit:itemUnit,active:true,expectedVersion:null}));setItemName('');}}>
+                <Btn
+                  disabled={c.busy||!itemName.trim()||!c.grant('erp','stock_setup')}
+                  onClick={()=>{
+                    const name=itemName.trim(),u=itemUnit;
+                    void c.run(
+                      ()=>erp('item',{itemId:uid(),name,baseUnit:u,active:true,expectedVersion:null}),
+                      {
+                        title:`Ingredient added — ${name} (${u})`,
+                        onSuccess:()=>setItemName(''),
+                      }
+                    );
+                  }}
+                >
                   Add ingredient / item
                 </Btn>
               </div>
@@ -419,126 +526,123 @@ export function OnboardingWorkspace(c:Context){
               </div>
             </details>
             <div className="action-row" style={{marginTop:'14px'}}>
-              <button type="button" className="primary" onClick={()=>setActiveStep(5)}>Continue to Step 5 (Opening stock) →</button>
+              <button type="button" className="primary" onClick={()=>setActiveStep(6)}>Continue to Step 6 (Opening stock) →</button>
             </div>
           </Panel>
         </div>
       )}
 
-      {currentStep===5&&(
-        <Panel title="Step 5 · Opening stock balances">
-          <p className="muted">Link each ingredient to its storage area, then record your starting quantities and purchase cost so recipes deduct accurately.</p>
+      {currentStep===6&&(
+        <Panel title="Step 6 · Guided opening stock balances">
+          <p className="muted">Link each active ingredient to an active storage location, then record your starting quantities and total cost. Only active ingredients and active storage areas are selectable for new stock intake.</p>
+          {!accountingReady&&(
+            <div className="notice" role="alert">
+              <div>
+                <strong>Bookkeeping and open accounting month required before receiving opening stock</strong>
+                <span>Initialize café bookkeeping and open the current month in Step 4 so monetary stock receipts post cleanly.</span>
+              </div>
+              <button type="button" className="primary compact-btn" onClick={()=>setActiveStep(4)}>Go to Step 4 · Bookkeeping →</button>
+            </div>
+          )}
           <div className="operational-grid">
             <div className="form-stack">
-              <h3>1. Assign ingredient to storage area</h3>
-              <Pick label="Storage area" rows={(locations.data??[]).filter(l=>l.active===true)} field="locationId" display={r=>str(r.name)} value={prepLoc} set={setPrepLoc}/>
-              <Pick label="Ingredient / item" rows={(items.data??[]).filter(i=>i.active===true)} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={prepItem} set={setPrepItem}/>
-              <Btn disabled={c.busy||!prepLoc||!prepItem||stocks.some(s=>s.locationId===prepLoc&&s.itemId===prepItem)||!c.grant('erp','stock_setup')} onClick={()=>c.run(()=>erp('stock-key',{key:{locationId:id(prepLoc),itemId:id(prepItem)}}))}>
+              <h3>1. Assign active ingredient to storage</h3>
+              <Pick label="Active storage area" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={prepLoc} set={setPrepLoc}/>
+              <Pick label="Active ingredient / item" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={prepItem} set={setPrepItem}/>
+              {chosenPrepBalance&&<p className="muted">Balance already prepared — select it on the right to receive opening stock.</p>}
+              <Btn
+                disabled={c.busy||!prepLoc||!prepItem||!!chosenPrepBalance||!c.grant('erp','stock_setup')}
+                onClick={()=>{
+                  const locNameVal=locLabel(prepLoc),itemNameVal=itemLabel(prepItem),pair=`${prepLoc}/${prepItem}`;
+                  void c.run(
+                    ()=>erp('stock-key',{key:{locationId:id(prepLoc),itemId:id(prepItem)}}),
+                    {
+                      title:'Stock balance prepared',
+                      summary:()=>({title:'Stock balance prepared',message:`${itemNameVal} is now linked to ${locNameVal} and ready to receive stock.`}),
+                      onSuccess:()=>setRecvStockSel(pair),
+                    }
+                  );
+                }}
+              >
                 Prepare stock balance
               </Btn>
             </div>
             <div className="form-stack">
               <h3>2. Record starting stock</h3>
-              <Pick label="Ingredient balance" rows={stocks} field="selection" display={r=>`${str(r.itemName)} · ${str(r.locationName)} (${stockAmount(r.available,baseUnit(items.data,r.itemId))} avail)`} value={recvStockSel} set={setRecvStockSel}/>
+              <Pick label="Active ingredient balance" rows={activeStocks} field="selection" display={r=>`${str(r.itemName)} · ${str(r.locationName)} (${stockAmount(r.available,baseUnit(items.data,r.itemId))} avail)`} value={recvStockSel} set={setRecvStockSel}/>
               <div className="form-stack form-grid-2" style={{marginTop:0}}>
                 <Input label={`Quantity (${baseUnit(items.data,selectedRecvStock?.itemId)??'base unit'})`} value={recvQty} set={setRecvQty} inputMode="decimal" placeholder="1000"/>
-                <Input label="Total cost (PHP)" value={recvCost} set={setRecvCost} inputMode="decimal" placeholder="950.00"/>
+                <Input label="Total acquisition cost (PHP)" value={recvCost} set={setRecvCost} inputMode="decimal" placeholder="950.00"/>
               </div>
               <Input label="Business date" type="date" value={recvDay} set={setRecvDay}/>
               <Btn
-                disabled={c.busy||!selectedRecvStock||!recvQty.trim()||!recvCost.trim()||!recvDay||!c.grant('erp','execute')}
+                disabled={c.busy||!accountingReady||!selectedRecvStock||!recvQty.trim()||!recvCost.trim()||!recvDay||!c.grant('erp','execute')}
                 onClick={()=>{
                   if(!selectedRecvStock)return;
-                  c.run(()=>erp('receive',{
-                    key:{locationId:id(selectedRecvStock.locationId),itemId:id(selectedRecvStock.itemId)},
-                    quantity:quantity(recvQty.trim()),
-                    costCentavos:cents(recvCost.trim()),
-                    expectedVersion:version(selectedRecvStock.version),
-                    businessDate:businessDate(recvDay),
-                  }));
-                  setRecvQty('');setRecvCost('');
+                  const qtyNum=quantity(recvQty.trim()),costCent=cents(recvCost.trim()),unitStr=baseUnit(items.data,selectedRecvStock.itemId)??'units';
+                  const iName=str(selectedRecvStock.itemName),lName=str(selectedRecvStock.locationName);
+                  const priorOnHand=typeof selectedRecvStock.onHand==='number'?selectedRecvStock.onHand:0;
+                  void c.run(
+                    ()=>erp('receive',{
+                      key:{locationId:id(selectedRecvStock.locationId),itemId:id(selectedRecvStock.itemId)},
+                      quantity:qtyNum,
+                      costCentavos:costCent,
+                      expectedVersion:version(selectedRecvStock.version),
+                      businessDate:businessDate(recvDay),
+                    }),
+                    {
+                      title:`Stock received — ${iName}`,
+                      critical:true,
+                      summary:(_res,replayed)=>({
+                        title:`Stock received successfully — ${iName}`,
+                        message:replayed
+                          ?`This opening receipt for ${iName} was already confirmed earlier.`
+                          :`Added ${qtyNum} ${unitStr} to ${lName}.`,
+                        details:[
+                          {label:'Ingredient',value:iName},
+                          {label:'Location',value:lName},
+                          {label:'Quantity received',value:`${qtyNum} ${unitStr}`},
+                          {label:'Updated on hand',value:`${priorOnHand+qtyNum} ${unitStr}`},
+                        ],
+                      }),
+                      onSuccess:()=>{setRecvQty('');setRecvCost('');},
+                    }
+                  );
                 }}
               >
                 Receive opening stock
               </Btn>
             </div>
           </div>
-          {stocks.length>0&&(
-            <Table rows={stocks} cols={[['itemName','Ingredient'],['locationName','Storage area'],['onHand','On hand'],['available','Available'],['valueCentavos','Value',true]]} displayCell={(r,k)=>k==='onHand'||k==='available'?stockAmount(r[k],baseUnit(items.data,r.itemId)):undefined}/>
+          {allStocks.length>0&&(
+            <Table rows={allStocks} cols={[['itemName','Ingredient'],['locationName','Storage area'],['onHand','On hand'],['available','Available'],['valueCentavos','Value',true]]} displayCell={(r,k)=>k==='onHand'||k==='available'?stockAmount(r[k],baseUnit(items.data,r.itemId)):undefined}/>
           )}
           <div className="action-row" style={{marginTop:'14px'}}>
-            <button type="button" className="primary" onClick={()=>setActiveStep(6)}>Continue to Step 6 (Menu &amp; recipes) →</button>
+            <button type="button" className="primary" onClick={()=>setActiveStep(7)}>Continue to Step 7 (Menu &amp; launch) →</button>
           </div>
         </Panel>
       )}
 
-      {currentStep===6&&(
+      {currentStep===7&&(
         <div className="thermal-stack">
-          <AddProductWizard c={c} stocks={stocks} recipes={recipes.data??[]} items={items.data??[]} locations={locations.data??[]}/>
-          <Panel title="Step 6 · Published menu items">
-            <p className="muted">Your sellable drinks, pastries, and packaged items appear at Point of Sale once published.</p>
+          <AddProductWizard c={c} stocks={activeStocks} recipes={recipes.data??[]} items={activeItems} locations={activeLocations}/>
+          <Panel title="Step 7 · Published menu items & launch checklist">
+            <p className="muted">Your sellable drinks, pastries, and packaged items appear at Point of Sale once published. Live branch readiness checks confirm when you are ready for your first sale.</p>
             <Table
               rows={(catalog.data??[]).map(r=>({...r,locationName:locLabel(r.locationId)}))}
               cols={[['description','Product'],['unitCentavos','Price',true],['stockStrategy','Tracking'],['locationName','Location'],['enabled','Live']]}
             />
-            <div className="action-row" style={{marginTop:'12px'}}>
-              <a className="secondary" href="#/menu">Open full Menu &amp; products →</a>
-              <button type="button" className="primary" onClick={()=>setActiveStep(7)}>Continue to Step 7 (Accounting &amp; launch) →</button>
-            </div>
-          </Panel>
-        </div>
-      )}
-
-      {currentStep===7&&(
-        <div className="thermal-stack">
-          <Panel title="Step 7 · Bookkeeping defaults & open month">
-            <p className="muted">Initialize the built-in café bookkeeping template and open the current month so sales, stock receipts, and shift closes post cleanly.</p>
-            {stdAcc.data&&(
-              <div className="notice" style={{background:'var(--surface-subtle)',borderColor:'var(--border)',color:'var(--ink)'}}>
-                <strong>{Number(stdAcc.data.activeAccountCount)>0?'Bookkeeping template active':'Bookkeeping not initialized yet'}</strong>
-                <span>{Number(stdAcc.data.activeAccountCount)>0?`${str(stdAcc.data.activeAccountCount)} accounts · ${str(stdAcc.data.approvedPostingMapCount)} posting rules configured`:'Click "1. Initialize café bookkeeping" below to set up standard café accounts and posting rules.'}</span>
-              </div>
-            )}
-            <div className="form-stack">
-              {c.grant('erp','approve_finance')?(
-                <>
-                  <div className="action-row">
-                    <Btn disabled={c.busy} onClick={()=>{if(window.confirm('Initialize standard café chart of accounts and posting rules for this branch?'))c.run(()=>erp('standard-accounting-provision',{setupId:uid(),reason:'Initial cafe standard CoA and posting rules'}));}}>
-                      1. Initialize café bookkeeping
-                    </Btn>
-                  </div>
-                  <div className="form-stack form-grid-2">
-                    <Input label="Year" value={mYear} set={setMYear} inputMode="numeric"/>
-                    <Input label="Month (1–12)" value={mMonth} set={setMMonth} inputMode="numeric"/>
-                  </div>
-                  <div className="action-row">
-                    <Btn disabled={c.busy} onClick={()=>c.run(()=>erp('monthly-period-open',{periodId:uid(),year:Number(mYear),month:Number(mMonth),reason:'Initial open accounting month'}))}>
-                      2. Open current month
-                    </Btn>
-                  </div>
-                </>
-              ):(
-                <p role="alert" className="muted">Requires finance approval permission to initialize bookkeeping.</p>
-              )}
-              <details className="details-disclosure">
-                <summary>Accounting template details</summary>
-                <p className="muted" style={{marginTop:'6px',fontSize:'13px'}}>Uses the internal café chart of accounts with pre-configured sales, cost of goods, cash drawer, and supplier payable accounts.</p>
-              </details>
-            </div>
-          </Panel>
-
-          <Panel title="Server-verified launch checklist">
-            <p className="muted">Live configuration checks for this branch. Once all checks pass, you are ready for your first sale.</p>
             <Freshness q={readiness}/>
             {readiness.data?(
               <>
-                <p role={readiness.data.configurationReady?'status':'alert'}>
+                <p role={readiness.data.configurationReady?'status':'alert'} style={{marginTop:'12px'}}>
                   <strong>Ready for service:</strong> {readiness.data.configurationReady?'Yes — core branch setup is complete':'Not yet — finish the pending items below'}
                 </p>
                 <Table rows={checks} cols={[['label','Check'],['ready','Ready'],['actualCount','Count'],['detail','Detail']]}/>
                 <div className="action-row" style={{marginTop:'12px'}}>
                   <a className="primary-link-btn" href="#/pos">Open Point of Sale →</a>
                   <a className="secondary-link-btn" href="#/kitchen">Open Kitchen Board →</a>
+                  <a className="secondary-link-btn" href="#/menu">Open Menu &amp; products →</a>
                   <a className="secondary-link-btn" href="#/devices">Terminals &amp; pairing →</a>
                 </div>
               </>

@@ -2,7 +2,8 @@ import {operational,businessEnabled as qualification} from '../qualification-mod
 import {useEffect,useState} from 'react';
 import {reason} from '../iam';
 import {erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
-import {WorkspaceTabs} from '../ui/Tabs';
+import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {Dialog} from '../ui/Dialog';
 import { useRead, str, bounded, Panel, Freshness, Pick, stockAmount, baseUnit, Input, Btn, Loading, EmptyState, StatStrip, Table, stockCells, useErpPages, rowId, MoreRecords, businessDate, Receivables } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
@@ -31,19 +32,24 @@ const key=(r:Row)=>({locationId:id(r.locationId),itemId:id(r.itemId)});
 const stockRowId=(r:Row)=>id(r.locationId)+'/'+id(r.itemId);
 
 
-function StockOperations(c:Context){
+function StockOperations({c,mode}:{c:Context;mode:'count'|'movement'}){
  const own=useRead<Row[]>(c,'erp','stock-operations','stock_manage',true),queue=useRead<Row[]>(c,'erp','stock-approval-queue','approve_finance',true),stock=useRead<Row[]>(c,'erp','stock','stock_read',true),items=useRead<Row[]>(c,'erp','items','stock_read'),locations=useRead<Row[]>(c,'erp','locations','stock_read'),receipts=useRead<Row[]>(c,'erp','receiving-reports','procurement_read'),orders=useRead<Row[]>(c,'erp','purchase-orders','procurement_read');
- const [kind,setKind]=useState('count'),[source,setSource]=useState(''),[destination,setDestination]=useState(''),[receipt,setReceipt]=useState(''),[qty,setQty]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[why,setWhy]=useState('');
- const rows:Row[]=(stock.data??[]).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId)}));
+ const [kind,setKind]=useState(mode==='count'?'count':'waste'),[source,setSource]=useState(''),[destination,setDestination]=useState(''),[receipt,setReceipt]=useState(''),[qty,setQty]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[why,setWhy]=useState('');
+ useEffect(()=>{setKind(mode==='count'?'count':'waste');setSource('');setDestination('');setReceipt('');setQty('');},[mode]);
+ const activeItemIds=new Set((items.data??[]).filter(i=>i.active===true).map(i=>str(i.itemId)));
+ const activeLocationIds=new Set((locations.data??[]).filter(l=>l.active===true).map(l=>str(l.locationId)));
+ const rows:Row[]=(stock.data??[]).filter(r=>activeItemIds.has(str(r.itemId))&&activeLocationIds.has(str(r.locationId))).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId)}));
  const item=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v),location=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
  const sourceRow=rows.find(r=>r.selection===source),destinationRow=rows.find(r=>r.selection===destination);
  const relatedReceipts=(receipts.data??[]).filter(r=>orders.data?.some(o=>o.orderId===r.orderId&&o.itemId===sourceRow?.itemId&&o.locationId===sourceRow?.locationId));
  const chosenReceipt=relatedReceipts.find(r=>r.receiptId===receipt);
  function command(){if(!sourceRow||!day||!why.trim())throw Error('Select current stock, business date and reason.');if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('Invalid business date.');const amount=kind==='supplier_return'?chosenReceipt?.quantity:kind==='count'&&/^0(?:\.0{1,6})?$/.test(qty)?0:quantity(qty);if(typeof amount!=='number'||!Number.isFinite(amount))throw Error('Choose an original receipt or quantity.');if(typeof sourceRow.onHand!=='number'||typeof sourceRow.available!=='number')throw Error('Authoritative quantity unavailable.');const removal=kind==='count'?sourceRow.onHand-amount:amount;if(removal<0)throw Error('Positive count variance has no approved valuation policy.');if(removal>sourceRow.available)throw Error('Reserved and allocated stock cannot be removed.');if(kind==='transfer'&&(!destinationRow||destinationRow.itemId!==sourceRow.itemId||destinationRow.locationId===sourceRow.locationId))throw Error('Select an existing distinct destination balance for the same item.');return{sourceId:uid(),requestId:uid(),approvalId:uid(),kind,key:key(sourceRow),expectedVersion:version(sourceRow.version),quantity:amount,destinationLocationId:kind==='transfer'?id(destinationRow?.locationId):null,expectedDestinationVersion:kind==='transfer'?version(destinationRow?.version):null,receiptId:kind==='supplier_return'?id(chosenReceipt?.receiptId):null,businessDate:day,reason:bounded(why,160)};}
- function show(rows:Row[]):Row[]{return rows.map(r=>{const x=r.command as Row;const k=x.key as Row;return{...r,kind:x.kind,item:item(k.itemId),location:location(k.locationId),destination:x.destinationLocationId?location(x.destinationLocationId):'—',quantity:x.quantity,version:x.expectedVersion,destinationVersion:x.expectedDestinationVersion,businessDate:x.businessDate,reason:x.reason,receiptId:x.receiptId};});}
- return <>{(own.allowed||queue.allowed)&&<Panel title="Stock count, waste, transfer and supplier return"><p>Independently approved immutable commands. Counts are actual on-hand quantities; positive variance is blocked. Supplier returns are full original uninvoiced receipts only. Stock and accounting effects are confirmed by the server, never estimated as posted.</p>{own.allowed&&<><Freshness q={own}/>{own.data&&stock.data?<div className="form-stack"><label>Stock operation<select aria-label="Stock operation" value={kind} onChange={e=>{setKind(e.target.value);setQty('');setReceipt('');setDestination('');}}><option value="count">Physical count</option><option value="waste">Waste</option><option value="transfer">Location transfer</option><option value="supplier_return">Original supplier return</option></select></label><Pick label="Source stock balance" rows={rows} field="selection" display={r=>item(r.itemId)+' · '+location(r.locationId)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' available'} value={source} set={v=>{setSource(v);setDestination('');setReceipt('');}}/>{sourceRow&&<p>Physical on hand {stockAmount(sourceRow.onHand,baseUnit(items.data,sourceRow.itemId))} · available stock {stockAmount(sourceRow.available,baseUnit(items.data,sourceRow.itemId))} · reserved {stockAmount(sourceRow.reserved,baseUnit(items.data,sourceRow.itemId))} · allocated {stockAmount(sourceRow.allocated,baseUnit(items.data,sourceRow.itemId))} · revision {str(sourceRow.version)}</p>}{kind==='transfer'&&<Pick label="Destination stock balance" rows={rows.filter(r=>r.itemId===sourceRow?.itemId&&r.locationId!==sourceRow?.locationId)} field="selection" display={r=>location(r.locationId)+' · version '+str(r.version)} value={destination} set={setDestination}/>}
- {kind==='supplier_return'?<Pick label="Original receiving report" rows={relatedReceipts} field="receiptId" display={r=>str(r.businessDate)+' · '+stockAmount(r.quantity,baseUnit(items.data,orders.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)} value={receipt} set={setReceipt}/>:<><p className="muted">Enter quantity in the selected stock item’s base unit: {unitText(baseUnit(items.data,sourceRow?.itemId))}.</p><Input label={kind==='count'?'Actual counted quantity':'Operation quantity'} value={qty} set={setQty}/></>}<Input label="Stock operation business date" type="date" value={day} set={setDay}/><Input label="Stock operation reason" value={why} set={setWhy}/><Btn disabled={c.busy||!sourceRow||!day||!why.trim()||!(kind==='supplier_return'?chosenReceipt:qty)||kind==='transfer'&&!destinationRow} onClick={()=>c.run(()=>erp('request-stock-operation',{command:command()}))}>Request stock operation</Btn></div>:<Loading q={own}/>}<section aria-label="My stock operations"><h3>My stock operations</h3>{own.data?<Table rows={show(own.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['version','Source version'],['destinationVersion','Destination version'],['state','State'],['reason','Reason'],['expiresAt','Expires']]} action={r=>r.state==='approved'?<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Post this exact approved stock command? Current versions and accounting are checked again by the server.'))c.run(()=>erp('post-stock-operation',r.command as Row));}}>Post approved stock operation</Btn>:null}/>:<Loading q={own}/>}</section></>}
- {queue.allowed&&<section aria-label="Independent stock approval queue"><h3>Independent stock approval queue</h3><Freshness q={queue}/>{queue.data?<Table rows={show(queue.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['version','Source version'],['destinationVersion','Destination version'],['businessDate','Date'],['reason','Reason'],['state','State']]} action={r=>r.state==='pending'?<Btn disabled={c.busy} onClick={()=>{if(window.confirm('Independently approve this exact stock command? Review quantities, original receipt and versions.'))c.run(()=>erp('approve-stock-operation',{requesterId:id(r.requesterId),command:r.command}));}}>Approve stock operation</Btn>:null}/>:<Loading q={queue}/>}</section>}</Panel>}</>;
+ function show(allRows:Row[]):Row[]{return allRows.map(r=>{const x=r.command as Row;const k=x.key as Row;return{...r,kind:x.kind,item:item(k.itemId),location:location(k.locationId),destination:x.destinationLocationId?location(x.destinationLocationId):'—',quantity:x.quantity,version:x.expectedVersion,destinationVersion:x.expectedDestinationVersion,businessDate:x.businessDate,reason:x.reason,receiptId:x.receiptId};}).filter(r=>mode==='count'?r.kind==='count':r.kind!=='count');}
+ const title=mode==='count'?'Physical stock count & variance':'Waste, transfers & supplier returns';
+ const desc=mode==='count'?'Record actual physical stock counts. Only active ingredients and active storage locations are eligible.':'Record spoilage waste, transfers between active locations, or full original supplier returns.';
+ return <>{(own.allowed||queue.allowed)&&<Panel title={title}><p className="muted">{desc}</p>{own.allowed&&<><Freshness q={own}/>{own.data&&stock.data?<div className="form-stack">{mode==='movement'&&<label>Adjustment type<select aria-label="Stock operation" value={kind} onChange={e=>{setKind(e.target.value);setQty('');setReceipt('');setDestination('');}}><option value="waste">Waste / spoilage</option><option value="transfer">Location transfer</option><option value="supplier_return">Original supplier return</option></select></label>}<Pick label="Active stock balance" rows={rows} field="selection" display={r=>item(r.itemId)+' · '+location(r.locationId)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' available'} value={source} set={v=>{setSource(v);setDestination('');setReceipt('');}}/>{sourceRow&&<p className="muted">On hand {stockAmount(sourceRow.onHand,baseUnit(items.data,sourceRow.itemId))} · available {stockAmount(sourceRow.available,baseUnit(items.data,sourceRow.itemId))} · reserved {stockAmount(sourceRow.reserved,baseUnit(items.data,sourceRow.itemId))}</p>}{kind==='transfer'&&<Pick label="Destination active stock balance" rows={rows.filter(r=>r.itemId===sourceRow?.itemId&&r.locationId!==sourceRow?.locationId)} field="selection" display={r=>location(r.locationId)+' · version '+str(r.version)} value={destination} set={setDestination}/>}
+ {kind==='supplier_return'?<Pick label="Original receiving report" rows={relatedReceipts} field="receiptId" display={r=>str(r.businessDate)+' · '+stockAmount(r.quantity,baseUnit(items.data,orders.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)} value={receipt} set={setReceipt}/>:<><p className="muted">Enter quantity in base unit: {unitText(baseUnit(items.data,sourceRow?.itemId))}.</p><Input label={kind==='count'?'Actual counted quantity':'Operation quantity'} value={qty} set={setQty} inputMode="decimal"/></>}<Input label="Business date" type="date" value={day} set={setDay}/><Input label="Reason" value={why} set={setWhy}/><Btn disabled={c.busy||!sourceRow||!day||!why.trim()||!(kind==='supplier_return'?chosenReceipt:qty)||kind==='transfer'&&!destinationRow} onClick={()=>void c.run(()=>erp('request-stock-operation',{command:command()}),{onSuccess:()=>{setQty('');setWhy('');}})}>{mode==='count'?'Request stock count':'Submit movement request'}</Btn></div>:<Loading q={own}/>}<section aria-label="My stock requests"><h3>My pending &amp; approved requests</h3>{own.data?<Table rows={show(own.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['state','State'],['reason','Reason']]} action={r=>r.state==='approved'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('post-stock-operation',r.command as Row),{critical:true,confirmTitle:'Post approved stock adjustment?',confirmBody:`Post ${str(r.kind)} of ${str(r.item)} (${str(r.quantity)}) at ${str(r.location)}? Server will check live stock versions and post accounting.`,confirmLabel:'Post adjustment'})}>Post approved</Btn>:null}/>:<Loading q={own}/>}</section></>}
+ {queue.allowed&&<section aria-label="Independent stock approval queue"><h3>Manager approval queue</h3><Freshness q={queue}/>{queue.data?<Table rows={show(queue.data)} displayCell={stockCells(items.data,['quantity'],r=>((r.command as Row).key as Row).itemId)} cols={[['kind','Operation'],['item','Item'],['location','Source'],['destination','Destination'],['quantity','Quantity'],['businessDate','Date'],['reason','Reason'],['state','State']]} action={r=>r.state==='pending'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('approve-stock-operation',{requesterId:id(r.requesterId),command:r.command}),{critical:true,confirmTitle:'Approve stock command?',confirmBody:`Independently approve ${str(r.kind)} for ${str(r.item)} (${str(r.quantity)})?`,confirmLabel:'Approve'})}>Approve</Btn>:null}/>:<Loading q={queue}/>}</section>}</Panel>}</>;
 }
 
 type PurchaseDraft={selection:string;qty:string;ceiling:string;unit:string};
@@ -51,7 +57,9 @@ type PurchaseDraft={selection:string;qty:string;ceiling:string;unit:string};
 function PurchaseBatches(c:Context){
  const batches=useErpPages(c,'purchase-batches','procurement_read',rowId('batchId'),true),prs=useErpPages(c,'purchase-requests','procurement_read',rowId('requestId'),true),pos=useErpPages(c,'purchase-orders','procurement_read',rowId('orderId'),true),rrs=useErpPages(c,'receiving-reports','procurement_read',rowId('receiptId'),true),stock=useErpPages(c,'stock','stock_read',stockRowId,true),items=useErpPages(c,'items','stock_read',rowId('itemId')),locations=useErpPages(c,'locations','stock_read',rowId('locationId')),parties=useErpPages(c,'parties','party_read',rowId('partyId'));
  const [vendor,setVendor]=useState(''),[stockId,setStockId]=useState(''),[qty,setQty]=useState(''),[budget,setBudget]=useState(''),[draft,setDraft]=useState<PurchaseDraft[]>([]),[selected,setSelected]=useState(''),[agreed,setAgreed]=useState<Record<string,string>>({}),[received,setReceived]=useState<Record<string,string>>({}),[day,setDay]=useState(''),[err,setErr]=useState(''),[batchUnit,setBatchUnit]=useState(''),[receiptUnits,setReceiptUnits]=useState<Record<string,string>>({});
- const stocks:Row[]=(stock.data??[]).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId)}));
+ const activeItemIds=new Set((items.data??[]).filter(i=>i.active===true).map(i=>str(i.itemId)));
+ const activeLocationIds=new Set((locations.data??[]).filter(l=>l.active===true).map(l=>str(l.locationId)));
+ const stocks:Row[]=(stock.data??[]).filter(r=>activeItemIds.has(str(r.itemId))&&activeLocationIds.has(str(r.locationId))).map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId)}));
  const name=(list:Row[]|undefined,k:string,v:unknown)=>str(list?.find(r=>r[k]===v)?.name??v);
  const item=(r:Row)=>name(items.data,'itemId',r.itemId)+' · '+name(locations.data,'locationId',r.locationId);
  const batch=batches.data?.find(r=>r.batchId===selected);
@@ -164,137 +172,398 @@ function PurchasingUnits(c:Context){
 }
 
 
-function CycleCountsAndDirectPurchase({c,stocks,parties}:{c:Context;stocks:Row[];parties:Row[]}){
+function CycleCountSessions({c,stocks}:{c:Context;stocks:Row[]}){
  const sessions=useRead<Row[]>(c,'erp',qualification?'cycle-counts?limit=25&offset=0':'','stock_read',false);
  const [mode,setMode]=useState<'Full'|'Selective'|'Continuous'>('Selective'),[freeze,setFreeze]=useState(false),[ccReason,setCcReason]=useState('Scheduled weekly cycle count'),[ccLocation,setCcLocation]=useState(''),[ccItem,setCcItem]=useState(''),[countSession,setCountSession]=useState(''),[countItem,setCountItem]=useState(''),[countQty,setCountQty]=useState('');
- const [dpSupp,setDpSupp]=useState(''),[dpStock,setDpStock]=useState(''),[dpQty,setDpQty]=useState(''),[dpCost,setDpCost]=useState(''),[dpDay,setDpDay]=useState(()=>new Date().toISOString().slice(0,10)),[dpRef,setDpRef]=useState(''),[dpReason,setDpReason]=useState('');
  if(!qualification)return null;
- const selStock=stocks.find(s=>s.selection===dpStock);
  const countLocations=stocks.filter((s,i,a)=>a.findIndex(x=>x.locationId===s.locationId)===i);
  const openCountSessions=(sessions.data??[]).filter(s=>s.state==='Open');
  const selectedCount=openCountSessions.find(s=>s.sessionId===countSession);
  const countLines=Array.isArray(selectedCount?.lines)?selectedCount.lines as Row[]:[];
  return <div className="thermal-stack">
-  {c.grant('erp','stock_read')&&<Panel title="Cycle count sessions"><p className="muted">Full, selective, or continuous cycle counts with optional item freeze and committed movement delta accounting.</p><Freshness q={sessions}/>{c.grant('erp','stock_manage')&&<div className="form-stack"><div className="action-row"><label>Count mode<select value={mode} onChange={e=>setMode(e.target.value as 'Full'|'Selective'|'Continuous')}><option value="Selective">Selective</option><option value="Full">Full branch</option><option value="Continuous">Continuous</option></select></label><label><input type="checkbox" checked={freeze} onChange={e=>setFreeze(e.target.checked)}/> Freeze counted items during session</label></div><Pick label="Count location" rows={countLocations} field="locationId" display={r=>str(r.locationName)} value={ccLocation} set={v=>{setCcLocation(v);setCcItem('');}}/>{mode!=='Full'&&<Pick label="Count item" rows={stocks.filter(s=>s.locationId===ccLocation)} field="itemId" display={r=>str(r.itemName)} value={ccItem} set={setCcItem}/>}<Input label="Cycle count reason" value={ccReason} set={setCcReason}/><Btn disabled={c.busy||!ccLocation||(mode!=='Full'&&!ccItem)||!ccReason.trim()} onClick={()=>c.run(()=>erp('cycle-count-start',{sessionId:uid(),mode,locationId:id(ccLocation),itemIds:mode==='Full'?[]:[id(ccItem)],freezeItems:freeze,reason:ccReason.trim()}))}>Start cycle count session</Btn></div>}{sessions.data?<Table rows={sessions.data} cols={[['mode','Mode'],['state','State'],['freezeItems','Frozen'],['reason','Reason'],['createdAt','Started']]} action={c.grant('erp','approve_finance')?r=>r.state==='Open'?<Btn disabled={c.busy} onClick={()=>c.run(()=>erp('cycle-count-close',{sessionId:id(r.sessionId),reason:'Approved cycle count closure'}))}>Close session</Btn>:null:undefined}/>:<Loading q={sessions}/>}</Panel>}
-  {c.grant('erp','stock_manage')&&<Panel title="Record cycle count quantities"><Pick label="Open count session" rows={openCountSessions} field="sessionId" display={r=>str(r.reason)} value={countSession} set={v=>{setCountSession(v);setCountItem('');setCountQty('');}}/><Pick label="Counted item" rows={countLines} field="itemId" display={r=>str(stocks.find(s=>s.itemId===r.itemId)?.itemName??r.itemId)} value={countItem} set={setCountItem}/><Input label="Counted physical quantity" value={countQty} set={setCountQty}/><Btn disabled={c.busy||!countSession||!countItem||!countQty.trim()} onClick={()=>c.run(()=>erp('cycle-count-line',{sessionId:id(countSession),itemId:id(countItem),countedQuantity:quantity(countQty)}))}>Record count line</Btn></Panel>}
-  {c.grant('erp','purchase_receive')&&<Panel title="Direct purchase under threshold"><p className="muted">Record small-value direct purchases within the branch direct-purchase spending limit, preserving MWA/GL/AP authority.</p><div className="form-stack"><Pick label="Supplier" rows={parties.filter(p=>p.supplier===true&&p.active===true)} field="partyId" display={r=>str(r.name)} value={dpSupp} set={setDpSupp}/><Pick label="Stock balance" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)} value={dpStock} set={setDpStock}/><div className="form-stack form-grid-2"><Input label="Quantity (base unit)" value={dpQty} set={setDpQty}/><Input label="Total cost (PHP)" value={dpCost} set={setDpCost}/><Input label="Business date" type="date" value={dpDay} set={setDpDay}/><Input label="Receipt / invoice ref" value={dpRef} set={setDpRef}/><Input label="Purchase reason" value={dpReason} set={setDpReason}/></div><Btn disabled={c.busy||!dpSupp||!selStock||!dpQty.trim()||!dpCost.trim()||!dpRef.trim()||!dpReason.trim()} onClick={()=>c.run(()=>erp('direct-purchase',{purchaseId:uid(),apDocumentId:uid(),supplierId:id(dpSupp),key:key(selStock!),quantity:quantity(dpQty),costCentavos:cents(dpCost),expectedStockVersion:version(selStock!.version),businessDate:businessDate(dpDay),supplierReference:dpRef.trim(),reason:dpReason.trim()}))}>Record direct purchase</Btn></div></Panel>}
+  {c.grant('erp','stock_read')&&<Panel title="Cycle count sessions"><p className="muted">Full, selective, or continuous cycle counts with optional item freeze and committed movement accounting.</p><Freshness q={sessions}/>{c.grant('erp','stock_manage')&&<div className="form-stack"><div className="action-row"><label>Count mode<select value={mode} onChange={e=>setMode(e.target.value as 'Full'|'Selective'|'Continuous')}><option value="Selective">Selective</option><option value="Full">Full branch</option><option value="Continuous">Continuous</option></select></label><label><input type="checkbox" checked={freeze} onChange={e=>setFreeze(e.target.checked)}/> Freeze counted items during session</label></div><Pick label="Active count location" rows={countLocations} field="locationId" display={r=>str(r.locationName)} value={ccLocation} set={v=>{setCcLocation(v);setCcItem('');}}/>{mode!=='Full'&&<Pick label="Active count item" rows={stocks.filter(s=>s.locationId===ccLocation)} field="itemId" display={r=>str(r.itemName)} value={ccItem} set={setCcItem}/>}<Input label="Cycle count reason" value={ccReason} set={setCcReason}/><Btn disabled={c.busy||!ccLocation||(mode!=='Full'&&!ccItem)||!ccReason.trim()} onClick={()=>void c.run(()=>erp('cycle-count-start',{sessionId:uid(),mode,locationId:id(ccLocation),itemIds:mode==='Full'?[]:[id(ccItem)],freezeItems:freeze,reason:ccReason.trim()}))}>Start cycle count session</Btn></div>}{sessions.data?<Table rows={sessions.data} cols={[['mode','Mode'],['state','State'],['freezeItems','Frozen'],['reason','Reason'],['createdAt','Started']]} action={c.grant('erp','approve_finance')?r=>r.state==='Open'?<Btn disabled={c.busy} onClick={()=>void c.run(()=>erp('cycle-count-close',{sessionId:id(r.sessionId),reason:'Approved cycle count closure'}),{critical:true,confirmTitle:'Close cycle count session?',confirmBody:'Closing commits count adjustments and unfreezes counted items.',confirmLabel:'Close session'})}>Close session</Btn>:null:undefined}/>:<Loading q={sessions}/>}</Panel>}
+  {c.grant('erp','stock_manage')&&openCountSessions.length>0&&<Panel title="Record cycle count quantities"><Pick label="Open count session" rows={openCountSessions} field="sessionId" display={r=>str(r.reason)} value={countSession} set={v=>{setCountSession(v);setCountItem('');setCountQty('');}}/><Pick label="Counted item" rows={countLines} field="itemId" display={r=>str(stocks.find(s=>s.itemId===r.itemId)?.itemName??r.itemId)} value={countItem} set={setCountItem}/><Input label="Counted physical quantity" value={countQty} set={setCountQty} inputMode="decimal"/><Btn disabled={c.busy||!countSession||!countItem||!countQty.trim()} onClick={()=>void c.run(()=>erp('cycle-count-line',{sessionId:id(countSession),itemId:id(countItem),countedQuantity:quantity(countQty)}),{onSuccess:()=>setCountQty('')})}>Record count line</Btn></Panel>}
  </div>;
+}
+
+function DirectPurchasePanel({c,stocks,parties}:{c:Context;stocks:Row[];parties:Row[]}){
+ const manilaToday=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date());
+ const [dpSupp,setDpSupp]=useState(''),[dpStock,setDpStock]=useState(''),[dpQty,setDpQty]=useState(''),[dpCost,setDpCost]=useState(''),[dpDay,setDpDay]=useState(manilaToday),[dpRef,setDpRef]=useState(''),[dpReason,setDpReason]=useState('');
+ if(!qualification||!c.grant('erp','purchase_receive'))return null;
+ const selStock=stocks.find(s=>s.selection===dpStock);
+ return <Panel title="Direct purchase under threshold"><p className="muted">Record small-value direct supplier purchases within the branch direct-purchase limit without a formal PO. Inactive ingredients and suppliers are excluded.</p><div className="form-stack"><Pick label="Active supplier" rows={parties.filter(p=>p.supplier===true&&p.active===true)} field="partyId" display={r=>str(r.name)} value={dpSupp} set={setDpSupp}/><Pick label="Active stock balance" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)} value={dpStock} set={setDpStock}/><div className="form-stack form-grid-2"><Input label="Quantity (base unit)" value={dpQty} set={setDpQty} inputMode="decimal"/><Input label="Total cost (PHP)" value={dpCost} set={setDpCost} inputMode="decimal"/><Input label="Business date" type="date" value={dpDay} set={setDpDay}/><Input label="Receipt / invoice ref" value={dpRef} set={setDpRef}/><Input label="Purchase reason" value={dpReason} set={setDpReason}/></div><Btn disabled={c.busy||!dpSupp||!selStock||!dpQty.trim()||!dpCost.trim()||!dpRef.trim()||!dpReason.trim()} onClick={()=>void c.run(()=>erp('direct-purchase',{purchaseId:uid(),apDocumentId:uid(),supplierId:id(dpSupp),key:key(selStock!),quantity:quantity(dpQty),costCentavos:cents(dpCost),expectedStockVersion:version(selStock!.version),businessDate:businessDate(dpDay),supplierReference:dpRef.trim(),reason:dpReason.trim()}),{critical:true,onSuccess:()=>{setDpQty('');setDpCost('');setDpRef('');setDpReason('');}})}>Record direct purchase</Btn></div></Panel>;
 }
 
 export function Erp(c:Context){
  const locations=useErpPages(c,'locations','stock_read',rowId('locationId')),items=useErpPages(c,'items','stock_read',rowId('itemId'));
- const [location,setLocation]=useState(''),[itemId,setItemId]=useState(''),[locationName,setLocationName]=useState(''),[itemName,setItemName]=useState(''),[unit,setUnit]=useState('each'),[locEdit,setLocEdit]=useState<Row|null>(null),[itemEdit,setItemEdit]=useState<Row|null>(null),[locActive,setLocActive]=useState(true),[itemActive,setItemActive]=useState(true);
+ const readiness=useRead<Row>(c,'erp',qualification&&c.grant('erp','stock_read')?'setup-readiness':'','stock_read',false);
+ const [locationName,setLocationName]=useState(''),[itemName,setItemName]=useState(''),[unit,setUnit]=useState('each'),[locEdit,setLocEdit]=useState<Row|null>(null),[itemEdit,setItemEdit]=useState<Row|null>(null),[locActive,setLocActive]=useState(true),[itemActive,setItemActive]=useState(true);
  const [requestUnit,setRequestUnit]=useState(''),[receiveUnit,setReceiveUnit]=useState('');
  const [partyPrior,setPartyPrior]=useState<Row|null>(null);
  const grouped=useErpPages(c,'purchase-batches','procurement_read',rowId('batchId'),true);
  const groupedLine=(v:unknown)=>grouped.data?.some(r=>Array.isArray(r.lineIds)&&r.lineIds.includes(v))??false;
- const stock=useErpPages(c,'stock','stock_read',stockRowId),parties=useErpPages(c,'parties','party_read',rowId('partyId')),prs=useErpPages(c,'purchase-requests','procurement_read',rowId('requestId')),pos=useErpPages(c,'purchase-orders','procurement_read',rowId('orderId')),rrs=useErpPages(c,'receiving-reports','procurement_read',rowId('receiptId')),docs=useErpPages(c,'documents','finance_read',rowId('documentId')),journals=useRead<Row[]>(c,'erp','journals','journal_read'),moves=useRead<Row[]>(c,'erp','movements','stock_read'),allocs=useRead<Row[]>(c,'erp','allocations','finance_read');
+ const stock=useErpPages(c,'stock','stock_read',stockRowId),parties=useErpPages(c,'parties','party_read',rowId('partyId')),prs=useErpPages(c,'purchase-requests','procurement_read',rowId('requestId')),pos=useErpPages(c,'purchase-orders','procurement_read',rowId('orderId')),rrs=useErpPages(c,'receiving-reports','procurement_read',rowId('receiptId')),docs=useErpPages(c,'documents','finance_read',rowId('documentId')),moves=useRead<Row[]>(c,'erp','movements','stock_read');
  const [stockId,setStockId]=useState(''),[party,setParty]=useState(''),[name,setName]=useState(''),[supplier,setSupplier]=useState(true),[customer,setCustomer]=useState(false),[active,setActive]=useState(true),[stockQty,setStockQty]=useState(''),[cost,setCost]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[vendor,setVendor]=useState(''),[req,setReq]=useState(''),[po,setPo]=useState(''),[rr,setRr]=useState(''),[doc,setDoc]=useState(''),[reference,setReference]=useState('');
- const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
+ const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
- const [drawer,setDrawer]=useState<''|'prepare'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
- const stockRows=stock.data??[],partyRows=parties.data??[],stockRow=stockRows.find(r=>str(r.locationId)+'/'+str(r.itemId)===stockId),pr=grouped.data?prs.data?.find(r=>r.requestId===req&&!groupedLine(r.requestId)):undefined,order=grouped.data?pos.data?.find(r=>r.orderId===po&&!groupedLine(r.orderId)):undefined,receipt=rrs.data?.find(r=>r.receiptId===rr),document=docs.data?.find(r=>r.documentId===doc);
- const purchaseStock=stockRows.find(r=>str(r.locationId)+'/'+str(r.itemId)===purchaseStockId);
+ const [drawer,setDrawer]=useState<''|'guided-add'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
+ const [gItemMode,setGItemMode]=useState<'new'|'existing'>('new'),[gItemId,setGItemId]=useState(''),[gItemName,setGItemName]=useState(''),[gUnit,setGUnit]=useState('each');
+ const [gLocMode,setGLocMode]=useState<'existing'|'new'>('existing'),[gLocId,setGLocId]=useState(''),[gLocName,setGLocName]=useState('');
+ const [gIncludeOpening,setGIncludeOpening]=useState(true),[gQty,setGQty]=useState(''),[gCost,setGCost]=useState(''),[gDay,setGDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date()));
+ const [gProgress,setGProgress]=useState<{itemId?:string;locationId?:string;balanceReady?:boolean;received?:boolean}>({});
+ const stockRows=stock.data??[],partyRows=parties.data??[];
+ const activeItems=(items.data??[]).filter(r=>r.active===true),activeLocations=(locations.data??[]).filter(r=>r.active===true);
+ const activeItemIds=new Set(activeItems.map(r=>str(r.itemId))),activeLocationIds=new Set(activeLocations.map(r=>str(r.locationId)));
+ const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);
+ const locationLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
+ const supplierLabel=(v:unknown)=>str(parties.data?.find(x=>x.partyId===v)?.name??v);
+ const allStocks:Row[]=stockRows.map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId),itemName:itemLabel(r.itemId),locationName:locationLabel(r.locationId),isActive:activeItemIds.has(str(r.itemId))&&activeLocationIds.has(str(r.locationId))}));
+ const stocks:Row[]=allStocks.filter(r=>r.isActive===true);
+ const visibleStocks=allStocks.filter(r=>(showInactive||r.isActive===true)&&(!stockLocation||r.locationId===stockLocation)&&str(r.itemName).toLowerCase().includes(stockSearch.trim().toLowerCase()));
+ const stockRow=stocks.find(r=>str(r.locationId)+'/'+str(r.itemId)===stockId);
+ const pr=grouped.data?prs.data?.find(r=>r.requestId===req&&!groupedLine(r.requestId)):undefined,order=grouped.data?pos.data?.find(r=>r.orderId===po&&!groupedLine(r.orderId)):undefined,receipt=rrs.data?.find(r=>r.receiptId===rr),document=docs.data?.find(r=>r.documentId===doc);
+ const purchaseStock=stocks.find(r=>str(r.locationId)+'/'+str(r.itemId)===purchaseStockId);
  const orderStock=stockRows.find(r=>r.locationId===order?.locationId&&r.itemId===order?.itemId);
  const orderUnit=baseUnit(items.data,order?.itemId);
  useEffect(()=>{setReceiveQty('');setReceiveUnit('');},[po,order?.version]);
  useEffect(()=>{setSettlementAmount('');setSettlementDay('');},[doc,document?.version]);
- const selectedStock=()=>{if(!stockRow)throw new Error('Select a stock balance.');return stockRow;};
+ const selectedStock=()=>{if(!stockRow)throw new Error('Select an active stock balance.');return stockRow;};
+
+ const checks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
+ const hasCheck=(k:string)=>checks.find(x=>str(x.key)===k||str(x.label).toLowerCase().includes(k.toLowerCase()))?.ready===true;
+ const accountingReady=!qualification||!readiness.data||(hasCheck('chart of accounts')&&hasCheck('posting maps')&&hasCheck('accounting period'));
 
  const date=()=>businessDate(day);
- const op=(action:string,make:()=>Row)=>c.run(()=>erp(action,make()));
- const itemLabel=(v:unknown)=>str(items.data?.find(x=>x.itemId===v)?.name??v);const stocks:Row[]=stockRows.map(r=>({...r,selection:str(r.locationId)+'/'+str(r.itemId),itemName:itemLabel(r.itemId),locationName:str(locations.data?.find(x=>x.locationId===r.locationId)?.name??r.locationId)}));
- const supplierLabel=(v:unknown)=>str(parties.data?.find(x=>x.partyId===v)?.name??v);
- const locationLabel=(v:unknown)=>str(locations.data?.find(x=>x.locationId===v)?.name??v);
+ const op=(action:string,make:()=>Row,meta?:TransactionMeta)=>c.run(()=>erp(action,make()),meta);
  const purchaseIdentity=(r:Row)=>supplierLabel(r.supplierId)+' · '+itemLabel(r.itemId)+' · '+locationLabel(r.locationId);
  const receiptIdentity=(r:Row)=>{const source=pos.data?.find(o=>o.orderId===r.orderId);return supplierLabel(r.supplierId)+' · '+(source?itemLabel(source.itemId)+' · '+locationLabel(source.locationId):'Order '+str(r.orderId))+' · '+str(r.businessDate)+' · '+str(r.receiptId).slice(0,8);};
- const [erpTab,setErpTab]=useState('receive');
- const visibleStocks=stocks.filter(r=>(!stockLocation||r.locationId===stockLocation)&&str(r.itemName).toLowerCase().includes(stockSearch.trim().toLowerCase()));
+ const [localDest,setLocalDest]=useState('balances');
+ const activeDest=c.subRoute&&/^[a-z-]+$/.test(c.subRoute)?c.subRoute:localDest;
  const openPrs=(prs.data??[]).filter(r=>!groupedLine(r.requestId));
  const openPos=(pos.data??[]).filter(r=>!groupedLine(r.orderId));
  const pendingPrCount=openPrs.filter(r=>r.state==='requested').length;
  const openPoCount=openPos.filter(r=>typeof r.receivedQuantity==='number'&&typeof r.orderedQuantity==='number'&&r.receivedQuantity<r.orderedQuantity).length;
  const openApTotal=(docs.data??[]).filter(r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0).reduce((s,r)=>s+Number(r.outstandingCentavos),0);
- const locationsPanel=<Panel title="Storage locations & raw ingredients">
-  <div className="action-row">
-   <Btn disabled={c.busy||!c.grant('erp','stock_setup')} onClick={()=>{setLocEdit(null);setLocationName('');setLocActive(true);setDrawer('location');}}>+ Add location</Btn>
-   <Btn disabled={c.busy||!c.grant('erp','stock_setup')} onClick={()=>{setItemEdit(null);setItemName('');setUnit('each');setItemActive(true);setDrawer('item');}}>+ Add ingredient / material</Btn>
-  </div>
-  <Freshness q={locations}/><Freshness q={items}/><MoreRecords label="Locations" q={locations} busy={c.busy}/><MoreRecords label="Ingredients" q={items} busy={c.busy}/>
-  <h3>Storage locations</h3>
-  {locations.data?locations.data.length>0?<Table rows={locations.data} cols={[['name','Location'],['active','Active']]} action={c.grant('erp','stock_setup')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setLocEdit(r);setLocationName(str(r.name));setLocActive(r.active===true);setDrawer('location');}}>Edit</button>:undefined}/>:<EmptyState title="No locations" message="Add your main counter, bar, or kitchen storage locations."/>:<Loading q={locations}/>}
-  <h3>Ingredients &amp; packaged stock items</h3>
-  <p className="muted">Ingredients and packaged materials track physical inventory. Create sellable drinks and pastries under <a href="#/menu">Menu &amp; Products</a>.</p>
+
+ useEffect(()=>{
+  if(!gLocId&&activeLocations.length===1)setGLocId(str(activeLocations[0].locationId));
+ },[gLocId,activeLocations.length]);
+
+ async function runGuidedIntake(){
+  let finalItemId=gProgress.itemId||(gItemMode==='existing'?gItemId:'');
+  let finalLocId=gProgress.locationId||(gLocMode==='existing'?gLocId:'');
+  const chosenItemName=gItemMode==='new'?gItemName.trim():itemLabel(finalItemId);
+  const chosenUnit=gItemMode==='new'?gUnit:(baseUnit(items.data,finalItemId)??'units');
+
+  if(!finalItemId){
+   const newId=uid();
+   const r=await c.run(()=>erp('item',{itemId:newId,name:gItemName.trim(),baseUnit:gUnit,active:true,expectedVersion:null}),{
+    title:`Ingredient created — ${gItemName.trim()}`,
+    summary:()=>({title:'Ingredient created',message:`${gItemName.trim()} (${gUnit}) created cleanly. Preparing storage balance next.`}),
+   });
+   if(!r)return;
+   finalItemId=newId;
+   setGProgress(p=>({...p,itemId:newId}));
+  }
+
+  if(!finalLocId){
+   const newLocId=uid();
+   const r=await c.run(()=>erp('location',{locationId:newLocId,name:gLocName.trim(),active:true,expectedVersion:null}),{
+    title:`Storage area created — ${gLocName.trim()}`,
+   });
+   if(!r)return;
+   finalLocId=newLocId;
+   setGProgress(p=>({...p,locationId:newLocId}));
+  }
+
+  const chosenLocName=gLocMode==='new'&&!gProgress.locationId?gLocName.trim():locationLabel(finalLocId);
+  const existingBal=stockRows.find(r=>r.locationId===finalLocId&&r.itemId===finalItemId);
+  let balVersion=existingBal?version(existingBal.version):0;
+
+  if(!existingBal&&!gProgress.balanceReady){
+   const r=await c.run(()=>erp('stock-key',{key:{locationId:id(finalLocId),itemId:id(finalItemId)}}),{
+    title:'Stock balance prepared',
+    summary:()=>({title:'Stock balance prepared',message:`${chosenItemName} is now linked to ${chosenLocName}.`}),
+   });
+   if(!r)return;
+   balVersion=0;
+   setGProgress(p=>({...p,balanceReady:true}));
+  }
+
+  if(gIncludeOpening&&!gProgress.received){
+   const qtyNum=quantity(gQty.trim()),costCent=cents(gCost.trim());
+   const r=await c.run(()=>erp('receive',{key:{locationId:id(finalLocId),itemId:id(finalItemId)},quantity:qtyNum,costCentavos:costCent,expectedVersion:balVersion,businessDate:businessDate(gDay)}),{
+    title:`Opening stock received — ${chosenItemName}`,
+    critical:true,
+    summary:(_res,replayed)=>({
+     title:`Stock received successfully — ${chosenItemName}`,
+     message:replayed?`Opening receipt for ${chosenItemName} was already confirmed earlier.`:`Added ${qtyNum} ${chosenUnit} (${money(costCent)}) to ${chosenLocName}.`,
+     details:[
+      {label:'Ingredient',value:chosenItemName},
+      {label:'Storage location',value:chosenLocName},
+      {label:'Quantity added',value:`${qtyNum} ${chosenUnit}`},
+      {label:'Total acquisition cost',value:money(costCent)},
+     ],
+    }),
+   });
+   if(!r)return;
+   setGProgress(p=>({...p,received:true}));
+  }
+
+  setGItemName('');setGLocName('');setGQty('');setGCost('');setGProgress({});setDrawer('');
+ }
+ const itemsScreen=<Panel title="Ingredients & packaged items" subtitle="Inventory records tracked in grams (g), milliliters (ml), or pieces (each)" action={
+  c.grant('erp','stock_setup')&&<Btn disabled={c.busy} onClick={()=>{setItemEdit(null);setItemName('');setUnit('each');setItemActive(true);setDrawer('item');}}>+ Add ingredient / item</Btn>
+ }>
+  <p className="muted">Only active ingredients appear in receiving, recipes, and counts. Create sellable drinks and pastries under <a href="#/menu">Menu &amp; products</a>.</p>
+  <Freshness q={items}/><MoreRecords label="Ingredients" q={items} busy={c.busy}/>
   {items.data?items.data.length>0?<Table rows={items.data} cols={[['name','Ingredient or material'],['baseUnit','Base unit'],['active','Active']]} action={c.grant('erp','stock_setup')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setItemEdit(r);setItemName(str(r.name));setUnit(str(r.baseUnit));setItemActive(r.active===true);setDrawer('item');}}>Edit</button>:undefined}/>:<EmptyState title="No inventory items" message="Add ingredients (beans, milk, syrups, cups) with their base units."/>:<Loading q={items}/>}
  </Panel>;
- const inventoryPanel=<Panel title="Stock balances">
+
+ const locationsScreen=<Panel title="Storage locations" subtitle="Branch bars, pantries, and storage rooms holding physical stock" action={
+  c.grant('erp','stock_setup')&&<Btn disabled={c.busy} onClick={()=>{setLocEdit(null);setLocationName('');setLocActive(true);setDrawer('location');}}>+ Add location</Btn>
+ }>
+  <Freshness q={locations}/><MoreRecords label="Locations" q={locations} busy={c.busy}/>
+  {locations.data?locations.data.length>0?<Table rows={locations.data} cols={[['name','Location'],['active','Active']]} action={c.grant('erp','stock_setup')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setLocEdit(r);setLocationName(str(r.name));setLocActive(r.active===true);setDrawer('location');}}>Edit</button>:undefined}/>:<EmptyState title="No locations" message="Add your main counter, bar, or kitchen storage locations."/>:<Loading q={locations}/>}
+ </Panel>;
+
+ const stockBalancesScreen=<Panel title="Stock balances" subtitle="Current active ingredient and packaged stock inventory by storage location" action={
   <div className="action-row">
-   {c.grant('erp','stock_setup')&&<Btn disabled={c.busy} onClick={()=>setDrawer('prepare')}>+ Prepare stock balance</Btn>}
-   {c.grant('erp','execute')&&<button type="button" className="secondary" disabled={c.busy||!stocks.length} onClick={()=>setDrawer('direct-receive')}>Direct stock receive</button>}
+   {(c.grant('erp','stock_setup')||c.grant('erp','execute'))&&<Btn disabled={c.busy} onClick={()=>{setGProgress({});setGItemMode('new');setGItemName('');setGQty('');setGCost('');setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>}
+   {c.grant('erp','execute')&&<button type="button" className="secondary" disabled={c.busy||!stocks.length} onClick={()=>{setStockId('');setStockQty('');setCost('');setDrawer('direct-receive');}}>Direct restock</button>}
   </div>
+ }>
+  {!accountingReady&&(
+   <div className="notice" role="status">
+    <div>
+     <strong>Bookkeeping or open accounting month required for stock receipts</strong>
+     <span>Initialize café bookkeeping and open the current month in Guided Setup before recording monetary stock receipts.</span>
+    </div>
+    <a className="primary-link-btn" href="#/setup">Open Guided Setup →</a>
+   </div>
+  )}
   <Freshness q={stock}/><MoreRecords label="Stock balances" q={stock} busy={c.busy}/>
   {stock.data?<>
-   <div className="form-stack form-grid-2"><Input label="Find inventory item" value={stockSearch} set={setStockSearch}/><Pick label="Filter location" rows={locations.data??[]} field="locationId" display={r=>str(r.name)} value={stockLocation} set={setStockLocation}/></div>
-   {visibleStocks.length>0?<Table rows={visibleStocks} displayCell={stockCells(items.data,['onHand','reserved','allocated','available'])} cols={[['itemName','Item'],['locationName','Location'],['onHand','Physical on hand'],['reserved','Reserved'],['allocated','Allocated'],['available','Available stock'],['valueCentavos','Value',true]]} action={c.grant('erp','execute')?r=><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setStockId(str(r.selection));setDrawer('direct-receive');}}>Receive</button>:undefined}/>:<EmptyState title="No matching stock balances" message="Prepare a stock balance or adjust filters above."/>}
+   <div className="form-stack form-grid-2">
+    <Input label="Find ingredient or packaged item" value={stockSearch} set={setStockSearch} placeholder="Search Espresso Beans, Milk…"/>
+    <Pick label="Filter storage location" rows={locations.data??[]} field="locationId" display={r=>str(r.name)+(r.active===false?' (Inactive)':'')} value={stockLocation} set={setStockLocation}/>
+   </div>
+   <div className="action-row" style={{justifyContent:'space-between',marginBottom:'10px'}}>
+    <label style={{display:'flex',alignItems:'center',gap:'8px',fontSize:'13px'}}><input type="checkbox" checked={showInactive} onChange={e=>setShowInactive(e.target.checked)}/> Show inactive items &amp; locations (read-only history)</label>
+    <div className="action-row">
+     <a className="secondary-link-btn" href="#/erp/orders">Purchase orders →</a>
+     <a className="secondary-link-btn" href="#/erp/activity">Stock movements →</a>
+    </div>
+   </div>
+   {visibleStocks.length>0?(
+    <Table
+     rows={visibleStocks}
+     displayCell={stockCells(items.data,['onHand','reserved','allocated','available'])}
+     cols={[['itemName','Item'],['locationName','Location'],['onHand','On hand'],['reserved','Reserved'],['allocated','Allocated'],['available','Available'],['valueCentavos','Carrying value',true]]}
+     action={c.grant('erp','execute')?r=>r.isActive===true?(
+      <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setStockId(str(r.selection));setStockQty('');setCost('');setDrawer('direct-receive');}}>Restock</button>
+     ):<span className="muted" style={{fontSize:'12px'}}>Inactive</span>:undefined}
+    />
+   ):<EmptyState title="No matching active stock balances" message="Add an ingredient with opening stock above, or clear search filters." action={(c.grant('erp','stock_setup')||c.grant('erp','execute'))?<Btn disabled={c.busy} onClick={()=>{setGProgress({});setDrawer('guided-add');}}>+ Add ingredient &amp; opening stock</Btn>:undefined}/>}
   </>:<Loading q={stock}/>}
  </Panel>;
- const partiesPanel=<Panel title="Suppliers & customers">
-  <div className="action-row">
-   {c.grant('erp','party_write')&&<Btn disabled={c.busy} onClick={()=>{setPartyPrior(null);setParty('');setName('');setSupplier(true);setCustomer(false);setActive(true);setDrawer('party');}}>+ Add supplier / customer</Btn>}
-  </div>
+
+ const partiesScreen=<Panel title="Suppliers & customers directory" subtitle="Manage vendors for ingredients and approved customer credit accounts" action={
+  c.grant('erp','party_write')&&<Btn disabled={c.busy} onClick={()=>{setPartyPrior(null);setParty('');setName('');setSupplier(true);setCustomer(false);setActive(true);setDrawer('party');}}>+ Add supplier / customer</Btn>
+ }>
   <Freshness q={parties}/><MoreRecords label="Suppliers and customers" q={parties} busy={c.busy}/>
   {parties.data?parties.data.length>0?<Table rows={parties.data} cols={[['name','Name'],['supplier','Supplier'],['customer','Customer'],['active','Active']]} action={c.grant('erp','party_write')?r=><button type="button" className="secondary compact-btn" onClick={()=>{setPartyPrior(r);setParty(id(r.partyId));setName(str(r.name));setSupplier(r.supplier===true);setCustomer(r.customer===true);setActive(r.active===true);setDrawer('party');}}>Edit</button>:undefined}/>:<EmptyState title="No suppliers or customers" message="Add suppliers for coffee beans, dairy, and packaging."/>:<Loading q={parties}/>}
  </Panel>;
- const purchasingPanel=<Panel title="Single-item purchase orders & receiving">
-  <p className="muted">Standard procurement flow: 1. Request supplies &rarr; 2. Approve &amp; issue PO &rarr; 3. Receive delivery &rarr; 4. Match supplier invoice.</p>
+ const ordersScreen=<Panel title="Single-item purchase orders & invoices" subtitle="Standard supplier purchasing workflow: 1. Request -> 2. Approve & issue PO -> 3. Receive delivery -> 4. Match invoice" action={
   <div className="action-row">
-   {c.grant('erp','purchase_request')&&<Btn disabled={c.busy} onClick={()=>setDrawer('pr')}>1. New purchase request</Btn>}
-   {(c.grant('erp','approve_purchase')||c.grant('erp','purchase_order'))&&<button type="button" className="secondary" disabled={c.busy||!openPrs.length} onClick={()=>setDrawer('po-approve')}>2. Approve / issue PO{pendingPrCount?` (${pendingPrCount})`:''}</button>}
-   {c.grant('erp','purchase_receive')&&<button type="button" className="secondary" disabled={c.busy||!openPoCount} onClick={()=>setDrawer('po-receive')}>3. Receive delivery{openPoCount?` (${openPoCount})`:''}</button>}
+   {c.grant('erp','purchase_request')&&<Btn disabled={c.busy} onClick={()=>setDrawer('pr')}>1. New request</Btn>}
+   {(c.grant('erp','approve_purchase')||c.grant('erp','purchase_order'))&&<button type="button" className="secondary" disabled={c.busy||!openPrs.length} onClick={()=>setDrawer('po-approve')}>2. Approve / PO{pendingPrCount?` (${pendingPrCount})`:''}</button>}
+   {c.grant('erp','purchase_receive')&&<button type="button" className="secondary" disabled={c.busy||!openPoCount} onClick={()=>setDrawer('po-receive')}>3. Receive{openPoCount?` (${openPoCount})`:''}</button>}
    {c.grant('erp','ap_invoice')&&<button type="button" className="secondary" disabled={c.busy||!rrs.data?.length} onClick={()=>setDrawer('invoice')}>4. Match invoice</button>}
   </div>
+ }>
   <Freshness q={prs}/><MoreRecords label="Purchase requests" q={prs} busy={c.busy}/><MoreRecords label="Purchase orders" q={pos} busy={c.busy}/><MoreRecords label="Receiving reports" q={rrs} busy={c.busy}/>
-  <h3>Open purchase requests &amp; orders</h3>
   {pos.data||prs.data?<>
-   {openPrs.length>0&&<Table rows={openPrs.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId)}))} cols={[['supplierName','Supplier'],['itemName','Item'],['quantity','Qty'],['ceilingCentavos','Budget',true],['state','State']]} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setReq(id(r.requestId));setOrderTotal('');setDrawer('po-approve');}}>Review</button>}/>}
-   {openPos.length>0?<Table rows={openPos.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId)}))} displayCell={stockCells(items.data,['receivedQuantity','orderedQuantity'])} cols={[['supplierName','Supplier'],['itemName','Item'],['receivedQuantity','Received'],['orderedQuantity','Ordered'],['totalCentavos','Order total',true]]} action={c.grant('erp','purchase_receive')?r=>typeof r.receivedQuantity==='number'&&typeof r.orderedQuantity==='number'&&r.receivedQuantity<r.orderedQuantity?<button type="button" className="secondary compact-btn" onClick={()=>{setPo(id(r.orderId));setReceiveQty('');setDrawer('po-receive');}}>Receive</button>:null:undefined}/>:<EmptyState title="No open single-item orders" message="Create a purchase request or use multi-line batches for larger supplier deliveries."/>}
+   {openPrs.length>0&&(
+    <>
+     <h3>Purchase requests</h3>
+     <Table rows={openPrs.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId)}))} cols={[['supplierName','Supplier'],['itemName','Item'],['quantity','Qty'],['ceilingCentavos','Budget',true],['state','State']]} action={r=><button type="button" className="secondary compact-btn" onClick={()=>{setReq(id(r.requestId));setOrderTotal('');setDrawer('po-approve');}}>Review</button>}/>
+    </>
+   )}
+   <h3>Purchase orders</h3>
+   {openPos.length>0?<Table rows={openPos.map(r=>({...r,supplierName:supplierLabel(r.supplierId),itemName:itemLabel(r.itemId)}))} displayCell={stockCells(items.data,['receivedQuantity','orderedQuantity'])} cols={[['supplierName','Supplier'],['itemName','Item'],['receivedQuantity','Received'],['orderedQuantity','Ordered'],['totalCentavos','Order total',true]]} action={c.grant('erp','purchase_receive')?r=>typeof r.receivedQuantity==='number'&&typeof r.orderedQuantity==='number'&&r.receivedQuantity<r.orderedQuantity?<button type="button" className="secondary compact-btn" onClick={()=>{setPo(id(r.orderId));setReceiveQty('');setDrawer('po-receive');}}>Receive</button>:null:undefined}/>:<EmptyState title="No single-item purchase orders" message="Need direct restocking without a PO? Receive directly from Stock balances." action={<a className="secondary-link-btn" href="#/erp/balances">Go to Stock balances →</a>}/>}
   </>:<Loading q={pos}/>}
  </Panel>;
 
- const payablesPanel=<Panel title="Open payables & supplier settlements">
-  <div className="action-row">
-   {c.grant('erp','settle_document')&&<Btn disabled={c.busy||!docs.data?.some(r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0)} onClick={()=>setDrawer('settle')}>Record supplier payment</Btn>}
-  </div>
+ const payablesScreen=<Panel title="Open bills, payables & settlements" subtitle="Outstanding supplier invoices and customer receivable documents" action={
+  c.grant('erp','settle_document')&&<Btn disabled={c.busy||!docs.data?.some(r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0)} onClick={()=>setDrawer('settle')}>Record supplier payment</Btn>
+ }>
   <Freshness q={docs}/><MoreRecords label="Open documents" q={docs} busy={c.busy}/>
-  {docs.data?docs.data.length>0?<Table rows={docs.data.map(r=>({...r,partyName:partyRows.find(p=>p.partyId===r.partyId)?.name??r.partyId}))} cols={[['partyName','Party'],['kind','Kind'],['principalCentavos','Principal',true],['outstandingCentavos','Outstanding',true],['businessDate','Date']]} action={c.grant('erp','settle_document')?r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0?<button type="button" className="secondary compact-btn" onClick={()=>{setDoc(id(r.documentId));setSettlementAmount('');setSettlementDay('');setDrawer('settle');}}>Pay bill</button>:null:undefined}/>:<EmptyState title="No open payables or receivables" message="Matched supplier invoices and customer credit tabs appear here."/>:<Loading q={docs}/>}
+  {docs.data?docs.data.length>0?<Table rows={docs.data.map(r=>({...r,partyName:partyRows.find(p=>p.partyId===r.partyId)?.name??r.partyId}))} cols={[['partyName','Party'],['kind','Kind'],['principalCentavos','Principal',true],['outstandingCentavos','Outstanding',true],['businessDate','Date']]} action={c.grant('erp','settle_document')?r=>r.kind==='AP'&&typeof r.outstandingCentavos==='number'&&r.outstandingCentavos>0?<button type="button" className="secondary compact-btn" onClick={()=>{setDoc(id(r.documentId));setSettlementAmount('');setSettlementDay('');setDrawer('settle');}}>Pay bill</button>:null:undefined}/>:<EmptyState title="No open payables or receivables" message="Matched supplier invoices and customer credit accounts appear here."/>:<Loading q={docs}/>}
  </Panel>;
 
- const tracePanel=<Panel title="Inventory & accounting activity">
-  <details className="details-disclosure"><summary>Stock movements ({moves.data?.length??0})</summary>{moves.data?<Table rows={moves.data} displayCell={stockCells(items.data,['quantityDelta'])} cols={[['effectKind','Movement'],['quantityDelta','Quantity'],['valueDeltaCentavos','Value',true],['sourceId','Source']]}/>:<Loading q={moves}/>}</details>
-  <details className="details-disclosure"><summary>Inventory journals ({journals.data?.length??0})</summary>{journals.data?<Table rows={journals.data} cols={[['postingType','Journal'],['businessDate','Date'],['sourceId','Source']]}/>:<Loading q={journals}/>}</details>
-  <details className="details-disclosure"><summary>Payment allocations ({allocs.data?.length??0})</summary>{allocs.data?<Table rows={allocs.data} cols={[['kind','Allocation'],['amountCentavos','Amount',true],['actualPaidDate','Paid date']]}/>:<Loading q={allocs}/>}</details>
+ const activityScreen=<Panel title="Stock movement ledger" subtitle="Immutable audit history of stock receipts, sales consumption, counts, waste, and transfers" action={
+  (c.grant('erp','journal_read')||c.grant('erp','finance_read'))&&<a className="secondary-link-btn" href="#/reports">Open full financial reports →</a>
+ }>
+  <Freshness q={moves}/>
+  {moves.data?moves.data.length>0?<Table rows={moves.data} displayCell={stockCells(items.data,['quantityDelta'])} cols={[['effectKind','Movement'],['quantityDelta','Quantity change'],['valueDeltaCentavos','Value change',true],['sourceId','Source reference']]}/>:<EmptyState title="No stock movements yet" message="Stock receipts, sales, and adjustments appear here once posted."/>:<Loading q={moves}/>}
  </Panel>;
 
- const erpTabs=[
-  {id:'receive',label:'Purchasing & receiving',badge:openPoCount+pendingPrCount||undefined,content:<div className="operational-grid">{purchasingPanel}<div className="thermal-stack"><PurchaseBatches {...c}/>{qualification&&<Replenishment {...c}/>}</div></div>},
-  {id:'stock',label:'Stock & lots',badge:stockRows.length||undefined,content:<div className="operational-grid">{inventoryPanel}<div className="thermal-stack"><StockOperations {...c}/>{qualification&&<><InventoryLots {...c}/><CycleCountsAndDirectPurchase c={c} stocks={stocks} parties={partyRows}/></>}</div></div>},
-  {id:'payables',label:'Suppliers & payables',badge:docs.data?.length||undefined,content:<div className="operational-grid">{payablesPanel}{partiesPanel}{qualification&&<SupplierDisbursements {...c}/>}<Receivables {...c}/></div>},
-  {id:'setup',label:'Storage & units',content:<div className="operational-grid">{locationsPanel}{qualification&&<PurchasingUnits {...c}/>}{tracePanel}</div>}
+ const categories:SubnavCategory[]=[
+  {
+   id:'stock',
+   label:'Stock & lots',
+   badge:stocks.length||undefined,
+   items:[
+    {id:'balances',label:'Stock balances',badge:stocks.length||undefined},
+    ...(c.grant('erp','stock_manage')||c.grant('erp','approve_finance')||c.grant('erp','stock_read')?[{id:'counts',label:'Physical counts'}]:[]),
+    ...(c.grant('erp','stock_manage')||c.grant('erp','approve_finance')?[{id:'adjustments',label:'Waste, transfers & returns'}]:[]),
+    ...(qualification&&(c.grant('erp','stock_read')||c.grant('erp','stock_manage'))?[{id:'lots',label:'Lots & expiry'}]:[]),
+   ],
+  },
+  ...(c.grant('erp','procurement_read')||c.grant('erp','purchase_request')||c.grant('erp','purchase_receive')?[{
+   id:'purchasing',
+   label:'Purchasing & receiving',
+   badge:openPoCount+pendingPrCount||undefined,
+   items:[
+    {id:'orders',label:'Purchase requests & orders',badge:openPoCount+pendingPrCount||undefined},
+    {id:'batches',label:'Multi-line batches'},
+    ...(qualification&&c.grant('erp','procurement_read')?[{id:'replenishment',label:'Direct buy & reorder'}]:[]),
+   ],
+  }]:[]),
+  ...(c.grant('erp','finance_read')||c.grant('erp','party_read')?[{
+   id:'suppliers',
+   label:'Suppliers & payables',
+   badge:docs.data?.length||undefined,
+   items:[
+    ...(c.grant('erp','finance_read')?[{id:'payables',label:'Bills & payables',badge:docs.data?.length||undefined}]:[]),
+    ...(c.grant('erp','party_read')?[{id:'parties',label:'Suppliers & customers'}]:[]),
+    ...(qualification&&c.grant('erp','finance_read')?[{id:'disbursements',label:'Disbursements'}]:[]),
+    {id:'receivables',label:'Customer receivables'},
+   ],
+  }]:[]),
+  {
+   id:'storage',
+   label:'Storage & units',
+   items:[
+    {id:'items',label:'Ingredients & items'},
+    {id:'locations',label:'Storage locations'},
+    ...(qualification?[{id:'units',label:'Purchasing units'}]:[]),
+   ],
+  },
+  {
+   id:'history',
+   label:'Stock activity',
+   items:[{id:'activity',label:'Stock movements'}],
+  },
  ];
+
+ const allItems=categories.flatMap(cat=>cat.items);
+ const currentDest=allItems.some(i=>i.id===activeDest)?activeDest:'balances';
+
+ function renderScreen(){
+  switch(currentDest){
+   case 'counts':return <div className="thermal-stack"><StockOperations c={c} mode="count"/><CycleCountSessions c={c} stocks={stocks}/></div>;
+   case 'adjustments':return <StockOperations c={c} mode="movement"/>;
+   case 'lots':return <InventoryLots {...c}/>;
+   case 'orders':return ordersScreen;
+   case 'batches':return <PurchaseBatches {...c}/>;
+   case 'replenishment':return <div className="thermal-stack"><DirectPurchasePanel c={c} stocks={stocks} parties={partyRows}/><Replenishment {...c}/></div>;
+   case 'payables':return payablesScreen;
+   case 'parties':return partiesScreen;
+   case 'disbursements':return <SupplierDisbursements {...c}/>;
+   case 'receivables':return <Receivables {...c}/>;
+   case 'items':return itemsScreen;
+   case 'locations':return locationsScreen;
+   case 'units':return <PurchasingUnits {...c}/>;
+   case 'activity':return activityScreen;
+   default:return stockBalancesScreen;
+  }
+ }
+
+ const guidedSelItem=gItemMode==='existing'?gItemId:(gProgress.itemId??'');
+ const guidedSelLoc=gLocMode==='existing'?gLocId:(gProgress.locationId??'');
+ const guidedUnit=gItemMode==='new'?gUnit:(baseUnit(items.data,guidedSelItem)??'base unit');
+ const guidedExistingBal=guidedSelItem&&guidedSelLoc?stockRows.find(r=>r.itemId===guidedSelItem&&r.locationId===guidedSelLoc):undefined;
  return (
   <div className="thermal-stack">
    <StatStrip items={[
-    {label:'Stock balances',value:stockRows.length},
-    {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending approval`:undefined},
+    {label:'Active stock balances',value:stocks.length},
+    {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending`:undefined},
     {label:'Open payables',value:money(openApTotal)}
    ]}/>
-   <WorkspaceTabs label="Inventory and purchasing sections" idPrefix="erp" tabs={erpTabs} activeId={erpTab} onSelect={setErpTab}/>
+   <Subnav categories={categories} activeId={currentDest} baseRoute="erp" onSelect={setLocalDest} ariaLabel="Inventory and purchasing navigation"/>
+   {renderScreen()}
+
+   <Dialog open={drawer==='guided-add'} onClose={()=>setDrawer('')} title="Add ingredient & opening stock" subtitle="Guided intake: ingredient + active storage location + optional starting stock" variant="drawer-right">
+    <div className="form-stack">
+     {(gProgress.itemId||gProgress.locationId||gProgress.balanceReady)&&(
+      <div className="notice" role="status">
+       <strong>Resumable setup progress</strong>
+       <span>{gProgress.itemId?'Ingredient ✓':'Ingredient …'} · {gProgress.locationId||gLocMode==='existing'?'Location ✓':'Location …'} · {gProgress.balanceReady||guidedExistingBal?'Stock balance ✓':'Stock balance …'}</span>
+      </div>
+     )}
+     <div className="action-row">
+      <button type="button" className={gItemMode==='new'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.itemId} onClick={()=>setGItemMode('new')}>+ New ingredient</button>
+      <button type="button" className={gItemMode==='existing'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.itemId||!activeItems.length} onClick={()=>setGItemMode('existing')}>Existing active ingredient</button>
+     </div>
+     {gItemMode==='new'?(
+      <div className="form-stack form-grid-2" style={{marginTop:0}}>
+       <Input label="Ingredient name" value={gItemName} set={setGItemName} placeholder="e.g. Fresh Milk, Espresso Beans"/>
+       <label>Base unit<select aria-label="Base unit" value={gUnit} disabled={!!gProgress.itemId} onChange={e=>setGUnit(e.target.value)}><option value="each">each (cups / pieces)</option><option value="g">g (grams)</option><option value="ml">ml (milliliters)</option></select></label>
+      </div>
+     ):(
+      <Pick label="Active ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={gItemId} set={setGItemId}/>
+     )}
+
+     <div className="action-row" style={{marginTop:'6px'}}>
+      <button type="button" className={gLocMode==='existing'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('existing')}>Existing active location</button>
+      <button type="button" className={gLocMode==='new'?'primary compact-btn':'secondary compact-btn'} disabled={c.busy||!!gProgress.locationId} onClick={()=>setGLocMode('new')}>+ New location</button>
+     </div>
+     {gLocMode==='existing'?(
+      <Pick label="Active storage location" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={gLocId} set={setGLocId}/>
+     ):(
+      <Input label="New storage location name" value={gLocName} set={setGLocName} placeholder="e.g. Main Bar"/>
+     )}
+
+     <label style={{marginTop:'6px'}}><input type="checkbox" checked={gIncludeOpening} onChange={e=>setGIncludeOpening(e.target.checked)}/> Receive opening stock quantity &amp; cost now</label>
+     {gIncludeOpening&&(
+      <>
+       {!accountingReady&&(
+        <div className="notice" role="alert">
+         <strong>Bookkeeping setup needed for opening stock receipt</strong>
+         <span>Uncheck opening stock to create just the ingredient/balance now, or complete bookkeeping in <a href="#/setup">Guided Setup</a> first.</span>
+        </div>
+       )}
+       <div className="form-stack form-grid-2" style={{marginTop:0}}>
+        <Input label={`Starting quantity (${guidedUnit})`} value={gQty} set={setGQty} inputMode="decimal" placeholder="1000"/>
+        <Input label="Total acquisition cost (PHP)" value={gCost} set={setGCost} inputMode="decimal" placeholder="950.00"/>
+       </div>
+       <Input label="Receipt date" type="date" value={gDay} set={setGDay}/>
+      </>
+     )}
+
+     <Btn
+      disabled={
+       c.busy||
+       (gItemMode==='new'&&!gProgress.itemId&&!gItemName.trim())||
+       (gItemMode==='existing'&&!gItemId)||
+       (gLocMode==='existing'&&!gLocId)||
+       (gLocMode==='new'&&!gProgress.locationId&&!gLocName.trim())||
+       (gIncludeOpening&&(!accountingReady||!gQty.trim()||!gCost.trim()||!gDay))
+      }
+      onClick={()=>void runGuidedIntake()}
+     >
+      {c.submitting?'Saving…':gIncludeOpening?'Save ingredient & receive opening stock':'Save ingredient & prepare balance'}
+     </Btn>
+    </div>
+   </Dialog>
 
    <Dialog open={drawer==='location'} onClose={()=>setDrawer('')} title={locEdit?'Edit storage location':'Add storage location'} variant="drawer-right">
     <div className="form-stack">
      <Input label="Location name" value={locationName} set={setLocationName} placeholder="e.g. Main Bar, Kitchen Store"/>
      <label><input type="checkbox" checked={locActive} onChange={e=>setLocActive(e.target.checked)}/> Location active</label>
-     <Btn disabled={c.busy||!locationName.trim()||!c.grant('erp','stock_setup')} onClick={()=>{op('location',()=>({locationId:locEdit?id(locEdit.locationId):uid(),name:locationName.trim(),active:locActive,expectedVersion:locEdit?version(locEdit.version):null}));setDrawer('');}}>Save location</Btn>
+     <Btn disabled={c.busy||!locationName.trim()||!c.grant('erp','stock_setup')} onClick={()=>void op('location',()=>({locationId:locEdit?id(locEdit.locationId):uid(),name:locationName.trim(),active:locActive,expectedVersion:locEdit?version(locEdit.version):null}),{title:`Storage location saved — ${locationName.trim()}`,onSuccess:()=>setDrawer('')})}>Save location</Btn>
     </div>
    </Dialog>
 
@@ -303,26 +572,47 @@ export function Erp(c:Context){
      <Input label="Item name" value={itemName} set={setItemName} placeholder="e.g. Oat Milk 1L, Espresso Beans"/>
      <label>Base unit<select aria-label="Base unit" value={unit} disabled={!!itemEdit} onChange={e=>setUnit(e.target.value)}><option>each</option><option>g</option><option>ml</option></select></label>
      <label><input type="checkbox" checked={itemActive} onChange={e=>setItemActive(e.target.checked)}/> Item active</label>
-     <Btn disabled={c.busy||!itemName.trim()||!c.grant('erp','stock_setup')} onClick={()=>{op('item',()=>({itemId:itemEdit?id(itemEdit.itemId):uid(),name:itemName.trim(),baseUnit:unit,active:itemActive,expectedVersion:itemEdit?version(itemEdit.version):null}));setDrawer('');}}>Save item</Btn>
+     <Btn disabled={c.busy||!itemName.trim()||!c.grant('erp','stock_setup')} onClick={()=>void op('item',()=>({itemId:itemEdit?id(itemEdit.itemId):uid(),name:itemName.trim(),baseUnit:unit,active:itemActive,expectedVersion:itemEdit?version(itemEdit.version):null}),{title:`Ingredient saved — ${itemName.trim()}`,onSuccess:()=>setDrawer('')})}>Save item</Btn>
     </div>
    </Dialog>
 
-   <Dialog open={drawer==='prepare'} onClose={()=>setDrawer('')} title="Prepare stock balance" subtitle="Initialize an ingredient at a specific storage location" variant="drawer-right">
+   <Dialog open={drawer==='direct-receive'} onClose={()=>setDrawer('')} title="Restock active ingredient" subtitle="Direct stock receipt (separate from supplier bill settlement)" variant="drawer-right">
     <div className="form-stack">
-     <Pick label="Location" rows={(locations.data??[]).filter(r=>r.active===true)} field="locationId" display={r=>str(r.name)} value={location} set={setLocation}/>
-     <Pick label="Inventory item" rows={(items.data??[]).filter(r=>r.active===true)} field="itemId" display={r=>str(r.name)+' · '+unitText(r.baseUnit)} value={itemId} set={setItemId}/>
-     {location&&itemId&&stockRows.some(r=>r.locationId===location&&r.itemId===itemId)&&<p role="alert">A stock balance already exists at this location.</p>}
-     <Btn disabled={c.busy||!locations.data?.some(r=>r.locationId===location&&r.active===true)||!items.data?.some(r=>r.itemId===itemId&&r.active===true)||!stock.data||stockRows.some(r=>r.locationId===location&&r.itemId===itemId)||!c.grant('erp','stock_setup')} onClick={()=>{op('stock-key',()=>({key:{locationId:id(location),itemId:id(itemId)}}));setDrawer('');}}>Create stock balance</Btn>
-    </div>
-   </Dialog>
-
-   <Dialog open={drawer==='direct-receive'} onClose={()=>setDrawer('')} title="Direct stock receive" subtitle="Record direct stock intake outside a purchase order" variant="drawer-right">
-    <div className="form-stack">
-     <Pick label="Stock balance" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' avail'} value={stockId} set={setStockId}/>
+     {!accountingReady&&(
+      <div className="notice" role="alert">
+       <strong>Accounting setup incomplete</strong>
+       <span>Initialize bookkeeping and open the current month in <a href="#/setup">Guided Setup</a> before recording stock receipts.</span>
+      </div>
+     )}
+     <Pick label="Active stock balance" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)+' · '+stockAmount(r.available,baseUnit(items.data,r.itemId))+' avail'} value={stockId} set={setStockId}/>
      <Input label="Business date" type="date" value={day} set={setDay}/>
      <Input label={`Quantity (${unitText(baseUnit(items.data,stockRow?.itemId))})`} value={stockQty} set={setStockQty} inputMode="decimal"/>
      <Input label="Total cost (PHP)" value={cost} set={setCost} inputMode="decimal"/>
-     <Btn disabled={c.busy||!stockRow||!stockQty.trim()||!cost.trim()||!c.grant('erp','execute')} onClick={()=>{op('receive',()=>({key:key(selectedStock()),quantity:quantity(stockQty),costCentavos:cents(cost),expectedVersion:version(selectedStock().version),businessDate:date()}));setStockQty('');setCost('');setDrawer('');}}>Receive stock</Btn>
+     <Btn
+      disabled={c.busy||!accountingReady||!stockRow||!stockQty.trim()||!cost.trim()||!c.grant('erp','execute')}
+      onClick={()=>{
+       const row=selectedStock(),qtyNum=quantity(stockQty.trim()),costCent=cents(cost.trim());
+       const iName=str(row.itemName),lName=str(row.locationName),uName=unitText(baseUnit(items.data,row.itemId));
+       const prior=typeof row.onHand==='number'?row.onHand:0;
+       void op('receive',()=>({key:key(row),quantity:qtyNum,costCentavos:costCent,expectedVersion:version(row.version),businessDate:date()}),{
+        title:`Stock received — ${iName}`,
+        critical:true,
+        summary:(_res,replayed)=>({
+         title:`Stock received successfully — ${iName}`,
+         message:replayed?`This stock receipt for ${iName} was already confirmed earlier.`:`Added ${qtyNum} ${uName} (${money(costCent)}) at ${lName}.`,
+         details:[
+          {label:'Ingredient',value:iName},
+          {label:'Location',value:lName},
+          {label:'Quantity received',value:`${qtyNum} ${uName}`},
+          {label:'Updated on hand',value:`${prior+qtyNum} ${uName}`},
+         ],
+        }),
+        onSuccess:()=>{setStockQty('');setCost('');setDrawer('');},
+       });
+      }}
+     >
+      {c.submitting?'Receiving stock…':'Confirm stock receipt'}
+     </Btn>
     </div>
    </Dialog>
 
@@ -334,18 +624,18 @@ export function Erp(c:Context){
       <label><input type="checkbox" checked={customer} onChange={e=>setCustomer(e.target.checked)}/> Customer</label>
       <label><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/> Active</label>
      </div>
-     <Btn disabled={c.busy||!name.trim()||!c.grant('erp','party_write')} onClick={()=>{op('party',()=>({partyId:party||uid(),name:name.trim(),supplier,customer,active,expected:party?partyPrior:null}));setDrawer('');}}>Save party</Btn>
+     <Btn disabled={c.busy||!name.trim()||!c.grant('erp','party_write')} onClick={()=>void op('party',()=>({partyId:party||uid(),name:name.trim(),supplier,customer,active,expected:party?partyPrior:null}),{title:`Saved party — ${name.trim()}`,onSuccess:()=>setDrawer('')})}>Save party</Btn>
     </div>
    </Dialog>
 
    <Dialog open={drawer==='pr'} onClose={()=>setDrawer('')} title="1. Create purchase request" variant="drawer-right">
     <div className="form-stack">
-     <Pick label="Supplier" rows={partyRows.filter(r=>r.supplier===true&&r.active===true)} field="partyId" display={r=>str(r.name)} value={vendor} set={setVendor}/>
-     <Pick label="Stock item & location" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)+' · '+unitText(baseUnit(items.data,r.itemId))} value={purchaseStockId} set={v=>{setPurchaseStockId(v);setRequestQty('');setRequestUnit('');setRequestBudget('');}}/>
+     <Pick label="Active supplier" rows={partyRows.filter(r=>r.supplier===true&&r.active===true)} field="partyId" display={r=>str(r.name)} value={vendor} set={setVendor}/>
+     <Pick label="Active stock item & location" rows={stocks} field="selection" display={r=>str(r.itemName)+' · '+str(r.locationName)+' · '+unitText(baseUnit(items.data,r.itemId))} value={purchaseStockId} set={v=>{setPurchaseStockId(v);setRequestQty('');setRequestUnit('');setRequestBudget('');}}/>
      <Input label="Quantity requested" value={requestQty} set={setRequestQty} inputMode="decimal"/>
      <UnitSelect label="Entered unit" base={baseUnit(items.data,purchaseStock?.itemId)} value={requestUnit} set={setRequestUnit} disabled={c.busy}/>
      <Input label="Approved budget ceiling (PHP)" value={requestBudget} set={setRequestBudget} inputMode="decimal"/>
-     <Btn disabled={c.busy||!purchaseStock||!partyRows.some(r=>r.partyId===vendor&&r.active===true&&r.supplier===true)||!requestQty.trim()||!requestBudget.trim()||!c.grant('erp','purchase_request')} onClick={()=>{op('purchase-request',()=>({requestId:uid(),supplierId:id(vendor),key:key(purchaseStock!),...enteredQuantity(requestQty,requestUnit,baseUnit(items.data,purchaseStock?.itemId)),approvedCeilingCentavos:cents(requestBudget)}));setDrawer('');}}>Create purchase request</Btn>
+     <Btn disabled={c.busy||!purchaseStock||!partyRows.some(r=>r.partyId===vendor&&r.active===true&&r.supplier===true)||!requestQty.trim()||!requestBudget.trim()||!c.grant('erp','purchase_request')} onClick={()=>void op('purchase-request',()=>({requestId:uid(),supplierId:id(vendor),key:key(purchaseStock!),...enteredQuantity(requestQty,requestUnit,baseUnit(items.data,purchaseStock?.itemId)),approvedCeilingCentavos:cents(requestBudget)}),{onSuccess:()=>setDrawer('')})}>Create purchase request</Btn>
     </div>
    </Dialog>
 
@@ -353,10 +643,10 @@ export function Erp(c:Context){
     <div className="form-stack">
      <Pick label="Purchase request" rows={openPrs} field="requestId" display={r=>str(r.state)+' · '+stockAmount(r.quantity,baseUnit(items.data,r.itemId))+' · '+money(r.ceilingCentavos)+' · '+purchaseIdentity(r)} value={req} set={v=>{setReq(v);setOrderTotal('');}}/>
      {pr&&<p className="muted">Requested: {purchaseIdentity(pr)} · {stockAmount(pr.quantity,baseUnit(items.data,pr.itemId))} · ceiling {money(pr.ceilingCentavos)} · {str(pr.state)}</p>}
-     {pr&&pr.state==='requested'&&c.grant('erp','approve_purchase')&&<Btn disabled={c.busy} onClick={()=>op('approve-purchase',()=>({requestId:id(pr.requestId),expectedVersion:version(pr.version)}))}>Approve request</Btn>}
+     {pr&&pr.state==='requested'&&c.grant('erp','approve_purchase')&&<Btn disabled={c.busy} onClick={()=>void op('approve-purchase',()=>({requestId:id(pr.requestId),expectedVersion:version(pr.version)}),{critical:true})}>Approve request</Btn>}
      {pr&&pr.state==='approved'&&c.grant('erp','purchase_order')&&<>
       <Input label="Agreed order total (PHP)" value={orderTotal} set={setOrderTotal} inputMode="decimal"/>
-      <Btn disabled={c.busy||!orderTotal.trim()} onClick={()=>{op('purchase-order',()=>({orderId:uid(),requestId:id(pr.requestId),expectedRequestVersion:version(pr.version),agreedTotalCentavos:cents(orderTotal)}));setDrawer('');}}>Issue purchase order</Btn>
+      <Btn disabled={c.busy||!orderTotal.trim()} onClick={()=>void op('purchase-order',()=>({orderId:uid(),requestId:id(pr.requestId),expectedRequestVersion:version(pr.version),agreedTotalCentavos:cents(orderTotal)}),{critical:true,onSuccess:()=>setDrawer('')})}>Issue purchase order</Btn>
      </>}
     </div>
    </Dialog>
@@ -368,7 +658,7 @@ export function Erp(c:Context){
      <Input label="Receiving quantity" value={receiveQty} set={setReceiveQty} inputMode="decimal"/>
      <UnitSelect label="Receiving unit" base={orderUnit} value={receiveUnit} set={setReceiveUnit} disabled={c.busy}/>
      <Input label="Receiving date" type="date" value={receiveDay} set={setReceiveDay}/>
-     <Btn disabled={c.busy||!order||!orderStock||!receiveQty.trim()||!receiveDay||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>{op('receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...enteredQuantity(receiveQty,receiveUnit,orderUnit),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}));setDrawer('');}}>Confirm stock receipt</Btn>
+     <Btn disabled={c.busy||!order||!orderStock||!receiveQty.trim()||!receiveDay||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>void op('receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...enteredQuantity(receiveQty,receiveUnit,orderUnit),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}),{critical:true,onSuccess:()=>setDrawer('')})}>Confirm PO receipt</Btn>
     </div>
    </Dialog>
 
@@ -379,7 +669,7 @@ export function Erp(c:Context){
      <Input label="Supplier invoice reference" value={reference} set={setReference}/>
      <Input label="Invoice amount (PHP)" value={invoiceAmount} set={setInvoiceAmount} inputMode="decimal"/>
      <Input label="Invoice date" type="date" value={invoiceDay} set={setInvoiceDay}/>
-     <Btn disabled={c.busy||!receipt||!reference.trim()||!invoiceAmount.trim()||!invoiceDay||!c.grant('erp','ap_invoice')} onClick={()=>{op('match-invoice',()=>({invoiceId:uid(),receiptId:id(receipt?.receiptId),supplierId:id(receipt?.supplierId),supplierReference:reference.trim(),amountCentavos:cents(invoiceAmount),businessDate:businessDate(invoiceDay)}));setDrawer('');}}>Match supplier invoice</Btn>
+     <Btn disabled={c.busy||!receipt||!reference.trim()||!invoiceAmount.trim()||!invoiceDay||!c.grant('erp','ap_invoice')} onClick={()=>void op('match-invoice',()=>({invoiceId:uid(),receiptId:id(receipt?.receiptId),supplierId:id(receipt?.supplierId),supplierReference:reference.trim(),amountCentavos:cents(invoiceAmount),businessDate:businessDate(invoiceDay)}),{critical:true,onSuccess:()=>setDrawer('')})}>Match supplier invoice</Btn>
     </div>
    </Dialog>
 
@@ -389,7 +679,7 @@ export function Erp(c:Context){
      {document&&document.kind==='AP'&&<p className="muted">Supplier: {supplierLabel(document.partyId)} · Outstanding: {money(document.outstandingCentavos)}.</p>}
      <Input label="Settlement amount (PHP)" value={settlementAmount} set={setSettlementAmount} inputMode="decimal"/>
      <Input label="Actual paid date" type="date" value={settlementDay} set={setSettlementDay}/>
-     <Btn disabled={c.busy||!document||document.kind!=='AP'||typeof document.outstandingCentavos!=='number'||document.outstandingCentavos<=0||!settlementAmount.trim()||!settlementDay||!c.grant('erp','settle_document')} onClick={()=>{op('allocate',()=>({allocationId:uid(),documentId:id(document?.documentId),partyId:id(document?.partyId),kind:1,amountCentavos:cents(settlementAmount),expectedVersion:version(document?.version),actualPaidDate:businessDate(settlementDay)}));setDrawer('');}}>Record supplier settlement</Btn>
+     <Btn disabled={c.busy||!document||document.kind!=='AP'||typeof document.outstandingCentavos!=='number'||document.outstandingCentavos<=0||!settlementAmount.trim()||!settlementDay||!c.grant('erp','settle_document')} onClick={()=>void op('allocate',()=>({allocationId:uid(),documentId:id(document?.documentId),partyId:id(document?.partyId),kind:1,amountCentavos:cents(settlementAmount),expectedVersion:version(document?.version),actualPaidDate:businessDate(settlementDay)}),{critical:true,onSuccess:()=>setDrawer('')})}>Record supplier settlement</Btn>
     </div>
    </Dialog>
   </div>
