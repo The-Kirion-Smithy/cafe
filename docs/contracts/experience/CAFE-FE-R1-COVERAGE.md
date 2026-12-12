@@ -90,9 +90,9 @@ Starting checkout and fetched successor: `ce4b8d56032e1a43f6c89fe88cbec97c4db8c1
 
 - Repository `global.json` requires SDK 10.0.100 (latestFeature roll-forward). Installed executable was unavailable. Downloaded **official Microsoft .NET 10.0.100 linux-x64 archive**, verified SHA512 `f78dbac30c9af2230d67ff5c224de3a5dbf63f8a78d1c206594dedb80e6909d2cc8a9d865d5105c72c2fd2aa266fc0c6c77dedac60408cbccf272b116bd11b07` against Microsoft's 10.0 release metadata, then extracted under `/tmp/cafe-fe-c02/sdk`. CLI home and NuGet cache are also under this task's `/tmp` directory. No host package manager, global SDK install, external install script or persistent PATH edit.
 - Existing Docker engine 29.10.1 and existing `postgres:17` image `sha256:e38411452a464af89e5adadb8d223bf53b898d47d6ef918b2d58c08707350449`. Created only `cafe-fe-c02-pg17`, with assignment label, a fresh database volume, repository synthetic credentials/database `cafe_qualification`, and bind `127.0.0.1:5432`. Existing unrelated containers were inspected read-only and untouched.
-- Reused `deploy/start-qualification.sh` and `deploy/qualification-http.py --expect-modules --seed-browser`. The only launcher adaptation is a `/tmp` copy replacing `dotnet dev-certs` with one-day localhost OpenSSL/PFX creation in `/tmp`, avoiding a host certificate-store change. Qualification URL remains `https://localhost:5443`; certificate errors are ignored only for this loopback test origin. No staging, operational-host account or production configuration was used.
+- Reused `deploy/start-qualification.sh` and `deploy/qualification-http.py --expect-modules --seed-browser`. The only launcher adaptation is a `/tmp` copy replacing `dotnet dev-certs` with one-day localhost OpenSSL/PFX creation in `/tmp`, avoiding an explicit certificate-store install by that command. SDK first-use nevertheless generated a localhost certificate, and ASP.NET created a default DataProtection key in the user profile; both were identified by issuance/startup metadata and removed after shutdown (see cleanup receipt). Qualification URL remains `https://localhost:5443`; certificate errors are ignored only for this loopback test origin. No staging, operational-host account or production configuration was used.
 - Built the mutually exclusive operational profile for metadata-only `--inspect-contract`; it returned before listening/DB verification. Built the qualification profile separately, applied the existing migrations to the disposable DB, bootstrapped its named synthetic owner, and seeded the existing named buyer/manager/cashier fixture. Actual browser/DB qualification uses `/qualification/branches/...`; it does **not** certify operational DB privileges or middleware/device fences.
-- Environment-level approval was required and obtained for network downloads/NuGet restore, Docker access/startup and browser/backend processes. No host-level installation/service/configuration change remains awaiting owner approval. Cleanup of only this task's host/container is recorded in final receipts; temporary SDK and evidence can be reused for subsequent verification.
+- Environment-level approval was required and obtained for network downloads/NuGet restore, Docker access/startup and browser/backend processes. No host-level installation/service/configuration change remains awaiting owner approval; automatic task-created certificate/key artifacts were cleaned up with approval. Cleanup of only this task's host/container is recorded in final receipts; temporary SDK and evidence can be reused for subsequent verification.
 
 ### Runtime and coverage corrections
 
@@ -127,7 +127,50 @@ All eight were reproducible inherited test/fixture drift; no application safety 
 
 Authorized projection fixtures added for the current shift policy/printer reads; unknown requests still fail the fixture. No catch-all success response, assertion removal, skipped case, changed permission gate or weakened backend control.
 
-Final commands, exact tested identities, outcomes, evidence digests and cleanup are recorded in the delivery receipt following the implementation commit. Initial failed test attempts were harness corrections (empty 403 bodies, actual `policy_approved` schema name, and stale labels); they are not backend failures or concealed passes.
+Final commands, exact tested identities, outcomes, evidence digests and cleanup are recorded in the delivery receipt below. Initial failed test attempts were harness corrections (empty 403 bodies, actual `policy_approved` schema name, and stale labels); they are not backend failures or concealed passes.
+
+### Continuation 02 delivery receipt
+
+Tested implementation commit: `511254807fb3d2428fbc559a99b03b8a75ea5333`; tree `beae0b8481e39c4a7092e009aace00ab5e025a6b`; frontend subtree `ca477cfb31bcdc013cb19c5d62d33c85ad51e9f5`; browser-test subtree `177be8cc65160da6eb9309d5e2e1bda98946fed2`. Backend subtree remains `a1ba0010c0c5d1daaa0a5f1b86d144db28e67e35`, identical to starting ce4b8d5; the qualification/operational backend builds use that unchanged source. The delivery successor updates this register and adds an explicit Record type to the backend test envelope helper. No frontend or executable test behavior changed: TypeScript transpilation of the corrected spec is byte-identical to the tested version (receipt below). Browser specs are executed by Playwright; standalone Node spec typechecking lacks @types/node in the existing dependency set, and no dependency was added. Exact final successor/PR and CI receipts are also published on #59 / Draft PR #60.
+
+| Check | Provenance | Execution | Boundary | Outcome / limitation |
+|---|---|---|---|---|
+| Pinned checkout / remote lineage / source boundary | EXECUTED | RAN | Git / fetched origin / exact diff | PASS; existing branch retained, no unexpected delta; no backend, DTO, permission, DB migration, deployment, dependency or CI source change |
+| Operational backend build | EXECUTED | RAN | Temporary .NET 10.0.100 + existing NuGet dependencies | PASS, 0 warnings / 0 errors; `dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperational=true -p:NuGetAudit=true -p:NuGetAuditMode=all -o /tmp/cafe-fe-c02/operational` |
+| Existing `--inspect-contract` and register reconciliation | EXECUTED | RAN | Operational binary metadata only / source table | PASS: 355 actual = 355 policy = 355 register entries, no extra/missing pairs; 77 unique subroute object keys. No listener or live operational database in this procedure |
+| Qualification startup and existing browser seed | EXECUTED | RAN | Real localhost HTTPS + disposable PostgreSQL **17.11** | PASS: 61 existing migrations, health ready, named catalog/stock/party/recipe seed; only task-created DB |
+| Web ordinary, qualification and operational builds | EXECUTED | RAN | TypeScript noEmit + Vite profile builds | PASS; `npm run build`, `VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build -- --outDir dist-qualification`, `npm run build:operational`; existing >500kB chunk advisory retained |
+| Repository unit/helper suite | EXECUTED | RAN | Node unit/helpers | PASS 9/9, 0 failed/skipped |
+| Original invoice client browser checks | EXECUTED | RAN | Actual operational UI rendering + intercepted HTTP / 1366×860 and 390×844 | PASS 8/8; invoice implementation preserved |
+| Inherited recovery and role-entry checks | EXECUTED | RAN | Actual operational UI rendering + intercepted HTTP | PASS 17/17, 0 skipped; all original safety assertions retained and stale interaction/fixture expectations corrected |
+| Invoice + next receiving workflow qualification | EXECUTED | RAN | Real qualification HTTPS/API + PostgreSQL + actual browser, **no interception** | PASS 1 comprehensive scenario, 0 skipped/flaky; authorization, absent/locked period, missing map/rollback, confirmed posting, both duplicate paths, changed/exact replay, balanced journal/payable, within-tolerance receiving, unapproved excess/rollback, stale PO, cancel, original PO preservation and stock conservation |
+| Rendered review | EXECUTED | RAN | Desktop 1366×860 invoice and mobile 390×844 receiving viewport emulation | Actual final invoice/receiving review and outcomes opened; native checkbox activated; mobile no-page-overflow assertion. Appropriate for bounded review; full WCAG/assistive tech/operator/physical-device acceptance not inferred |
+| Environment cleanup | EXECUTED | RAN | Task PID, labeled container/volume and precisely identified generated files | PASS: host stopped; `cafe-fe-c02-pg17` and anonymous volume removed; task-created user-profile localhost SDK certificate/DataProtection key and temporary PFX/private key removed. Other containers/services/keys untouched. Temporary SDK/builds/cache/evidence retained under `/tmp` |
+| Operational artifact/privilege/device qualification, independent approval discovery, report-file download and human acceptance | N/A | NOT_RUN | Outside this bounded qualification | INCONCLUSIVE; no staging, live data, physical printer/device, production, merge, release or deployment used |
+
+Final browser execution uses the existing Playwright installation 1.56.1 with installed Chrome 158.0.8127.107 via temporary configs selecting the repository specs, `workers:1`, `/opt/google/chrome/chrome`, no CI infrastructure edits. `CAFE_REQUIRE_BUSINESS=1 CAFE_BROWSER_BASE_URL=https://localhost:5443 npx playwright test --config /tmp/cafe-fe-c02/backend.config.ts --reporter=line,json` runs the real backend scenario; the existing temporary client configs select the 8 invoice and 17 recovery/role specs. The test can also be selected through the repository browser script against the same explicitly required disposable fixture. No production URL is accepted by its guard.
+
+SDK provenance: [Microsoft .NET 10 release metadata](https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json), pinned artifact `https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.100/dotnet-sdk-10.0.100-linux-x64.tar.gz`; checksum recorded above. Retained `/tmp` SDK enables later runs without a global install. For future fresh runs, suppress SDK certificate generation before first use (`DOTNET_GENERATE_ASPNET_CERTIFICATE=false`) and account for ASP.NET's default user-profile key repository or use an owner-approved isolated host boundary; do not assume CLI_HOME redirects every runtime store.
+
+Local evidence files (not uploaded CI artifacts):
+
+- `/tmp/cafe-fe-c02/operational-build.log` — SHA256 `ecf787b4c5a1a523833840da057de5d2e173fce3dff1fa588817a746e84c8093`.
+- `/tmp/cafe-fe-c02/runtime-routes.json` — SHA256 `1f2f3b7e72b3abe2bd0f98c334f81a7cc926a1c8f3e704c4f267fa58e214ebca`.
+- `/tmp/cafe-fe-c02/reconciliation.json` — SHA256 `6b765f291f18e17e4744b94a9c904ed7fb2f520bde271d847847f759feb7de2d`.
+- `/tmp/cafe-fe-c02/qualification-launch.log` — SHA256 `f508319bec5a0585d1ae08c5006d5601398c6394fb7352d5c574e35528be29c8`.
+- `/tmp/cafe-fe-c02/seed.log` — SHA256 `7c7da2835b9a6f4ede0040e344286d90676e74a1d8f758cf3a8a811e091e1362`.
+- `/tmp/cafe-fe-c02/web-build.log` — SHA256 `30d41e787ba149508acadf09aefa3abe8db54c2e62e398516c2844854d2c74ff`.
+- `/tmp/cafe-fe-c02/web-qualification-build.log` — SHA256 `782f75ae9c9e48de657d5ccd5fa35751751983c1b31c130b09a0615205c244f5`.
+- `/tmp/cafe-fe-c02/web-operational-build.log` — SHA256 `9208b8f6f211f1f3daa1d348ffdc7371f35a9f9a2592bf52f8dc3199a8c8c75c`.
+- `/tmp/cafe-fe-c02/unit.log` — SHA256 `0f15fe41b6ba071c908dbe12df1390dcf83d540e0faae29bcc87c9c858b2fa96`.
+- `/tmp/cafe-fe-c02/invoice-client.log` — SHA256 `fb591042cbf6bb719d69cd06a4099c35eacda1fcbccc9259cd2680cce083da52`.
+- `/tmp/cafe-fe-c02/client-regression-final.log` — SHA256 `f6503cae652a6a3d43599fb4a715d821d67839a239944200ad9dfce45b21b5a8`.
+- `/tmp/cafe-fe-c02/backend-test-final.log` — SHA256 `11090f9606abaa0b473ddc4d06defc9d3ac3221d1635a476d8086a7d5b5cc073`.
+- `/tmp/cafe-fe-c02/cleanup.txt` — SHA256 `615d28d9aac98040237eb01978667a28c698bab2643beabcc792c974768e6f5c`.
+
+Type-only test correction: EXECUTED / RAN / TypeScript transpilation / PASS, identical emitted JavaScript SHA256 `1736ebc2a082eefdce1aa6bae244635e8f0d03ceafb38268eb82eb73b8edea7d`; see `/tmp/cafe-fe-c02/test-transpile-parity.json`.
+
+Final real-backend captures: `/tmp/cafe-fe-c02/backend-results/invoice-match-backend-real-cc9c5-replay-and-ledger-integrity/real-invoice-review.png`, `real-invoice-confirmed.png`, `real-actual-cost-review-mobile.png`, `real-actual-cost-receipt.png`; browser reporter includes the SQL/API assertion receipt attachment. Synthetic role/client captures remain in their local result directories. Generated private keys, credentials/cookies and full trace archives are not published.
 
 ## Per-route source register
 

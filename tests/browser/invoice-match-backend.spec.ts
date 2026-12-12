@@ -30,7 +30,7 @@ test('real invoices and receiving: authorization, accounting, tolerances, replay
   const branch=branches[0].branchId as string;expect(branch).toMatch(/^[a-f0-9-]{36}$/);
   const path='/api/v1/qualification/branches/'+branch+'/erp/';
   const get=async(name:string)=>{const r=await buyer.request.get(path+name);expect(r.status()).toBe(200);return await r.json();};
-  const envelope=(command:Record<string,unknown>)=>({key:uid(),command:{...command,sourceId:uid()}});
+  const envelope=(command:Record<string,unknown>):{key:string;command:Record<string,unknown>&{sourceId:string}}=>({key:uid(),command:{...command,sourceId:uid()}});
   const post=async(c:BrowserContext,token:string,name:string,body:unknown,status=200)=>{const r=await c.request.post(path+name,{headers:{'X-CSRF-TOKEN':token},data:body});expect(r.status(),name+' response '+await r.text()).toBe(status);return (await r.text())?await r.json():null;};
   const parties=await get('parties'),stock=await get('stock');const supplier=parties.find((r:any)=>r.supplier&&r.active),balance=stock[0];expect(supplier).toBeTruthy();expect(balance).toBeTruthy();
   const day=db("SELECT (now() AT TIME ZONE 'Asia/Manila')::date");const requestId=uid(),orderId=uid(),receiptId=uid();
