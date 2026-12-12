@@ -50,7 +50,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'erp/counts':{title:'Physical stock counts',summary:'Record blind or cycle inventory counts without blocking counter sales.'},
   'erp/adjustments':{title:'Waste, transfers & returns',summary:'Log spoilage, move stock between bars, or return unopened goods.'},
   'erp/lots':{title:'Lots & expiry tracking',summary:'Monitor batch expiration dates and lot-level depletion.'},
-  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive deliveries, and match invoices.'},
+  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive deliveries, and match exact-cost invoices to orders and receipts.'},
   'erp/batches':{title:'Multi-line purchase batches',summary:'Create, approve, and receive multi-item supplier orders together.'},
   'erp/replenishment':{title:'Direct buy & reorder policies',summary:'Record direct petty-cash purchases and maintain par-level reorder rules.'},
   'erp/payables':{title:'Bills & payables',summary:'Review matched supplier invoices and record vendor payments.'},

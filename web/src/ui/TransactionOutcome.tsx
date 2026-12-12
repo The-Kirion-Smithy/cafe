@@ -37,6 +37,7 @@ const OPERATION_LABELS:Record<string,string>={
   'purchase-order':'Issue purchase order',
   'receiving-report':'Receive purchase order delivery',
   'match-invoice':'Match supplier invoice',
+  'match-invoice-three-way':'Match invoice to order & receipt',
   'purchase-batch-request':'Create multi-line purchase request',
   'purchase-batch-approve':'Approve purchase batch',
   'purchase-batch-order':'Issue batch purchase order',

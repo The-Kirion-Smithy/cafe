@@ -8,6 +8,7 @@ import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {ConfirmDialog,Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
 import {humanPosting,humanStatus,shortCode} from '../ui/Humanize';
+import {InvoiceMatch} from './invoice-match';
 import {unitText,alternateUnits,enteredQuantity,formatBatchHeadline,standardUnitSubmissionQualified,type PurchaseDraft} from './inventory-models';
 import { useRead, str, bounded, Panel, Freshness, Pick, stockAmount, baseUnit, Input, Btn, Loading, EmptyState, StatStrip, Table, stockCells, useErpPages, rowId, MoreRecords, businessDate, Receivables } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
@@ -243,6 +244,7 @@ export function Erp(c:Context){
  const [stockId,setStockId]=useState(''),[party,setParty]=useState(''),[name,setName]=useState(''),[supplier,setSupplier]=useState(true),[customer,setCustomer]=useState(false),[active,setActive]=useState(true),[stockQty,setStockQty]=useState(''),[cost,setCost]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[vendor,setVendor]=useState(''),[req,setReq]=useState(''),[po,setPo]=useState(''),[rr,setRr]=useState(''),[doc,setDoc]=useState(''),[reference,setReference]=useState('');
  const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
+ const [matchOpen,setMatchOpen]=useState(false);
  const [drawer,setDrawer]=useState<''|'guided-add'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
  const [guidedStep,setGuidedStep]=useState<'item'|'location'|'opening'|'review'>('item');
  const [countModeTab,setCountModeTab]=useState<'quick'|'cycle'>('quick');
@@ -428,6 +430,7 @@ export function Erp(c:Context){
    {(c.grant('erp','approve_purchase')||c.grant('erp','purchase_order'))&&<button type="button" className="secondary" disabled={c.busy||!openPrs.length} onClick={()=>setDrawer('po-approve')}>2. Approve / PO{pendingPrCount?` (${pendingPrCount})`:''}</button>}
    {c.grant('erp','purchase_receive')&&<button type="button" className="secondary" disabled={c.busy||!openPoCount} onClick={()=>setDrawer('po-receive')}>3. Receive{openPoCount?` (${openPoCount})`:''}</button>}
    {c.grant('erp','ap_invoice')&&<button type="button" className="secondary" disabled={c.busy||!rrs.data?.length} onClick={()=>setDrawer('invoice')}>4. Match invoice</button>}
+   {c.grant('erp','ap_invoice')&&c.grant('erp','procurement_read')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setMatchOpen(true)}>Match to order &amp; receipt</button>}
   </div>
  }>
   <Freshness q={prs}/><MoreRecords label="Purchase requests" q={prs} busy={c.busy}/><MoreRecords label="Purchase orders" q={pos} busy={c.busy}/><MoreRecords label="Receiving reports" q={rrs} busy={c.busy}/>
@@ -765,6 +768,7 @@ export function Erp(c:Context){
     </div>
    </Dialog>
 
+   <InvoiceMatch c={c} open={matchOpen} onClose={()=>setMatchOpen(false)} receipts={rrs.data??[]} orders={pos.data??[]} parties={partyRows} current={rrs.current&&pos.current&&!rrs.error&&!pos.error}/>
    <Dialog open={drawer==='invoice'} onClose={()=>setDrawer('')} title="4. Match supplier invoice" variant="drawer-right">
     <div className="form-stack">
      <Pick label="Receiving report" rows={rrs.data??[]} field="receiptId" display={r=>stockAmount(r.quantity,baseUnit(items.data,pos.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)+' · '+receiptIdentity(r)} value={rr} set={v=>{setRr(v);setReference('');setInvoiceAmount('');}}/>
