@@ -212,6 +212,52 @@ Runtime route set remains 355 registered method/path pairs; backend subtree is u
 
 Final execution/commit identities, evidence hashes and cleanup are recorded in the delivery receipt below.
 
+### Continuation 03 delivery receipt
+
+Tested implementation commit: `ebcb35bd4d22c3c3cfaf4481207fba81f85ae247`; tree `100bfa880967f5146990b335186c4114a835e495`; frontend subtree `beb7ee00976a7efa7f071432052e815bb2019a7c`; browser-test subtree `d7681c22907c4a94f1392e369ef094a325d60bb2`. This delivery successor changes documentation only. Backend subtree `a1ba0010c0c5d1daaa0a5f1b86d144db28e67e35` and both delivered procurement implementation files remain identical to starting c9b45ad. Fresh fetched branch divergence was 0/0 before implementation commit. No competing delta or forbidden source path.
+
+| Verification | Execution / boundary | Final outcome |
+|---|---|---|
+| Existing qualification launcher + seed | Rebuilt unchanged backend with temporary .NET 10 SDK and existing flags; fresh identity-guarded synthetic schema | PASS, existing migrations/bootstrap/catalog seed, ready HTTPS; no host SDK/package installation |
+| Runtime registration | Reused C02 operational binary with identical backend subtree, metadata-only `--inspect-contract` exit | PASS 355 actual = prior policy = current register, no extras/missing; 16 primary / 79 unique subroute keys |
+| Frontend profiles | `npm run build`, `npm run build:operational`, `VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build -- --outDir dist-qualification` | PASS TypeScript noEmit/Vite, existing chunk advisory only |
+| Unit/helpers | `npm test` | PASS 9/9, no skipped cases |
+| Original invoice client regression | Existing actual-bundle/intercepted-HTTP Playwright harness | PASS 8/8, delivered invoice implementation unchanged |
+| Inherited recovery/role + account faults | Same existing operational harness; 17 preserved checks + 4 account checks | PASS 21/21: byte-identical retained requests after confirmed/lost-response revocation, no automatic retry, changed-actor and session-lock refusal before POST; existing financial/device/storage/digest assertions retained |
+| Procurement real backend | invoice-match-backend.spec.ts; actual browser/API + PostgreSQL, no interception | PASS comprehensive invoice/actual-cost-receiving scenario, 401/403, prerequisites, tolerance/stale/duplicate/changed replay refusal, exact replay, balanced journal, payable and stock/value/version conservation |
+| Seven report families and account sessions | account-reports-backend.spec.ts; actual browser/API/files + PostgreSQL, no interception | PASS all 18 file downloads, PDF parser/XLSX CRC and exact cells/CSV exact totals, current/empty filters, authoritative journal reconciliation, role/anonymous/cross-branch/invalid-period denials, real permission-removal UI error; explicit cancel then 204 revokes every buyer session, independent cashier unaffected |
+| Independent recovery reviews | recovery-reviews-backend.spec.ts; actual browser/API + PostgreSQL, no interception | PASS physical, drawer and delivery observation; actual eligible-driver refusal, original actor independence with granted review access, source/version/digest refusal, exact replay, wrong amount blocked, optional time remains null, current pending/dispatched custody and money/stock/journals preserved, blind-count 409 |
+| Rendered review | Real mobile 390×844 account/expanded drawer audit details + existing desktop/receiving captures | PASS reviewed native controls, wrap/no horizontal page/dialog overflow; not full WCAG, assistive technology, actual device or human usability acceptance |
+| Cleanup | Exact PID/cmdline + container/image/nonce/volume checks; task-created key creation metadata | PASS host stopped, container and anonymous volume removed, loopback listener stopped; exact new DataProtection key and temporary PFX/private key removed. SDK/cache/builds/evidence retained; unrelated resources untouched |
+| Delivery approval/resolution and human operation | Inspected authoritative contracts and registration | BLOCKED discovery dependency above; NOT_RUN, no fabricated UI/approval/evidence or release claim |
+
+Playwright reuses installed 1.56.1 / actual Chrome with `/opt/google/chrome/chrome`, workers=1 and temporary configs only. Real-test environment requires `CAFE_BROWSER_BASE_URL=https://localhost:5443 CAFE_REQUIRE_BUSINESS=1 CAFE_DISPOSABLE_RECEIPT=/tmp/cafe-fe-c03/identity.json`. Commands select the existing procurement config and `/tmp/cafe-fe-c03/continuation.config.ts` for the two new specs; no CI or qualification framework changes. JSON/file parsing uses installed Python standard library, pdftotext and unzip, with no dependency installation. Browser specs are executed by Playwright; as in C02, standalone Node spec typechecking lacks @types/node in the repository and is not claimed.
+
+Fresh final SQL receipt: one exact matched AP invoice / outstanding AP 5000 centavos, zero unbalanced journals; delivery Dispatched/version 3, one Pending drawer operation, zero cash movements or journals for that pending operation, zero delivery approvals/resolutions, and zero unrevoked buyer sessions. All 18 downloaded artifacts have byte counts and SHA256 in `/tmp/cafe-fe-c03/verification-receipt.json`. Assertions check the unchanged pre-review financial snapshot as well as these final states. Synthetic identities/digests in that local receipt are audit evidence, not ordinary user-facing presentation.
+
+Initial attempts corrected fixture/test expectations using observed contracts (statement title, unambiguous ledger combobox, profitability's second grant, 409 for immutable-source mismatch and 403 for original-actor independence, current login button, standard-library parser syntax). These are not hidden application passes. No existing meaningful financial/custody assertion was removed or weakened. Final runs from a fresh fixture are all passing; earlier partial runs were discarded with the explicitly verified disposable schema reset.
+
+Local evidence only, no uploaded CI artifact, cookie, private key or trace archive. Final account and expanded drawer screenshots were opened for visual review. Report files and captures are under `/tmp/cafe-fe-c03/browser-results/`; preserved procurement captures are under `/tmp/cafe-fe-c02/backend-results/` from the C03 rerun. Exact evidence SHA256:
+
+- `/tmp/cafe-fe-c03/identity.json` — `6d09fd1d6f77237c2fb41f51ccd7d34bc42add8dfd846d340f699935c25a5df8`.
+- `/tmp/cafe-fe-c03/reconciliation.json` — `9e69e45563146b3b689f210ba8fac4a818a0a37bca71e116d9af6c1f6339fe1f`.
+- `/tmp/cafe-fe-c03/runtime-routes.log` — `35df8772ee877f2e75ed80dede1a62333327f7ed355100bd572339b66be7596f`.
+- `/tmp/cafe-fe-c03/launch-final.log` — `bbfbde2002ce031db8eda61d4c5e3159f92d447b87c411ba1871cba49ab216bb`.
+- `/tmp/cafe-fe-c03/seed-final.log` — `d60440ee18e95cd767b770435b68f631b6021bde6e6a475cfeadd4d6ae78dff3`.
+- `/tmp/cafe-fe-c03/reset.log` — `bd331ef0ea8ae73081ac18bc19664354d07f65e471600eb7bb4129cf195e1c50`.
+- `/tmp/cafe-fe-c03/build.log` — `541233dccb30c52ef097208d8787a711394835a28428f77436688e165367cf90`.
+- `/tmp/cafe-fe-c03/build-operational.log` — `c1104972fc42abc6cba5a406ed892c9ca4e95ae8dc333cd75d057902e172ac63`.
+- `/tmp/cafe-fe-c03/build-qualification.log` — `eda6900b2edc6811501ff7e96dbbe1f011aac6f617ab2776e51661b2f26a5cd9`.
+- `/tmp/cafe-fe-c03/unit.log` — `e4d7e5886cd0b5ecf8e4424906fd95bc00716cea9008bbda26e961107b12c0a3`.
+- `/tmp/cafe-fe-c03/invoice-client.log` — `99916ec90e0d8922412510826897c8573cb6c5a36bf4d1f380801cec5a7158e7`.
+- `/tmp/cafe-fe-c03/client-regression-final.log` — `f0b4ab7103dc2ec2908be984f68c7f6951d0db3d107953f6d936446eae2468b3`.
+- `/tmp/cafe-fe-c03/procurement-final.log` — `b5124c3774872f108062bc18c1130bcd9d57f1e9a41a52a9b767615cd8841d69`.
+- `/tmp/cafe-fe-c03/backend-browser-final.log` — `21ca0d439500c750cc6e6aeaddb4f09577eca7e18470411c7238c16e0cb8e1ca`.
+- `/tmp/cafe-fe-c03/verification-receipt.json` — `90fdee5889ec344fead933a1e3cd5846545f7940ce07fb8ac84e0b8c12a17243`.
+- `/tmp/cafe-fe-c03/cleanup.json` — `05887b506bc490df287acf45062d85476f2d2319a03623df0a011e18d5777f99`.
+
+No backend, DTO, grants implementation, migrations, financial/custody rules, dependency manifest, deploy or CI source was changed; no staging/production mutation, merge, release or deployment. Same Draft PR #60 and Issue #59 retain final successor/check receipts. Full issue acceptance remains open.
+
 ## Per-route source register
 
 Business paths below omit only `/api/v1/business/branches/{branchId:guid}/`. Full platform paths are shown. Permissions are effective feature/action/scope, not assumed job titles. Handler links encode request/response and validation; service links encode transition. **All 355 rows now have EXECUTED / RAN / runtime-registration / PASS evidence from Continuation 02. This proves registration and policy equality only. Handler/DTO and frontend links remain INSPECTED source evidence; live workflow acceptance is NOT_RUN / INCONCLUSIVE except for the explicitly qualified journeys below.** `REFERENCE FOUND` is intentionally not `IMPLEMENTED`; the referenced file must still be traced to an executable caller and a role-reachable workspace.
