@@ -9,7 +9,7 @@ const device='66666666-6666-4666-8666-666666666666',otherDevice='77777777-7777-4
 // payment, TLS installation, or business acceptance is inferred from these tests.
 async function fixture(context:BrowserContext,mode:'people'|'sales'|'financial'|'documents',retryStatus=200){
  const attempts:string[]=[];const unexpected:string[]=[];const allApi:string[]=[];
- const state={actor,deviceId:mode==='financial'||mode==='sales'?device:undefined as string|undefined,deviceStatus:200,docFault:'mismatch',hold:null as Promise<void>|null};
+ const state={actor,revoked:false,revokeCount:0,revokeFault:false,deviceId:mode==='financial'||mode==='sales'?device:undefined as string|undefined,deviceStatus:200,docFault:'mismatch',hold:null as Promise<void>|null};
  await context.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url()),p=url.pathname;
   if(/^\/(api|health)(\/|$)/.test(p))allApi.push(req.method()+' '+req.url());
@@ -18,6 +18,8 @@ async function fixture(context:BrowserContext,mode:'people'|'sales'|'financial'|
   if(p.startsWith('/api/')||p.startsWith('/health/')){
    if(p==='/health/live')return json({status:'live'});
    if(p==='/health/ready')return json({status:'ready'});
+   if(p==='/api/v1/auth/revoke-all'){state.revokeCount++;if(state.revokeFault)return route.abort('failed');state.revoked=true;return route.fulfill({status:204});}
+   if(p==='/api/v1/auth/session'&&state.revoked)return json({code:'unauthenticated'},401);
    if(p==='/api/v1/auth/session')return json({actorId:state.actor,username:'client-test',displayName:'Client test',expiresAt:'2099-01-01T00:00:00Z'});
    if(p==='/api/v1/auth/csrf')return json({token:'client-only-csrf'});
    if(p==='/api/v1/platform/branches')return json([{branchId:branch,name:'Client test branch',isOwner:false}]);
@@ -170,3 +172,17 @@ for(const fault of ['mismatch','digest']){
   await expect(page.getByRole('button',{name:'Download HTML copy'})).toBeEnabled();expect(f.attempts).toHaveLength(2);expect(f.attempts[1]).toBe(f.attempts[0]);expect(f.unexpected).toEqual([]);
  });
 }
+
+async function pendingBytes(page:import('../../web/node_modules/@playwright/test').Page){return page.evaluate(async()=>{const db=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('cafe-operational-recovery',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});const value=await new Promise<unknown>((resolve,reject)=>{const tx=db.transaction('pending'),r=tx.objectStore('pending').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});db.close();return JSON.stringify(value);});}
+for(const uncertain of [false,true])test('account revocation preserves retained request with '+(uncertain?'uncertain':'confirmed')+' outcome',async({context,page})=>{
+ const f=await fixture(context,'people');await page.goto(origin+'/#/people');await page.getByRole('button',{name:'Clock in',exact:true}).click();await expect(retry(page)).toBeEnabled();const before=await pendingBytes(page);expect(JSON.parse(before)).toHaveLength(1);
+ await page.goto(origin+'/#/account/security');await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();await page.getByRole('button',{name:'Cancel',exact:true}).click();expect(f.state.revokeCount).toBe(0);expect(await pendingBytes(page)).toBe(before);
+ f.state.revokeFault=uncertain;await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();await page.getByRole('button',{name:'Confirm all-session sign-out',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:uncertain?'All-session sign-out is not confirmed.':'All sessions for this account were signed out by the server.'})).toBeVisible();expect(f.state.revokeCount).toBe(1);expect(await pendingBytes(page)).toBe(before);expect(f.attempts).toHaveLength(1);expect(f.unexpected).toEqual([]);
+ if(uncertain){await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();await expect(page.getByText('All sessions for this account were signed out by the server.',{exact:true})).toHaveCount(0);}
+});
+for(const fault of ['changed-actor','competing-lock'])test('account revocation refuses '+fault+' before POST',async({context,page})=>{
+ const f=await fixture(context,'people');await page.goto(origin+'/#/account/security');await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();let other:import('../../web/node_modules/@playwright/test').Page|undefined;
+ if(fault==='changed-actor')f.state.actor=otherActor;else{other=await context.newPage();await other.goto(origin+'/#/people');await other.evaluate(()=>{void navigator.locks.request('cafe-operational/session',()=>new Promise<void>(()=>{}));});await expect.poll(()=>page.evaluate(async()=>(await navigator.locks.query()).held?.some(x=>x.name==='cafe-operational/session'))).toBe(true);}
+ try{await page.getByRole('button',{name:'Confirm all-session sign-out',exact:true}).click();await expect(page.getByRole('alert').filter({hasText:fault==='changed-actor'?'Named operator changed':'Another tab is handling this session'})).toBeVisible();expect(f.state.revokeCount).toBe(0);}finally{await other?.close();}
+});

@@ -16,7 +16,8 @@ export type RouteId=
   |'fulfillment'
   |'reports'
   |'people'
-  |'documents';
+  |'documents'
+  |'account';
 
 export type NavGroup='Daily service'|'Operations'|'Administration'|'System';
 
@@ -28,6 +29,7 @@ export interface PrimaryRouteMeta{
 }
 
 export const PRIMARY_ROUTES:PrimaryRouteMeta[]=[
+  {id:'account',name:'Account security',group:'System',description:'Review your named account and sign out all sessions'},
   {id:'pos',name:'Point of sale',group:'Daily service',description:'Counter checkout, payments, handoff, and cashier shift wizards'},
   {id:'kitchen',name:'Kitchen board',group:'Daily service',description:'Station-filtered preparation tickets and order readiness'},
   {id:'fulfillment',name:'Delivery & bookings',group:'Daily service',description:'Rider dispatch, delivery rates, table reservations, and event deposits'},
@@ -46,6 +48,8 @@ export const PRIMARY_ROUTES:PrimaryRouteMeta[]=[
 ];
 
 export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
+  'account/security':{title:'Account security',summary:'Sign out every session for your named account while preserving retained transaction recovery.'},
+  'owner/recovery':{title:'Independent recovery reviews',summary:'Record physical, drawer and delivery custody evidence without repeating an external effect.'},
   'erp/balances':{title:'Stock balances',summary:'Live on-hand quantities across active storage locations. Restock directly or start guided item setup.'},
   'erp/counts':{title:'Physical stock counts',summary:'Record blind or cycle inventory counts without blocking counter sales.'},
   'erp/adjustments':{title:'Waste, transfers & returns',summary:'Log spoilage, move stock between bars, or return unopened goods.'},
@@ -131,6 +135,7 @@ export function screenMeta(route:RouteId|'unknown',subRoute:string,activeName?:s
   if(route==='erp')return SUBROUTE_META['erp/balances'];
   if(route==='menu')return SUBROUTE_META['menu/products'];
   if(route==='owner')return SUBROUTE_META['owner/overview'];
+  if(route==='account')return SUBROUTE_META['account/security'];
   if(route==='reports')return SUBROUTE_META['reports/trial-balance'];
   if(route==='settings')return SUBROUTE_META['settings/receipts'];
   if(route==='fulfillment')return SUBROUTE_META['fulfillment/deliveries'];
@@ -166,6 +171,7 @@ export function landingRouteFrom(effective:Effective|null):RouteId{
   const peopleOn=businessEnabled&&effective.features.some(f=>f.feature==='people'&&f.enabled&&f.available);
   const docsOn=businessEnabled&&effective.features.some(f=>f.feature==='documents'&&f.enabled&&f.available);
 
+  if(salesOn&&['physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>has(effective,'sales',a)))return 'owner';
   if(salesOn&&(has(effective,'sales','approve-close')||has(effective,'sales','report.read')))return 'owner';
   if(admin&&(salesOn||erpOn))return 'owner';
   if(admin)return 'admin';

@@ -3,6 +3,7 @@ import {useOperationalRecovery} from '../operational-recovery';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from '../iam';
 import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
+import {RecoveryReviews} from './recovery-reviews';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
@@ -374,7 +375,9 @@ export function Owner(c:Context){
  const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(voidCandidates.data?.length??0)+drawerOpsCount+(financeCandidates.data?.length??0);
  const hasAnyApproval=review.allowed||voidCandidates.allowed||evidence.allowed||drawerReview.allowed||qualification||financeCustody;
  const hasOverview=report.allowed||regs.allowed||(qualification&&c.grant('erp','stock_read'));
+ const recoveryAccess=['physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>c.grant('sales',a));
  const navCategories:SubnavCategory[]=[
+  ...(recoveryAccess?[{id:'recovery',label:'Recovery',items:[{id:'recovery',label:'Independent recovery reviews'}]}]:[]),
   ...(hasOverview?[{id:'today',label:'Today',items:[
    {id:'overview',label:'Business overview'},
   ]}]:[]),
@@ -396,7 +399,7 @@ export function Owner(c:Context){
  ].filter(cat=>cat.items.length>0);
  const approvalLegacyMap:Partial<Record<string,'shifts'|'voids'|'evidence'|'drawer-ops'>>={shifts:'shifts',voids:'voids',evidence:'evidence','drawer-ops':'drawer-ops'};
  const validDests=new Set([...navCategories.flatMap(cat=>cat.items.map(i=>i.id)),'shifts','voids','evidence','drawer-ops','registers','tables','reservations','readiness','policies']);
- const defaultDest=report.allowed?'overview':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
+ const defaultDest=report.allowed?'overview':recoveryAccess&&!review.allowed&&!voidCandidates.allowed&&!evidence.allowed&&!drawerReview.allowed?'recovery':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
  const effectiveInboxFilter=approvalLegacyMap[activeDest]??inboxFilter;
  const subnavActiveId=approvalLegacyMap[activeDest]?'approvals':activeDest;
@@ -421,6 +424,7 @@ export function Owner(c:Context){
  return (
   <div className="owner-workspace">
    <Subnav categories={navCategories} activeId={subnavActiveId} baseRoute="owner" onSelect={selectDest} ariaLabel="Owner management sections"/>
+   {activeDest==='recovery'&&<RecoveryReviews {...c}/>}
    {activeDest==='overview'&&(()=>{
     const minDate=overviewPeriod==='7d'?manilaDateOffset(6):overviewPeriod==='30d'?manilaDateOffset(29):'';
     const filteredShifts=(report.data?.closedShifts??[]).filter(r=>!minDate||(typeof r.businessDate==='string'&&r.businessDate>=minDate));

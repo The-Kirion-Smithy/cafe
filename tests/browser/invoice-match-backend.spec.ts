@@ -1,15 +1,13 @@
 import {test,expect,type BrowserContext} from '../../web/node_modules/@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {disposableSql} from './disposable-database';
 
 // Reuses start-qualification.sh + qualification-http.py --seed-browser.
 // Never run against operational/staging hosts or an existing non-disposable database.
 const base=process.env.CAFE_BROWSER_BASE_URL;
 const uid=()=>randomUUID();
-function db(sql:string){
- if(process.env.CAFE_REQUIRE_BUSINESS!=='1'||base!=='https://localhost:5443')throw Error('Explicit disposable loopback qualification required');
- return execFileSync('psql',['-X','-qAt','-h','127.0.0.1','-U','cafe','-d','cafe_qualification','-v','ON_ERROR_STOP=1','-c',sql],{env:{...process.env,PGPASSWORD:'synthetic_ci_only'},encoding:'utf8'}).trim();
-}
+const db=disposableSql;
+
 async function login(context:BrowserContext,user:string,password:string){
  const csrf=async()=>{const r=await context.request.get('/api/v1/auth/csrf');expect(r.status()).toBe(200);return (await r.json()).token as string;};
  const r=await context.request.post('/api/v1/auth/login',{headers:{'X-CSRF-TOKEN':await csrf()},data:{username:user,password}});expect(r.status()).toBe(200);

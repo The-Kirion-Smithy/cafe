@@ -51,7 +51,10 @@ export const iam={
  session:(signal?:AbortSignal)=>request<Session>('/auth/session','GET',undefined,undefined,signal),
  login:(username:string,password:string)=>withSessionLock(()=>change<Session>('/auth/login','POST',{username,password})),
  logout:()=>withSessionLock(()=>change<void>('/auth/logout','POST')),
- revoke:()=>withSessionLock(()=>change<void>('/auth/revoke-all','POST')),
+ revoke:(expectedActor?:string)=>withSessionLock(async()=>{
+  if(expectedActor&&(await request<Session>('/auth/session')).actorId!==expectedActor)throw Error('Named operator changed. Refresh account security before continuing.');
+  return change<void>('/auth/revoke-all','POST');
+ }),
  branches:(signal?:AbortSignal)=>request<Branch[]>('/platform/branches','GET',undefined,undefined,signal),
  effective:(branch:string,signal?:AbortSignal)=>request<Effective>(scoped(branch)+'/permissions','GET',undefined,undefined,signal),
  admin:(branch:string,signal?:AbortSignal)=>request<Admin>(admin(branch),'GET',undefined,undefined,signal),
