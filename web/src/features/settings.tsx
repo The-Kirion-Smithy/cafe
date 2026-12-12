@@ -1,3 +1,4 @@
+import {GovernanceEditors} from './governance-editors';
 import {useEffect,useMemo,useState} from 'react';
 import {businessEnabled as qualification} from '../qualification-mode';
 import {erp,uid,id,money,type Row} from '../qualification-api';
@@ -486,6 +487,7 @@ export function SettingsWorkspace(c:Context){
      )}
     </Panel>
    )}
+  {activeDest==='policies'&&<GovernanceEditors {...c}/>}
   </div>
  );
 }

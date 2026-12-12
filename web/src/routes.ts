@@ -80,7 +80,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'owner/voids':{title:'Order cancellations',summary:'Approve eligible unpaid pre-preparation order cancellations so cashiers can release reserved stock.'},
   'owner/evidence':{title:'Payment evidence review',summary:'Confirm or reject pending digital wallet and bank transfer proofs.'},
   'owner/drawer-ops':{title:'Drawer movement reviews',summary:'Approve or cancel cash-in, drop, and payout requests.'},
-  'owner/expenses':{title:'Cashier expense requests',summary:'Review expense requests, category risk policies, allowances and shift float policies.'},
+  'owner/expenses':{title:'Cashier expense requests',summary:'Review expenses, opening funding and independent closing custody evidence.'},
   'owner/reversals':{title:'Full order reversals',summary:'Authorize pre-preparation full tender reversals.'},
   'owner/settlements':{title:'Merchant settlement batches',summary:'Reconcile digital clearing queues against bank deposit statements.'},
   'owner/refunds':{title:'Historical refunds',summary:'Process clearing-first refunds for completed orders.'},
@@ -112,7 +112,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'reports/records':{title:'Records browser',summary:'Inspect paginated authoritative inventory, procurement, finance, and journal records.'},
   'settings/receipts':{title:'Receipt customization',summary:'Customize persisted non-fiscal receipt footer, paper width, and live 58/80mm sample previews.'},
   'settings/printers':{title:'Terminal printers & queue',summary:'Configure 58/80mm printer bindings, queue test prints, and inspect closed shift print history.'},
-  'settings/policies':{title:'Branch operational policies',summary:'Manage branch-level defaults for kitchen warnings, deposits, lot expiry alerts, and dine-in drafts.'},
+  'settings/policies':{title:'Branch operational policies',summary:'Review and publish company defaults, credit, discount, cash discrepancy, settlement, procurement and stock policies.'},
   'fulfillment/floor':{title:'Floor tables & reservations',summary:'Configure dining room tables, track active seating, transfer table orders, and manage table bookings.'},
   'fulfillment/deliveries':{title:'Daily deliveries',summary:'Assign riders, dispatch ready orders, and confirm completed deliveries.'},
   'fulfillment/rates':{title:'Delivery rates',summary:'Configure delivery fee rates frozen onto orders at checkout.'},
@@ -154,8 +154,8 @@ export function settingsAccessFrom(effective:Effective|null):boolean{
   const erpOn=effective.features.some(f=>f.feature==='erp'&&f.enabled&&f.available);
   const salesOn=effective.features.some(f=>f.feature==='sales'&&f.enabled&&f.available);
   return (
-    (erpOn&&(has(effective,'erp','stock_read')||has(effective,'erp','stock_setup')||has(effective,'erp','procurement_read')))||
-    (salesOn&&(has(effective,'sales','register.manage')||has(effective,'sales','approve-close')))
+    (erpOn&&(has(effective,'erp','stock_read')||has(effective,'erp','stock_setup')||has(effective,'erp','procurement_read')||has(effective,'erp','approve_finance')))||
+    (salesOn&&(has(effective,'sales','register.manage')||has(effective,'sales','approve-close')||has(effective,'sales','approve-cash-operation')))
   );
 }
 
