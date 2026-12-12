@@ -310,6 +310,62 @@ C04 route dispositions: ALTERNATE_OR_INTERNAL 7, BACKEND_BLOCKED 7, FRONTEND_GAP
 
 Final exact commits, test outcomes, artifact hashes and cleanup receipt follow below. Final rendered credit evidence uses responsive stacked records after a narrow checkout table exposed overflow; desktop assertions and an additional read-only actual mobile checkout disclosure probe verify visible authoritative reason/PHP amount and page/dialog bounds, without financial writes.
 
+### Continuation 04 delivery receipt
+
+Implementation `feed9febd384dca47c96551361f727d231cc167c`; tree `96b542a61e43707f8457241337200722c2298170`; frontend subtree `2cfc1d3eebbda58d5c2e25fd398220e40114c1e9`; browser-test subtree `04a1bcc6f75beba0d84c5bd18b213659d9b98689`. Documentation-only receipt successor preserves those subtrees. Backend subtree remains `a1ba0010c0c5d1daaa0a5f1b86d144db28e67e35`; both delivered procurement implementation files and all backend/deploy/CI/dependency paths are unchanged from starting 48b5c4f. Fetched successor divergence was 0/0 before commit; no competing source delta.
+
+| Check | Actual boundary and exact scope | Result |
+|---|---|---|
+| .NET qualification rebuild / existing metadata inspection | Reused verified temporary SDK10.0.100/cache and unchanged backend; existing launcher/61 migrations per fresh phase; prior operational binary same backend subtree, metadata-only exit | PASS 0 warnings/errors; runtime 355 = reconciled register 355, no extras/missing; registry 16 primary/79 unique subroutes |
+| Ordinary/operational/qualification frontend builds | Repository tsc noEmit + Vite profile commands | PASS, existing chunk-size advisory only; final credit-only layout compiled and typechecked in both business profiles |
+| Node unit/helper tests | `npm test` on existing repository tests | PASS **29/29**, 0 failed/skipped; historical 9-test receipts remain historical, not substituted for this actual count |
+| Preserved invoice client regression | Actual operational bundle / finite intercepted HTTP | PASS 8/8, no skipped cases; implementation unchanged |
+| Recovery/role/account client regression | Actual final operational bundle / finite intercepted HTTP; same original cases plus exact-204 unexpected-200 case | PASS 22/22, no skipped cases. Wrong 200 JSON cannot confirm revoke; exact retained records, session lock, identity/device/storage/digest holds and no-repeat effects retained |
+| Exact invoice and actual-cost receiving | Existing invoice-match-backend.spec.ts, actual HTTPS/browser + guarded PostgreSQL | PASS, full original prerequisite/authorization/duplicate/changed/exact replay, balanced AP/journal and stock/value/version assertions |
+| Seven reports / account security | Existing account-reports-backend.spec.ts, actual HTTP/browser/files + guarded SQL | PASS 18 files with PDF parse, XLSX CRC/exact cells, CSV exact totals, active filters, role/anonymous/cross-branch/invalid period and real permission-removal errors; exact server 204 ends all buyer sessions, other actor unaffected |
+| People/Documents/IAM contracts | Existing deploy/qualification-people.py reused through temporary guarded wrapper, no changed oracle/assertions | PASS named employee create/update/deactivate, roster/correction conflict and half-open adjacency, duplicate attendance, independent corrections, restricted incidents, source-linked internal PO issue/reprint/void, exact replay and source grant revocation; API evidence, not a claim all editor DOM actions ran |
+| Workspace/onboarding/device browser journey | operator-navigation-backend.spec.ts with actual backend | PASS twelve destination families with real reads/content, native onboarding Steps 1→2→3, browser device issue/pair/revoke 200/204/204 and revoked current/nonowner admin 403 |
+| Independent recovery browser regression | Existing recovery-reviews-backend.spec.ts on fresh synthetic phase | PASS original source/version/digest/actor independence, exact replay, wrong amount block, money/stock/journal invariants, drawer Pending and delivery Dispatched, blind-count 409 |
+| Credit/risk/party-term browser journey | continuation04-backend.spec.ts on fresh synthetic phase | PASS discovery in cashier checkout and manager review, actual source-bound risk policy publication/replay/stale denial and cashier/buyer denial, first + successor party-term binding with zero-day preservation, authoritative fiscal status and 409 gate; SQL proves real AR10000, balanced journal, zero tenders |
+| Credit kitchen dependency reproduction | Same real credit journey, existing service/GET projection | **BLOCKED D5 reproduced**: authorization and ticket exist, but kitchen queue excludes the unpaid entitled order. Test asserts this mismatch, not successful preparation or a fake paid state |
+| Rendered review / mobile credit | Final desktop card/no-overflow check plus separate read-only Playwright probe into actual mobile checkout drawer | PASS authoritative credit reason + PHP100.00 visible, native disclosure activated, page/dialog bounds at 390×844, no financial writes. Final mobile record screenshot opened for visual review; risk mobile, device and existing procurement captures reviewed within scope |
+| Cleanup | Established exact PID/cmdline + container/image/nonce/volume + task key creation metadata | PASS host stopped, exact container/volume removed, localhost listener stopped; new key 9190c460-1815-49aa-a045-5cba0090e32a (14:08:44Z) and temporary PFX/private key removed. Unrelated resources untouched; SDK/cache/builds/evidence retained under /tmp |
+
+Exact test/config boundary: existing Playwright 1.56.1 and installed Chrome, workers=1; configs under `/tmp/cafe-fe-c04`, no CI/framework/configuration source change. Real specs require `CAFE_BROWSER_BASE_URL=https://localhost:5443 CAFE_REQUIRE_BUSINESS=1 CAFE_DISPOSABLE_RECEIPT=/tmp/cafe-fe-c04/identity.json`; `CAFE_PHASE` only separates local reporter/artifact directories. Existing named oracle uses the same container identity and same-connection SQL guard. Browser specs run under Playwright; standalone Node test typechecking without the repository's missing @types/node dependency is not claimed.
+
+Procurement/report/recovery/device/oracle phases precede the final **credit-only** table-to-stacked-record presentation change. Their implementation files/commands remain unchanged thereafter; final credit workflow and final 22-case client regression ran after that change. Existing reports/ExportBar, invoice/receiving and recovery implementation files are byte-identical to their qualified versions; no blanket claim of a single branch timeline or every module's final DOM acceptance. Final `verification-receipt.json` confirms the final credit phase: one entitlement, AR outstanding 10000, one ticket, zero tenders, zero unbalanced journals, high-risk policy and two immutable credit-term revisions. It also hashes all 18 downloads from the separately qualified final report phase.
+
+Initial failed attempts are preserved as local diagnostics, not called passes: wrong-cwd browser launch, stale locator/label assumptions, default onboarding resume step, actual printer 404, responsive credit table overflow, and the genuine unpaid-credit kitchen projection mismatch. Wrong endpoint and layout/revision issues were fixed; finite fixtures were corrected to real contracts. No meaningful existing financial/custody assertion was weakened. The new kitchen mismatch is reported as a blocker, not bypassed or concealed by a green total.
+
+Local evidence files and SHA256 (no cookies/private keys/trace archives uploaded):
+
+- `/tmp/cafe-fe-c04/identity.json` — `0284209d55c79b847a42b7f026a83ce0730b9ed94fdce2237c842f9ad2bc5bed`.
+- `/tmp/cafe-fe-c04/runtime-routes.json` — `35df8772ee877f2e75ed80dede1a62333327f7ed355100bd572339b66be7596f`.
+- `/tmp/cafe-fe-c04/caller-summary.json` — `b51e156bc587a6cd24751b46ffe62410ab5739094149b229b98f00cccaf0ed46`.
+- `/tmp/cafe-fe-c04/final-disposition-counts.json` — `deae1b533ec7c839e77095aac1cab7bff9779f0514a2a41ce90a1c01da4b4392`.
+- `/tmp/cafe-fe-c04/route-dispositions.json` — `6d5800782ddb16be9f04f09a3b7e942096bb644bfa0a2638f1277ded471d5797`.
+- `/tmp/cafe-fe-c04/build.log` — `811b381c689caa1f35c62ce707a27299189b3d7f8b6fb4a76f336459c79a2417`.
+- `/tmp/cafe-fe-c04/build-operational.log` — `7bc0cd0dda16a761e63d085e0d78a16371f770316e05180c4ad6bd0a2c11ce37`.
+- `/tmp/cafe-fe-c04/build-qualification.log` — `6c17033695b765da81b613d9dc9f04545bbbd56ece462d518e7d82a3bd6d449a`.
+- `/tmp/cafe-fe-c04/unit.log` — `cb401e6b5aedc683e15da98a2e6ac97153e69845e75c7aa206ad3a8c87ff7f92`.
+- `/tmp/cafe-fe-c04/invoice-client.log` — `825eb71986f5d30b2f81a58cdb0b8e57ac7768f64ea09afc8165bd10708cfef4`.
+- `/tmp/cafe-fe-c04/client-regression-final.log` — `75147dc4cb40a33e6aaf454d2369be2e25dd7163c8b0a3b6e053e5c9664e3679`.
+- `/tmp/cafe-fe-c04/procurement.log` — `0651958e4cf71b3f5591c060aa15b5b5f508925824237a21049475ef3cf59e97`.
+- `/tmp/cafe-fe-c04/reports-account-final.log` — `29f9bb22476188664f2f23c82815552e00b99785a17c685cdb3aaf0088cbd36c`.
+- `/tmp/cafe-fe-c04/people-documents.log` — `8fd07e545a267d8fc2ee8ed0489273469c80a94a50625bbbfa1b1c580217de0f`.
+- `/tmp/cafe-fe-c04/navigation-devices.log` — `272a3f677292dc4ffca737f5a677605331631b2c5d6654c64836d81bcd0d6d28`.
+- `/tmp/cafe-fe-c04/navigation-results.json` — `c89af1648a7797badacd38e8f55ace42e86937384771bec7c0d004b93c48962e`.
+- `/tmp/cafe-fe-c04/recovery-final.log` — `a558ad1a06159ee90b51f300ee95cf5f6ce45b2ba1a15b3c9b08f9d7fdcd0493`.
+- `/tmp/cafe-fe-c04/recovery-results.json` — `0877203fcb387607c36e38c375a5d0e79345cd2cfb607bc5b6c681e55a83b625`.
+- `/tmp/cafe-fe-c04/credit-risk-final.log` — `b732bc3905e48af3451a98ca1a3503dcb9907d3bd2aca67ea253286bdedc9e45`.
+- `/tmp/cafe-fe-c04/credit-results.json` — `d9fb94aff4b35251cc713a6c7b6aeafd04fd97220b3686b2c679b47d81eea2be`.
+- `/tmp/cafe-fe-c04/reports-final-results.json` — `35001320b5f00056194a096b9987c4d1ca987b258a3548e906725fe46b50865b`.
+- `/tmp/cafe-fe-c04/mobile-credit-smoke.json` — `937bc43417421bd939cc3ab01af513d7be85270a4a7ebd60b500356ca7eb8657`.
+- `/tmp/cafe-fe-c04/verification-receipt.json` — `1f7eb36d912522d09877ae5b18e5e443b32642855a111c0e214f7223904946f9`.
+- `/tmp/cafe-fe-c04/cleanup.json` — `a2ed851a006330fa143242dbab4593ab643723935633c75e41c89be1d682e7ac`.
+
+Current reporter attachments/captures are under `/tmp/cafe-fe-c04/results/{navigation,recovery,credit,reports-final}`; actual expanded mobile credit evidence is `/tmp/cafe-fe-c04/mobile-credit-evidence.png`. Evidence remains local. Independent review, operational artifact/privilege/device qualification, physical printer/cash/goods checks and human usability acceptance remain open. No host installation/configuration approval is outstanding. No backend, staging/production, deployment configuration, merge, release or deployment action occurred.
+
 ## Per-route source register
 
 Business paths below omit only `/api/v1/business/branches/{branchId:guid}/`. Full platform paths are shown. Permissions are effective feature/action/scope, not assumed job titles. Handler links encode request/response and validation; service links encode transition. **All 355 rows now have EXECUTED / RAN / runtime-registration / PASS evidence from Continuation 02. This proves registration and policy equality only. Handler/DTO and frontend links remain INSPECTED source evidence; live workflow acceptance is NOT_RUN / INCONCLUSIVE except for the explicitly qualified journeys below.** `REFERENCE FOUND` is intentionally not `IMPLEMENTED`; the referenced file must still be traced to an executable caller and a role-reachable workspace.
