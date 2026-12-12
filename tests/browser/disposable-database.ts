@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 export function disposableSql(sql:string):string{
  if(process.env.CAFE_REQUIRE_BUSINESS!=='1'||process.env.CAFE_BROWSER_BASE_URL!=='https://localhost:5443'||!process.env.CAFE_DISPOSABLE_RECEIPT)throw Error('Explicit disposable database identity receipt required');
  const r=JSON.parse(readFileSync(process.env.CAFE_DISPOSABLE_RECEIPT,'utf8'));
- if(r.assignment!=='issue59-continuation03'||!/^\d+$/.test(r.systemIdentifier)||!r.nonce||!r.volume)throw Error('Invalid disposable identity receipt');
+ if(!['issue59-continuation03','issue59-continuation04'].includes(r.assignment)||!/^\d+$/.test(r.systemIdentifier)||!r.nonce||!r.volume)throw Error('Invalid disposable identity receipt');
  const c=JSON.parse(execFileSync('docker',['inspect',r.containerId],{encoding:'utf8'}))[0];
  if(c.Id!==r.containerId||!c.State.Running||c.Image!==r.imageId||c.Config.Labels['cafe.nonce']!==r.nonce||c.Config.Labels['cafe.assignment']!==r.assignment||!c.Mounts.some((m:any)=>m.Type==='volume'&&m.Name===r.volume)||JSON.stringify(c.NetworkSettings.Ports['5432/tcp'])!==JSON.stringify([{HostIp:'127.0.0.1',HostPort:'5432'}]))throw Error('Disposable container identity changed');
  const guard=`DO $$ BEGIN IF current_database()<>'cafe_qualification' OR (SELECT system_identifier::text FROM pg_control_system())<>'${r.systemIdentifier}' THEN RAISE EXCEPTION 'Disposable database identity mismatch'; END IF; END $$;`;

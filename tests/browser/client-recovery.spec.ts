@@ -9,7 +9,7 @@ const device='66666666-6666-4666-8666-666666666666',otherDevice='77777777-7777-4
 // payment, TLS installation, or business acceptance is inferred from these tests.
 async function fixture(context:BrowserContext,mode:'people'|'sales'|'financial'|'documents',retryStatus=200){
  const attempts:string[]=[];const unexpected:string[]=[];const allApi:string[]=[];
- const state={actor,revoked:false,revokeCount:0,revokeFault:false,deviceId:mode==='financial'||mode==='sales'?device:undefined as string|undefined,deviceStatus:200,docFault:'mismatch',hold:null as Promise<void>|null};
+ const state={actor,revoked:false,revokeCount:0,revokeFault:false,revokeUnexpected:false,deviceId:mode==='financial'||mode==='sales'?device:undefined as string|undefined,deviceStatus:200,docFault:'mismatch',hold:null as Promise<void>|null};
  await context.route('**/*',async route=>{
   const req=route.request(),url=new URL(req.url()),p=url.pathname;
   if(/^\/(api|health)(\/|$)/.test(p))allApi.push(req.method()+' '+req.url());
@@ -18,19 +18,20 @@ async function fixture(context:BrowserContext,mode:'people'|'sales'|'financial'|
   if(p.startsWith('/api/')||p.startsWith('/health/')){
    if(p==='/health/live')return json({status:'live'});
    if(p==='/health/ready')return json({status:'ready'});
-   if(p==='/api/v1/auth/revoke-all'){state.revokeCount++;if(state.revokeFault)return route.abort('failed');state.revoked=true;return route.fulfill({status:204});}
+   if(p==='/api/v1/auth/revoke-all'){state.revokeCount++;if(state.revokeFault)return route.abort('failed');if(state.revokeUnexpected)return json({confirmed:true},200);state.revoked=true;return route.fulfill({status:204});}
    if(p==='/api/v1/auth/session'&&state.revoked)return json({code:'unauthenticated'},401);
    if(p==='/api/v1/auth/session')return json({actorId:state.actor,username:'client-test',displayName:'Client test',expiresAt:'2099-01-01T00:00:00Z'});
    if(p==='/api/v1/auth/csrf')return json({token:'client-only-csrf'});
    if(p==='/api/v1/platform/branches')return json([{branchId:branch,name:'Client test branch',isOwner:false}]);
    if(p==='/api/v1/platform/branches/'+branch+'/permissions')return json({branchId:branch,features:[{feature:mode==='financial'?'sales':mode,available:true,enabled:true},{feature:'platform',available:true,enabled:true},...(mode==='documents'?[{feature:'erp',available:true,enabled:true}]:[])],permissions:mode==='people'?[{feature:'people',action:'attendance.self'}]:mode==='documents'?[{feature:'documents',action:'read'},{feature:'documents',action:'reprint'},{feature:'erp',action:'procurement_read'}]:[{feature:'sales',action:'shift.read'},{feature:'sales',action:'open'},{feature:'platform',action:'device.pair'},...(mode==='financial'?['orders.read','cash-complete','cash-intent'].map(action=>({feature:'sales',action})):[])]});
    if(p==='/api/v1/platform/branches/'+branch+'/devices/current')return state.deviceStatus===200?json({terminalId:terminal,...(state.deviceId?{deviceId:state.deviceId}:{})}):json({code:'denied'},state.deviceStatus);
+   if(p===business+'/erp/expense-category-risks'||p.startsWith(business+'/erp/credit-prep-entitlements'))return json([]);
    if(p===business+'/people/my-attendance')return json([]);
    if(p===business+'/sales/current-shift')return json(mode==='financial'?{shiftId:shift,terminalId:terminal,state:'Open',epoch:1,version:4,businessDate:'2026-12-01'}:null);
    if(p===business+'/sales/orders')return json([{saleId:sale,description:'Fixture order',state:'Confirmed',quantity:1,totalCentavos:10000,paidCentavos:0,version:3,pendingExchange:{kind:'Cash',exchangeId:exchange,receivedCentavos:10000,changeCentavos:0,appliedCentavos:10000}}]);
    if(p===business+'/sales/delivery-status'||p===business+'/documents/prints'||p===business+'/erp/receiving-reports')return json([]);
    if(p===business+'/documents/registry')return json([{documentId:doc,sourceId:sale,kind:'RR',series:'INT-RR',number:1,state:'Issued',issuedAt:'2026-12-01T00:00:00Z'}]);
-   if(['closing-disposition-policies','closing-daily-expenses','opening-additional-fundings','shift-cash-transfers','shift-obligation-handovers'].some(path=>p===business+'/erp/'+path)||p===business+'/sales/printer-configs')return json([]);
+   if(['closing-disposition-policies','closing-daily-expenses','opening-additional-fundings','shift-cash-transfers','shift-obligation-handovers'].some(path=>p===business+'/erp/'+path)||p===business+'/erp/printer-configs')return json([]);
    if(p===business+'/erp/opening-float-policies')return json([{revisionId:doc,drawerId:drawer,amountCentavos:10000,enabled:true}]);
    if(p===business+'/sales/registers')return json([{drawerId:drawer,terminalId:terminal,label:'Actual terminal identity fixture',enabled:true}]);
    if((p===business+'/people/clock-in'||p===business+'/sales/open'||p===business+'/sales/cash-complete'||p===business+'/documents/reprint')&&req.method()==='POST'){
@@ -185,4 +186,10 @@ for(const fault of ['changed-actor','competing-lock'])test('account revocation r
  const f=await fixture(context,'people');await page.goto(origin+'/#/account/security');await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();let other:import('../../web/node_modules/@playwright/test').Page|undefined;
  if(fault==='changed-actor')f.state.actor=otherActor;else{other=await context.newPage();await other.goto(origin+'/#/people');await other.evaluate(()=>{void navigator.locks.request('cafe-operational/session',()=>new Promise<void>(()=>{}));});await expect.poll(()=>page.evaluate(async()=>(await navigator.locks.query()).held?.some(x=>x.name==='cafe-operational/session'))).toBe(true);}
  try{await page.getByRole('button',{name:'Confirm all-session sign-out',exact:true}).click();await expect(page.getByRole('alert').filter({hasText:fault==='changed-actor'?'Named operator changed':'Another tab is handling this session'})).toBeVisible();expect(f.state.revokeCount).toBe(0);}finally{await other?.close();}
+});
+
+test('account revocation requires exact 204 even when unexpected 200 claims success',async({context,page})=>{
+ const f=await fixture(context,'people');await page.goto(origin+'/#/people');await page.getByRole('button',{name:'Clock in',exact:true}).click();await expect(retry(page)).toBeEnabled();const before=await pendingBytes(page);
+ f.state.revokeUnexpected=true;await page.goto(origin+'/#/account/security');await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();await page.getByRole('button',{name:'Confirm all-session sign-out',exact:true}).click();
+ await expect(page.getByRole('status').filter({hasText:'All-session sign-out is not confirmed.'})).toBeVisible();await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();expect(await pendingBytes(page)).toBe(before);expect(f.state.revokeCount).toBe(1);expect(f.attempts).toHaveLength(1);expect(f.state.revoked).toBe(false);await expect(page.getByText('All sessions for this account were signed out by the server.',{exact:true})).toHaveCount(0);expect(f.unexpected).toEqual([]);
 });

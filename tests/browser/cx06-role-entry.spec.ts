@@ -35,7 +35,7 @@ async function fixture(context:BrowserContext,principal:'owner'|'cashier'='owner
   if(request.method()==='GET'&&path.endsWith('/sales/report'))return json({closedShifts:[],stock:[],journals:[]});
   if(request.method()==='GET'&&path.endsWith('/sales/current-shift'))return json(null);
   if(request.method()==='GET'&&path.endsWith('/erp/setup-readiness'))return json({configurationReady:false,checks:[]});
-  if(request.method()==='GET'&&['/erp/items','/erp/locations','/erp/stock','/erp/opening-float-policies','/erp/closing-disposition-policies','/erp/closing-daily-expenses','/erp/opening-additional-fundings','/erp/shift-cash-transfers','/erp/shift-obligation-handovers','/sales/printer-configs','/sales/registers'].some(suffix=>path.endsWith(suffix)))return json([]);
+  if(request.method()==='GET'&&['/erp/items','/erp/locations','/erp/stock','/erp/opening-float-policies','/erp/closing-disposition-policies','/erp/closing-daily-expenses','/erp/opening-additional-fundings','/erp/shift-cash-transfers','/erp/shift-obligation-handovers','/erp/printer-configs','/sales/registers'].some(suffix=>path.endsWith(suffix)))return json([]);
   requests.push(request.method()+' '+path);
   await route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({code:'fixture_unexpected'})});
  });
