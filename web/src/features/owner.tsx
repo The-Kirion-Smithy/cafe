@@ -1,3 +1,4 @@
+import {CustodyGovernance} from './custody-governance';
 import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useOperationalRecovery} from '../operational-recovery';
@@ -65,6 +66,7 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
  const [allocParty,setAllocParty]=useState(''),[allocKind,setAllocKind]=useState<'AR'|'AP'>('AR'),[allocAmt,setAllocAmt]=useState(''),[allocRef,setAllocRef]=useState(''),[allocReason,setAllocReason]=useState('Oldest-first assisted allocation');
  const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer'),[termLimit,setTermLimit]=useState('5000.00'),[termDays,setTermDays]=useState('7'),[termGrace,setTermGrace]=useState('2'),[termBlock,setTermBlock]=useState(true);
  const currentTerms=useRead<Row[]>(c,'erp',drawer==='terms'&&termParty?'party-credit-terms?partyId='+encodeURIComponent(termParty):'','finance_read');
+ const termNumbersValid=/^\d{1,12}(?:\.\d{1,2})?$/.test(termLimit.trim())&&/^\d+$/.test(termDays.trim())&&Number(termDays)<=365&&/^\d+$/.test(termGrace.trim())&&Number(termGrace)<=90;
  const termPrior=currentTerms.data?.find(r=>r.partyId===termParty&&r.role===termRole);
  const [mYear,setMYear]=useState(String(now.getFullYear())),[mMonth,setMMonth]=useState(String(now.getMonth()+1)),[closePeriodId,setClosePeriodId]=useState(''),[closeReason,setCloseReason]=useState('');
  const [tblLabel,setTblLabel]=useState(''),[tblSeats,setTblSeats]=useState('4');
@@ -294,8 +296,8 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
     <Freshness q={currentTerms}/>{!c.grant('erp','finance_read')&&<p role="status">Financial read access is required to verify existing credit terms before publishing.</p>}<Input label="Credit limit (PHP)" value={termLimit} set={setTermLimit}/>
     <Input label="Payment term days" value={termDays} set={setTermDays}/>
     <Input label="Grace days" value={termGrace} set={setTermGrace}/>
-    <CheckCard label="Block new credit when past grace" checked={termBlock} onChange={setTermBlock}/>
-    <Btn disabled={c.busy||!termParty||!currentTerms.current||!!currentTerms.error} onClick={()=>{const revisionId=uid();void c.run(()=>erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(termParty),expectedRevisionId:termPrior?id(termPrior.revisionId):null,role:termRole,creditLimitCentavos:cents(termLimit.trim()||'0'),paymentTermsDays:Number(termDays),gracePeriodDays:Number(termGrace)||0,blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}),{title:'Publish party credit terms',onSuccess:()=>setDrawer('')});}}>Publish credit terms</Btn>
+    <p>Enter an explicit nonnegative credit limit, whole payment days (0–365) and grace days (0–90). Blank, negative, fractional-day or malformed values cannot be published.</p><CheckCard label="Block new credit when past grace" checked={termBlock} onChange={setTermBlock}/>
+    <Btn disabled={c.busy||!termParty||!currentTerms.current||!!currentTerms.error||!termNumbersValid} onClick={()=>{const revisionId=uid();void c.run(()=>erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(termParty),expectedRevisionId:termPrior?id(termPrior.revisionId):null,role:termRole,creditLimitCentavos:cents(termLimit.trim()),paymentTermsDays:Number(termDays),gracePeriodDays:Number(termGrace),blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}),{title:'Publish party credit terms',onSuccess:()=>setDrawer('')});}}>Publish credit terms</Btn>
    </div>
   </Dialog>
 
@@ -837,7 +839,7 @@ export function Owner(c:Context){
      </Dialog>
     </div>
    )}
-   {activeDest==='expenses'&&qualification&&<CashierExpenseRequests {...c} mode="manager"/>}
+   {activeDest==='expenses'&&qualification&&<><CashierExpenseRequests {...c} mode="manager"/><CustodyGovernance {...c}/></>}
    {activeDest==='reversals'&&financeCustody&&<MixedRefundManager c={c} candidates={financeCandidates}/>}
    {activeDest==='closed-shifts'&&report.allowed&&(
     <Panel title="Closed drawer reconciliation"><Freshness q={report}/><div className="form-stack form-grid-2"><Input label="Closed shifts from" type="date" value={closedFrom} set={setClosedFrom}/><Input label="Closed shifts through" type="date" value={closedThrough} set={setClosedThrough}/><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setClosedFrom('');setClosedThrough('');}}>Clear closed shift dates</button></div></div>{closedFrom&&closedThrough&&closedFrom>closedThrough&&<p role="alert">Start date is after end date.</p>}{report.data?<Table tableIdentity="closed-shifts-table" rowIdentity={r=>'closed-shift-'+id(r.shiftId)} rows={report.data.closedShifts.filter(r=>(!closedFrom||typeof r.businessDate==='string'&&r.businessDate>=closedFrom)&&(!closedThrough||typeof r.businessDate==='string'&&r.businessDate<=closedThrough)).map(r=>{const variance=typeof r.expectedCentavos==='number'&&typeof r.actualCentavos==='number'&&Number.isSafeInteger(r.actualCentavos-r.expectedCentavos)?r.actualCentavos-r.expectedCentavos:null;return{...r,shiftRef:shortCode(r.shiftId),varianceCentavos:variance,closeOutcome:variance===0?'Balanced':r.approvedBy?'Variance approved':'Closed'};})} cols={[['shiftRef','Shift'],['businessDate','Business date'],['openingCentavos','Float',true],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true],['closeOutcome','Outcome']]}/>:<Loading q={report}/>}{qualification&&discrepancyInvestigations.allowed&&<><h3>Shift discrepancy investigations</h3><Freshness q={discrepancyInvestigations}/>{discrepancyInvestigations.data?discrepancyInvestigations.data.length>0?<Table rows={discrepancyInvestigations.data.map(r=>({...r,shiftRef:shortCode(r.shiftId)}))} cols={[['shiftRef','Shift'],['countVersion','Count v'],['varianceCentavos','Variance',true],['rootCause','Root cause'],['findings','Findings']]}/>:<EmptyState title="No discrepancy investigations recorded" message="Investigated shift variance notes appear here once submitted."/>:<Loading q={discrepancyInvestigations}/>}</>}</Panel>
