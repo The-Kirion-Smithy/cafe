@@ -245,6 +245,8 @@ export function Erp(c:Context){
  const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
  const [matchOpen,setMatchOpen]=useState(false);
+ const [actualReceipt,setActualReceipt]=useState(false),[actualReceiptCost,setActualReceiptCost]=useState('');
+ const [receiptUnconfirmed,setReceiptUnconfirmed]=useState(false);
  const [drawer,setDrawer]=useState<''|'guided-add'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
  const [guidedStep,setGuidedStep]=useState<'item'|'location'|'opening'|'review'>('item');
  const [countModeTab,setCountModeTab]=useState<'quick'|'cycle'>('quick');
@@ -267,7 +269,7 @@ export function Erp(c:Context){
  const purchaseStock=stocks.find(r=>str(r.locationId)+'/'+str(r.itemId)===purchaseStockId);
  const orderStock=stockRows.find(r=>r.locationId===order?.locationId&&r.itemId===order?.itemId);
  const orderUnit=baseUnit(items.data,order?.itemId);
- useEffect(()=>{setReceiveQty('');setReceiveUnit('');},[po,order?.version]);
+ useEffect(()=>{setReceiveQty('');setReceiveUnit('');setActualReceiptCost('');},[po,order?.version]);
  useEffect(()=>{setSettlementAmount('');setSettlementDay('');},[doc,document?.version]);
  const selectedStock=()=>{if(!stockRow)throw new Error('Select an active stock balance.');return stockRow;};
 
@@ -762,9 +764,13 @@ export function Erp(c:Context){
      <Pick label="Purchase order" rows={openPos} field="orderId" display={r=>stockAmount(r.receivedQuantity,baseUnit(items.data,r.itemId))+' / '+stockAmount(r.orderedQuantity,baseUnit(items.data,r.itemId))+' received · '+money(r.totalCentavos)+' · '+purchaseIdentity(r)} value={po} set={v=>{setPo(v);setReceiveQty('');}}/>
      {order&&<p className="muted">{purchaseIdentity(order)}. Ordered {stockAmount(order.orderedQuantity,baseUnit(items.data,order.itemId))} · received {stockAmount(order.receivedQuantity,baseUnit(items.data,order.itemId))}</p>}
      <Input label="Receiving quantity" value={receiveQty} set={setReceiveQty} inputMode="decimal"/>
-     <UnitSelect label="Receiving unit" base={orderUnit} value={receiveUnit} set={setReceiveUnit} disabled={c.busy}/>
+     <CheckCard compact label="Record actual delivery quantity and cost" checked={actualReceipt} onChange={v=>{setActualReceipt(v);setReceiveUnit('');setActualReceiptCost('');}}/>
+     {actualReceipt?<><p className="muted">Enter quantity in {unitText(orderUnit)} and the documented total delivery cost. The server applies current receiving tolerances. An excess requiring independent approval must be reviewed by a manager; this form cannot grant that approval.</p><Input label="Actual delivery cost (PHP)" value={actualReceiptCost} set={setActualReceiptCost} inputMode="decimal"/></>:<UnitSelect label="Receiving unit" base={orderUnit} value={receiveUnit} set={setReceiveUnit} disabled={c.busy}/>}
      <Input label="Receiving date" type="date" value={receiveDay} set={setReceiveDay}/>
-     <Btn disabled={c.busy||!order||!orderStock||!receiveQty.trim()||!receiveDay||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>void op('receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...enteredQuantity(receiveQty,receiveUnit,orderUnit),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}),{critical:true,onSuccess:()=>setDrawer('')})}>Confirm PO receipt</Btn>
+     {(receiptUnconfirmed||c.busy)&&<p role="status">No new delivery is confirmed in this form. Close this drawer to review request status before trying again. Recheck a pending request using its original identity; your inputs are preserved.</p>}
+     {(!pos.current||!stock.current||pos.error||stock.error)&&<p role="status">Refresh purchase orders and stock balances before receiving.</p>}
+     {actualReceipt&&!orderUnit&&<p role="status">Load the ingredient's base unit before recording actual delivery quantities.</p>}
+     <Btn disabled={c.busy||!pos.current||!stock.current||!!pos.error||!!stock.error||!order||!orderStock||!receiveQty.trim()||!receiveDay||(actualReceipt&&(!orderUnit||!actualReceiptCost.trim()))||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>void op(actualReceipt?'receive-order-variance':'receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...(actualReceipt?{actualQuantity:quantity(receiveQty),actualCostCentavos:cents(actualReceiptCost),varianceApprovalId:null}:enteredQuantity(receiveQty,receiveUnit,orderUnit)),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}),{title:actualReceipt?'Receive documented delivery':'Receive purchase order delivery',critical:true,confirmTitle:'Record this purchase order delivery?',confirmBody:actualReceipt?`${receiveQty} ${unitText(orderUnit)} · ${actualReceiptCost} PHP. Posts received stock and accounting at the documented cost; the server checks tolerance and current versions.`:`Receive ${receiveQty} ${unitText(orderUnit)} against the selected purchase order. The server determines the receipt cost.`,confirmLabel:'Record delivery',onSuccess:()=>{setActualReceiptCost('');setReceiptUnconfirmed(false);setDrawer('');}}).then(result=>{if(!result)setReceiptUnconfirmed(true);})}>Confirm PO receipt</Btn>
     </div>
    </Dialog>
 
