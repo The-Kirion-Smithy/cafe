@@ -1,3 +1,4 @@
+import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {change,reason} from '../iam';
@@ -47,7 +48,7 @@ export function Cashier(c:Context){
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
  const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
  const branchPolicies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read');
- const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
+ const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const additionalFundings=useRead<Row[]>(c,'erp',qualification?'opening-additional-fundings':'','shift.read',false,'sales');
  const shiftCashTransfers=useRead<Row[]>(c,'erp',qualification?'shift-cash-transfers':'','shift.read',false,'sales');
  const [printAuditSaleId,setPrintAuditSaleId]=useState('');
@@ -835,6 +836,7 @@ export function Cashier(c:Context){
 
  const activeCheckoutSection=order&&(
   <div className="form-stack" style={{marginTop:0}}>
+   <CreditPreparationEvidence {...c} saleId={str(order.saleId)}/>
    <ol className="shift-steps" aria-label="Checkout progress" style={{padding:'8px 10px'}}>
     <li className="done">1. Order</li>
     <li className="current">2. Payment</li>

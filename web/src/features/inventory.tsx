@@ -8,6 +8,7 @@ import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {ConfirmDialog,Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
 import {humanPosting,humanStatus,shortCode} from '../ui/Humanize';
+import {InvoiceMatch} from './invoice-match';
 import {unitText,alternateUnits,enteredQuantity,formatBatchHeadline,standardUnitSubmissionQualified,type PurchaseDraft} from './inventory-models';
 import { useRead, str, bounded, Panel, Freshness, Pick, stockAmount, baseUnit, Input, Btn, Loading, EmptyState, StatStrip, Table, stockCells, useErpPages, rowId, MoreRecords, businessDate, Receivables } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
@@ -243,6 +244,9 @@ export function Erp(c:Context){
  const [stockId,setStockId]=useState(''),[party,setParty]=useState(''),[name,setName]=useState(''),[supplier,setSupplier]=useState(true),[customer,setCustomer]=useState(false),[active,setActive]=useState(true),[stockQty,setStockQty]=useState(''),[cost,setCost]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[vendor,setVendor]=useState(''),[req,setReq]=useState(''),[po,setPo]=useState(''),[rr,setRr]=useState(''),[doc,setDoc]=useState(''),[reference,setReference]=useState('');
  const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
+ const [matchOpen,setMatchOpen]=useState(false);
+ const [actualReceipt,setActualReceipt]=useState(false),[actualReceiptCost,setActualReceiptCost]=useState('');
+ const [receiptUnconfirmed,setReceiptUnconfirmed]=useState(false);
  const [drawer,setDrawer]=useState<''|'guided-add'|'direct-receive'|'pr'|'po-approve'|'po-receive'|'invoice'|'settle'|'party'|'location'|'item'>('');
  const [guidedStep,setGuidedStep]=useState<'item'|'location'|'opening'|'review'>('item');
  const [countModeTab,setCountModeTab]=useState<'quick'|'cycle'>('quick');
@@ -265,7 +269,7 @@ export function Erp(c:Context){
  const purchaseStock=stocks.find(r=>str(r.locationId)+'/'+str(r.itemId)===purchaseStockId);
  const orderStock=stockRows.find(r=>r.locationId===order?.locationId&&r.itemId===order?.itemId);
  const orderUnit=baseUnit(items.data,order?.itemId);
- useEffect(()=>{setReceiveQty('');setReceiveUnit('');},[po,order?.version]);
+ useEffect(()=>{setReceiveQty('');setReceiveUnit('');setActualReceiptCost('');},[po,order?.version]);
  useEffect(()=>{setSettlementAmount('');setSettlementDay('');},[doc,document?.version]);
  const selectedStock=()=>{if(!stockRow)throw new Error('Select an active stock balance.');return stockRow;};
 
@@ -428,6 +432,7 @@ export function Erp(c:Context){
    {(c.grant('erp','approve_purchase')||c.grant('erp','purchase_order'))&&<button type="button" className="secondary" disabled={c.busy||!openPrs.length} onClick={()=>setDrawer('po-approve')}>2. Approve / PO{pendingPrCount?` (${pendingPrCount})`:''}</button>}
    {c.grant('erp','purchase_receive')&&<button type="button" className="secondary" disabled={c.busy||!openPoCount} onClick={()=>setDrawer('po-receive')}>3. Receive{openPoCount?` (${openPoCount})`:''}</button>}
    {c.grant('erp','ap_invoice')&&<button type="button" className="secondary" disabled={c.busy||!rrs.data?.length} onClick={()=>setDrawer('invoice')}>4. Match invoice</button>}
+   {c.grant('erp','ap_invoice')&&c.grant('erp','procurement_read')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setMatchOpen(true)}>Match to order &amp; receipt</button>}
   </div>
  }>
   <Freshness q={prs}/><MoreRecords label="Purchase requests" q={prs} busy={c.busy}/><MoreRecords label="Purchase orders" q={pos} busy={c.busy}/><MoreRecords label="Receiving reports" q={rrs} busy={c.busy}/>
@@ -759,12 +764,17 @@ export function Erp(c:Context){
      <Pick label="Purchase order" rows={openPos} field="orderId" display={r=>stockAmount(r.receivedQuantity,baseUnit(items.data,r.itemId))+' / '+stockAmount(r.orderedQuantity,baseUnit(items.data,r.itemId))+' received · '+money(r.totalCentavos)+' · '+purchaseIdentity(r)} value={po} set={v=>{setPo(v);setReceiveQty('');}}/>
      {order&&<p className="muted">{purchaseIdentity(order)}. Ordered {stockAmount(order.orderedQuantity,baseUnit(items.data,order.itemId))} · received {stockAmount(order.receivedQuantity,baseUnit(items.data,order.itemId))}</p>}
      <Input label="Receiving quantity" value={receiveQty} set={setReceiveQty} inputMode="decimal"/>
-     <UnitSelect label="Receiving unit" base={orderUnit} value={receiveUnit} set={setReceiveUnit} disabled={c.busy}/>
+     <CheckCard compact label="Record actual delivery quantity and cost" checked={actualReceipt} onChange={v=>{setActualReceipt(v);setReceiveUnit('');setActualReceiptCost('');}}/>
+     {actualReceipt?<><p className="muted">Enter quantity in {unitText(orderUnit)} and the documented total delivery cost. The server applies current receiving tolerances. An excess requiring independent approval must be reviewed by a manager; this form cannot grant that approval.</p><Input label="Actual delivery cost (PHP)" value={actualReceiptCost} set={setActualReceiptCost} inputMode="decimal"/></>:<UnitSelect label="Receiving unit" base={orderUnit} value={receiveUnit} set={setReceiveUnit} disabled={c.busy}/>}
      <Input label="Receiving date" type="date" value={receiveDay} set={setReceiveDay}/>
-     <Btn disabled={c.busy||!order||!orderStock||!receiveQty.trim()||!receiveDay||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>void op('receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...enteredQuantity(receiveQty,receiveUnit,orderUnit),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}),{critical:true,onSuccess:()=>setDrawer('')})}>Confirm PO receipt</Btn>
+     {(receiptUnconfirmed||c.busy)&&<p role="status">No new delivery is confirmed in this form. Close this drawer to review request status before trying again. Recheck a pending request using its original identity; your inputs are preserved.</p>}
+     {(!pos.current||!stock.current||pos.error||stock.error)&&<p role="status">Refresh purchase orders and stock balances before receiving.</p>}
+     {actualReceipt&&!orderUnit&&<p role="status">Load the ingredient's base unit before recording actual delivery quantities.</p>}
+     <Btn disabled={c.busy||!pos.current||!stock.current||!!pos.error||!!stock.error||!order||!orderStock||!receiveQty.trim()||!receiveDay||(actualReceipt&&(!orderUnit||!actualReceiptCost.trim()))||typeof order.receivedQuantity!=='number'||typeof order.orderedQuantity!=='number'||order.receivedQuantity>=order.orderedQuantity||!c.grant('erp','purchase_receive')} onClick={()=>void op(actualReceipt?'receive-order-variance':'receiving-report',()=>({receiptId:uid(),orderId:id(order?.orderId),...(actualReceipt?{actualQuantity:quantity(receiveQty),actualCostCentavos:cents(actualReceiptCost),varianceApprovalId:null}:enteredQuantity(receiveQty,receiveUnit,orderUnit)),expectedOrderVersion:version(order?.version),expectedStockVersion:version(orderStock?.version),businessDate:businessDate(receiveDay)}),{title:actualReceipt?'Receive documented delivery':'Receive purchase order delivery',critical:true,confirmTitle:'Record this purchase order delivery?',confirmBody:actualReceipt?`${receiveQty} ${unitText(orderUnit)} · ${actualReceiptCost} PHP. Posts received stock and accounting at the documented cost; the server checks tolerance and current versions.`:`Receive ${receiveQty} ${unitText(orderUnit)} against the selected purchase order. The server determines the receipt cost.`,confirmLabel:'Record delivery',onSuccess:()=>{setActualReceiptCost('');setReceiptUnconfirmed(false);setDrawer('');}}).then(result=>{if(!result)setReceiptUnconfirmed(true);})}>Confirm PO receipt</Btn>
     </div>
    </Dialog>
 
+   <InvoiceMatch c={c} open={matchOpen} onClose={()=>setMatchOpen(false)} receipts={rrs.data??[]} orders={pos.data??[]} parties={partyRows} current={rrs.current&&pos.current&&!rrs.error&&!pos.error}/>
    <Dialog open={drawer==='invoice'} onClose={()=>setDrawer('')} title="4. Match supplier invoice" variant="drawer-right">
     <div className="form-stack">
      <Pick label="Receiving report" rows={rrs.data??[]} field="receiptId" display={r=>stockAmount(r.quantity,baseUnit(items.data,pos.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)+' · '+receiptIdentity(r)} value={rr} set={v=>{setRr(v);setReference('');setInvoiceAmount('');}}/>

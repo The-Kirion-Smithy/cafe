@@ -31,8 +31,10 @@ export function SettingsWorkspace(c:Context){
  const policyHistory=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policy-history?limit=25&offset=0':'','stock_read',true);
  const stockAdjPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'&&c.grant('erp','stock_read')?'stock-adjustment-policies':'','stock_read',false);
  const creditPrepPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'credit-prep-policies':'','shift.read',false,'sales');
- const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
- const registers=useRead<Row[]>(c,'sales','registers','shift.read',false);
+ const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
+ const registerAdmin=useRead<{registers:Row[]}>(c,'sales',c.grant('sales','register.manage')?'register-admin':'','register.manage');
+ const ownRegisters=useRead<Row[]>(c,'sales',c.grant('sales','register.manage')?'':'registers','shift.read',false);
+ const registers={data:c.grant('sales','register.manage')?registerAdmin.data?.registers:ownRegisters.data};
 
  const activeFooterRow=useMemo(
   ()=>(policies.data??[]).find(r=>r.policyKey==='receipt_footer_note'),

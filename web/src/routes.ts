@@ -16,7 +16,8 @@ export type RouteId=
   |'fulfillment'
   |'reports'
   |'people'
-  |'documents';
+  |'documents'
+  |'account';
 
 export type NavGroup='Daily service'|'Operations'|'Administration'|'System';
 
@@ -28,6 +29,7 @@ export interface PrimaryRouteMeta{
 }
 
 export const PRIMARY_ROUTES:PrimaryRouteMeta[]=[
+  {id:'account',name:'Account security',group:'System',description:'Review your named account and sign out all sessions'},
   {id:'pos',name:'Point of sale',group:'Daily service',description:'Counter checkout, payments, handoff, and cashier shift wizards'},
   {id:'kitchen',name:'Kitchen board',group:'Daily service',description:'Station-filtered preparation tickets and order readiness'},
   {id:'fulfillment',name:'Delivery & bookings',group:'Daily service',description:'Rider dispatch, delivery rates, table reservations, and event deposits'},
@@ -46,11 +48,13 @@ export const PRIMARY_ROUTES:PrimaryRouteMeta[]=[
 ];
 
 export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
+  'account/security':{title:'Account security',summary:'Sign out every session for your named account while preserving retained transaction recovery.'},
+  'owner/recovery':{title:'Independent recovery reviews',summary:'Record physical, drawer and delivery custody evidence without repeating an external effect.'},
   'erp/balances':{title:'Stock balances',summary:'Live on-hand quantities across active storage locations. Restock directly or start guided item setup.'},
   'erp/counts':{title:'Physical stock counts',summary:'Record blind or cycle inventory counts without blocking counter sales.'},
   'erp/adjustments':{title:'Waste, transfers & returns',summary:'Log spoilage, move stock between bars, or return unopened goods.'},
   'erp/lots':{title:'Lots & expiry tracking',summary:'Monitor batch expiration dates and lot-level depletion.'},
-  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive deliveries, and match invoices.'},
+  'erp/orders':{title:'Purchase requests & orders',summary:'Request supplies, issue purchase orders, receive documented deliveries under branch tolerances, and match exact-cost invoices to orders and receipts.'},
   'erp/batches':{title:'Multi-line purchase batches',summary:'Create, approve, and receive multi-item supplier orders together.'},
   'erp/replenishment':{title:'Direct buy & reorder policies',summary:'Record direct petty-cash purchases and maintain par-level reorder rules.'},
   'erp/payables':{title:'Bills & payables',summary:'Review matched supplier invoices and record vendor payments.'},
@@ -68,7 +72,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'menu/bindings':{title:'Recipe bindings',summary:'Bind published recipes to menu variants or switch to packaged mode.'},
   'menu/modifiers':{title:'Modifiers & add-ons',summary:'Set milk swaps, espresso shots, and add-on pricing and stock deductions.'},
   'owner/overview':{title:'Business overview',summary:'Live branch metrics, pending manager approvals, and financial shortcuts.'},
-  'owner/approvals':{title:'Approval inbox',summary:'Review and decide pending shift counts, order cancellations, payment proofs, drawer movements, expenses, and reversals.'},
+  'owner/approvals':{title:'Approval inbox',summary:'Review shift counts, cancellations, payments, movements, expenses and reversals, and inspect recorded credit preparation authorizations.'},
   'owner/registers':{title:'Counter registers',summary:'Manage cash drawers and terminal assignments (canonical home: Terminals & pairing).'},
   'owner/tables':{title:'Floor tables',summary:'Configure dining tables, seating capacity, and table transfers (canonical home: Delivery & bookings).'},
   'owner/reservations':{title:'Table reservations',summary:'Manage dining room reservations and seating status (canonical home: Delivery & bookings).'},
@@ -76,7 +80,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'owner/voids':{title:'Order cancellations',summary:'Approve eligible unpaid pre-preparation order cancellations so cashiers can release reserved stock.'},
   'owner/evidence':{title:'Payment evidence review',summary:'Confirm or reject pending digital wallet and bank transfer proofs.'},
   'owner/drawer-ops':{title:'Drawer movement reviews',summary:'Approve or cancel cash-in, drop, and payout requests.'},
-  'owner/expenses':{title:'Cashier expense requests',summary:'Review and approve drawer expense vouchers and shift float policies.'},
+  'owner/expenses':{title:'Cashier expense requests',summary:'Review expense requests, category risk policies, allowances and shift float policies.'},
   'owner/reversals':{title:'Full order reversals',summary:'Authorize pre-preparation full tender reversals.'},
   'owner/settlements':{title:'Merchant settlement batches',summary:'Reconcile digital clearing queues against bank deposit statements.'},
   'owner/refunds':{title:'Historical refunds',summary:'Process clearing-first refunds for completed orders.'},
@@ -131,6 +135,7 @@ export function screenMeta(route:RouteId|'unknown',subRoute:string,activeName?:s
   if(route==='erp')return SUBROUTE_META['erp/balances'];
   if(route==='menu')return SUBROUTE_META['menu/products'];
   if(route==='owner')return SUBROUTE_META['owner/overview'];
+  if(route==='account')return SUBROUTE_META['account/security'];
   if(route==='reports')return SUBROUTE_META['reports/trial-balance'];
   if(route==='settings')return SUBROUTE_META['settings/receipts'];
   if(route==='fulfillment')return SUBROUTE_META['fulfillment/deliveries'];
@@ -166,6 +171,7 @@ export function landingRouteFrom(effective:Effective|null):RouteId{
   const peopleOn=businessEnabled&&effective.features.some(f=>f.feature==='people'&&f.enabled&&f.available);
   const docsOn=businessEnabled&&effective.features.some(f=>f.feature==='documents'&&f.enabled&&f.available);
 
+  if(salesOn&&['physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>has(effective,'sales',a)))return 'owner';
   if(salesOn&&(has(effective,'sales','approve-close')||has(effective,'sales','report.read')))return 'owner';
   if(admin&&(salesOn||erpOn))return 'owner';
   if(admin)return 'admin';
