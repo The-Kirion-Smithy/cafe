@@ -1,3 +1,4 @@
+import {prepareResume,validCart,type CartSelection} from '../parked-resume';
 import {DraftSplit} from './draft-split';
 import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
@@ -21,10 +22,6 @@ export function restore(k:string):unknown{try{return JSON.parse(sessionStorage.g
 
 export function store(k:string,value:unknown){try{if(value===null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,JSON.stringify(value));return true;}catch{return false;}}
 
-function validCart(v:unknown):v is CartSelection{try{const x=v as CartSelection;id(x.variantId);id(x.revision);return typeof x.description==='string'&&Number.isSafeInteger(x.quantity)&&x.quantity>0&&x.quantity<=10000&&(x.unitCentavos===null||Number.isSafeInteger(x.unitCentavos));}catch{return false;}}
-
-type CartSelection={variantId:string;revision:string;description:string;quantity:number;unitCentavos:number|null;modifierRevisionId?:string;modifiers?:ModifierPick[]};
-
 function refundLines(command:Row):Row[]{if(!Array.isArray(command.lines)||command.lines.length<1||command.lines.length>100)throw Error('Missing authoritative tender evidence');return command.lines as Row[];}
 
 function refundTotals(command:Row){const lines=refundLines(command);let cash=0,clearing=0;for(const line of lines){const n=version(line.amountCentavos);if(!n)throw Error('Invalid tender amount');if(line.cashExchangeId)cash+=n;else clearing+=n;if(!Number.isSafeInteger(cash)||!Number.isSafeInteger(clearing))throw Error('Amount outside browser range');}return{cash,clearing};}
@@ -47,9 +44,7 @@ function OrderDraftsPanel({c,cart,menu}:{c:Context;cart:CartSelection[];menu:Row
  {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel),notes:typeof r.notes==='string'?r.notes.replace(/Split from ([a-f0-9-]{36})/gi,(_,v:string)=>'Split from parked order '+shortCode(v,'#')):r.notes}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><DraftSplit c={c} row={r} available={original=>(original.lines as Row[]).every(l=>menu?.some(m=>m.variantId===l.variantId&&m.revisionId===l.revision))&&drafts.current&&!drafts.error&&!!drafts.data?.some(x=>x.draftId===original.draftId&&x.version===original.version)} tables={draftTables.data??[]} tablesReady={draftTables.current&&!draftTables.error&&!draftTables.more} lineName={line=>str(menu?.find(m=>m.variantId===line.variantId&&m.revisionId===line.revision)?.description??'Unavailable item')}/><button type="button" className="secondary compact-btn" disabled={c.busy||!!cart.length||!drafts.current||!!drafts.error} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});
  void c.run(()=>{
   const draftId=id(r.draftId),expectedVersion=version(r.version);
-  if(!restored.length||!restored.every(validCart)||!store(c.scope+'/awaiting-resume',{draftId,version:expectedVersion+1,lines:restored}))
-   throw Error('Cannot retain this parked order safely. Refresh and check browser storage.');
-  return erp('order-draft-close',{draftId,expectedVersion,nextState:'Resumed'});
+  return prepareResume(c.scope,erp('order-draft-close',{draftId,expectedVersion,nextState:'Resumed'}),restored);
  });}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
 }
 
@@ -72,7 +67,11 @@ export function Cashier(c:Context){
  const [cart,setCart]=useState<CartSelection[]>(()=>{const value=restore(c.scope+'/cart');return Array.isArray(value)?value.filter(validCart).slice(0,100):[];});
  const [cartError,setCartError]=useState('');
  const submittedCart=useRef<string|null>(typeof restore(c.scope+'/cart-sale')==='string'?restore(c.scope+'/cart-sale') as string:null);
- useEffect(()=>{store(c.scope+'/cart',cart);},[c.scope,cart]);
+ // Mounting must never overwrite an interrupted handoff with an empty cart.
+ const persisted=useRef(cart);
+ useEffect(()=>{
+  if(cart!==persisted.current&&store(c.scope+'/cart',cart))persisted.current=cart;
+ },[c.scope,cart]);
 
  const canCart=c.grant('sales','confirm-cart');
  const labels=useErpPages(c,qualification?'menu-labels':'','menu.read',rowId('variantId'),false,'sales');
@@ -414,17 +413,14 @@ export function Cashier(c:Context){
  const defaultPosTab=settledShift==='none'||settledShift==='Counted'?'shift':'sell';
  const posTab=posTabOverride??defaultPosTab;
  const setPosTab=(next:string)=>setPosTabOverride(next);
- // Both first delivery and exact recheck pass through the confirmed receipt.
+ // Recovery has already persisted the cart. A receipt only refreshes this view.
  useEffect(()=>{
-  const result=c.last?.result;
-  if(result?.state!=='Resumed')return;
-  const saved=restore(c.scope+'/awaiting-resume') as Row|null;
-  if(!saved||saved.draftId!==result.draftId||saved.version!==result.version||!Array.isArray(saved.lines)||!saved.lines.every(validCart))return;
-  if(cart.length){setCartError('Finish the current cart before loading the resumed order.');return;}
-  store(c.scope+'/awaiting-resume',null);
-  setCart(saved.lines);setSaleId('');setReceiptWizardSaleId('');setPosTabOverride('sell');
- },[c.last,c.scope,cart.length]);
-
+  if(c.last?.result.state!=='Resumed')return;
+  const saved=restore(c.scope+'/cart');
+  if(!Array.isArray(saved)||!saved.length||!saved.every(validCart))return;
+  persisted.current=saved;
+  setCart(saved);setSaleId('');setReceiptWizardSaleId('');setPosTabOverride('sell');
+ },[c.last,c.scope]);
 
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);

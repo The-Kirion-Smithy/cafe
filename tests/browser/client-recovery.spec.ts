@@ -193,3 +193,97 @@ test('account revocation requires exact 204 even when unexpected 200 claims succ
  f.state.revokeUnexpected=true;await page.goto(origin+'/#/account/security');await page.getByRole('button',{name:'Sign out all sessions',exact:true}).click();await page.getByRole('button',{name:'Confirm all-session sign-out',exact:true}).click();
  await expect(page.getByRole('status').filter({hasText:'All-session sign-out is not confirmed.'})).toBeVisible();await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();expect(await pendingBytes(page)).toBe(before);expect(f.state.revokeCount).toBe(1);expect(f.attempts).toHaveLength(1);expect(f.state.revoked).toBe(false);await expect(page.getByText('All sessions for this account were signed out by the server.',{exact:true})).toHaveCount(0);expect(f.unexpected).toEqual([]);
 });
+
+test('operational parked resume stays with the original Counter across tabs, storage faults and replay',async({context,page},info)=>{
+ test.setTimeout(60000);
+ const f=await fixture(context,'financial');
+ const draftId=crypto.randomUUID(),variantId=crypto.randomUUID(),revision=crypto.randomUUID();
+ const line={variantId,revision,quantity:2,modifierRevisionId:crypto.randomUUID(),modifiers:[{groupId:crypto.randomUUID(),optionIds:[crypto.randomUUID()]}]};
+ const attempts:string[]=[];
+ const scope='cafe-operational/'+actor+'/'+branch;
+ const saved=()=>page.evaluate(async key=>{
+  const db=await new Promise<IDBDatabase>(resolve=>{const req=indexedDB.open('cafe-operational-recovery');req.onsuccess=()=>resolve(req.result);});
+  try{return await new Promise<any>(resolve=>{const req=db.transaction('pending').objectStore('pending').get(key);req.onsuccess=()=>resolve(req.result??null);});}
+  finally{db.close();}
+ },'v1/'+actor+'/'+branch);
+ await context.route('**/api/v1/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  const json=(data:unknown)=>route.fulfill({json:data});
+  if(path.endsWith('/permissions'))return json({branchId:branch,features:['sales','people'].map(feature=>({feature,available:true,enabled:true})),permissions:[...['shift.read','orders.read','menu.read','confirm-cart'].map(action=>({feature:'sales',action})),{feature:'people',action:'attendance.self'}]});
+  if(path===business+'/sales/menu')return json([{variantId,revisionId:revision,description:'Coffee',unitCentavos:12000,availableQuantity:10}]);
+  if(path===business+'/sales/orders'||path===business+'/erp/cafe-tables')return json([]);
+  if(path===business+'/erp/order-drafts')return json(attempts.length?[]:[{draftId,channel:'Counter',tableLabel:'Recovery table',version:4,state:'Parked',lines:[line]}]);
+  if(path===business+'/erp/order-draft-close'){
+   expect(request.headers()['x-csrf-token']).toBe('client-only-csrf');
+   attempts.push(request.postData()!);
+   if(attempts.length===1)return route.abort('failed');
+   return json({result:{draftId,state:'Resumed',version:5},replayed:true});
+  }
+  return route.fallback();
+ });
+ await page.goto(origin+'/#/pos/open-orders');
+ await page.getByRole('button',{name:'Resume into cart'}).click();
+ const recheck=page.getByRole('button',{name:'Recheck exact request'});
+ await expect(recheck).toBeEnabled();
+ const first=await saved();
+ expect(first).toMatchObject({actor,branch,resume:{scope,lines:[line]}});
+ expect(JSON.stringify(first.op.body)).toBe(attempts[0]);
+ const other=await context.newPage();await other.goto(origin+'/#/pos/open-orders');
+ await expect(other.getByText(/Return to Counter in the original tab/)).toBeVisible();
+ await expect(other.getByRole('button',{name:'Recheck exact request'})).toBeDisabled();
+ await expect.poll(()=>saved()).toEqual(first);
+ expect(await other.evaluate(k=>sessionStorage.getItem(k+'/cart'),scope)).toBeNull();
+ await page.goto(origin+'/#/people');
+ await expect(recheck).toBeDisabled();
+ await expect(page.getByText(/Return to Counter in the original tab/)).toBeVisible();
+ expect(attempts).toHaveLength(1);
+ await page.goto(origin+'/#/pos/open-orders');
+ f.state.actor=otherActor;
+ await recheck.click();await expect(recheck).toBeEnabled();
+ expect(attempts).toHaveLength(1);expect(await saved()).toEqual(first);
+ f.state.actor=actor;
+ await page.evaluate(()=>{
+  const put=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(k,v){if(k.endsWith('/cart'))throw Error('Injected cart fault');put.call(this,k,v);};
+ });
+ await recheck.click();await expect(recheck).toBeEnabled();
+ await expect.poll(async()=>(await saved())?.resume.receipt?.result?.draftId).toBe(draftId);
+ expect((await saved()).op).toEqual(first.op);
+ await page.screenshot({path:info.outputPath('operational-hold.png')});
+ await page.reload();
+ await page.evaluate(()=>{
+  const remove=IDBObjectStore.prototype.delete;
+  IDBObjectStore.prototype.delete=function(key){if(this.name==='pending')throw Error('Injected retirement fault');return remove.call(this,key);};
+ });
+ await recheck.click();
+ const cart=()=>page.evaluate(k=>JSON.parse(sessionStorage.getItem(k+'/cart')??'[]'),scope);
+ await expect.poll(cart).toMatchObject([line]);
+ await expect(recheck).toBeEnabled();const acknowledged=await saved();expect(acknowledged.op).toEqual(first.op);
+ await page.reload();
+ await page.evaluate(()=>{
+  const remove=Storage.prototype.removeItem;
+  Storage.prototype.removeItem=function(k){if(k.endsWith('/awaiting-resume'))throw Error('Injected marker removal fault');remove.call(this,k);};
+ });
+ await recheck.click();await expect(recheck).toHaveCount(0);
+ expect(await saved()).toBeNull();expect(attempts).toHaveLength(4);
+ expect(new Set(attempts).size).toBe(1);expect(await cart()).toMatchObject([line]);
+ await page.getByRole('button',{name:'Clear',exact:true}).click();
+ await expect.poll(cart).toEqual([]);
+ await page.reload();await expect(page.getByText('Parked order drafts',{exact:true})).toBeVisible();
+ expect(await cart()).toEqual([]);
+ // Simulate redelivery of the retained, acknowledged record after a real Clear.
+ // The failed marker removal must leave a durable adopted stamp, never a new cart.
+ await page.evaluate(async ({key,record})=>{
+  const db=await new Promise<IDBDatabase>(resolve=>{const r=indexedDB.open('cafe-operational-recovery');r.onsuccess=()=>resolve(r.result);});
+  const tx=db.transaction('pending','readwrite',{durability:'strict'});
+  tx.objectStore('pending').put(record,key);
+  await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error);});
+  db.close();window.dispatchEvent(new Event('focus'));
+ },{key:'v1/'+actor+'/'+branch,record:acknowledged});
+ await recheck.click();await expect(recheck).toHaveCount(0);
+ expect(attempts).toHaveLength(5);expect(new Set(attempts).size).toBe(1);
+ expect(await saved()).toBeNull();expect(await cart()).toEqual([]);
+ expect(await other.evaluate(k=>sessionStorage.getItem(k+'/cart'),scope)).toBeNull();
+ expect(f.allApi.filter(p=>p.startsWith('POST ')&&p.includes('/business/'))).toEqual([]);
+ await info.attach('operational-resume',{body:JSON.stringify({first,attempts,afterClear:await cart()}),contentType:'application/json'});
+});
