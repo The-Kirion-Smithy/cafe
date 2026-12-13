@@ -91,7 +91,8 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
      verifyResumeReceipt(saved.op,receipt);
      // Keep the acknowledged result and exact operation under the same lock.
      await writeSaved(key,{...saved,resume:{...saved.resume,receipt}});
-     adoptResume(scope,saved.op,receipt,saved.resume);
+     try{adoptResume(scope,saved.op,receipt,saved.resume);}
+     catch{throw Error('The server resumed the order. Keep the original tab open until the cart is saved.');}
     }else if(isResume(saved.op))throw Error('Original parked order details unavailable. Ask a supervisor to reconcile this order.');
     await writeSaved(key,null);
     if(isResume(saved.op))retireResume(scope,saved.op);
@@ -112,5 +113,5 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
  const resume=pending&&isResume(pending.op)?resumeNotice(scope,pending.op,canResume,pending.resume):null;
  const parsedProblem=problem?translateFailure(problem):null;
  const notice=<>{parsedProblem&&<div className="notice" role="alert"><strong>{parsedProblem.headline}</strong><span>{parsedProblem.guidance}</span>{parsedProblem.technical&&<AuditDisclosure summary="Technical detail" items={[{label:'Server detail',value:parsedProblem.technical}]}/>}</div>}{!ready&&<div className="notice">Checking transaction recovery storage. New changes are paused briefly.</div>}{custodyHold&&<div className="notice" role="alert"><strong>Unresolved cash custody — new changes paused.</strong><p>Recovery storage failed before completion could be saved. Ask a supervisor to verify server records before repeating any cash or physical action.</p></div>}{conflict&&<div className="notice"><strong>Refresh and review the updated record before trying again.</strong><button type="button" className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>{resume?'Parked order needs recovery — new changes paused.':'Submission status uncertain — new changes paused.'}</strong>{resume?<p>{resume.message}</p>:<p>Pending action: {describeOperation(pending.op)}. Recheck only the identical server request; never repeat cash collection, payout, or delivery.</p>}<button type="button" className="primary compact-btn" disabled={busy||!ready||resume?.blocked} onClick={()=>void submit(pending.op,true)}>Recheck exact request</button></div>}</>;
- return{submit,blocked:!ready||busy||!!pending||conflict||custodyHold,notice};
+ return{submit,blocked:!ready||busy||!!pending||conflict||custodyHold,resumePaused:!!resume&&!busy,notice};
 }

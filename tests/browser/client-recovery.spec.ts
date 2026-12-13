@@ -249,6 +249,8 @@ test('operational parked resume stays with the original Counter across tabs, sto
  await recheck.click();await expect(recheck).toBeEnabled();
  await expect.poll(async()=>(await saved())?.resume.receipt?.result?.draftId).toBe(draftId);
  expect((await saved()).op).toEqual(first.op);
+ await expect(page.getByText('Submitting…',{exact:true})).toHaveCount(0);
+ await expect(page.getByText(/The server resumed the order/)).toBeVisible();
  await page.screenshot({path:info.outputPath('operational-hold.png')});
  await page.reload();
  await page.evaluate(()=>{
