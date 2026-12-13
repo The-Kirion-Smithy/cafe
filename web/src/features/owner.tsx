@@ -1,8 +1,12 @@
+import {PolicyReview} from './policy-review';
+import {CustodyGovernance} from './custody-governance';
+import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useOperationalRecovery} from '../operational-recovery';
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type Effective} from '../iam';
 import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
+import {RecoveryReviews} from './recovery-reviews';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
@@ -61,7 +65,8 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
  const [tmId,setTmId]=useState(''),[tmRev,setTmRev]=useState<string|null>(null),[tmCode,setTmCode]=useState(''),[tmName,setTmName]=useState(''),[tmAcc,setTmAcc]=useState(''),[tmReqRef,setTmReqRef]=useState(true),[tmEnabled,setTmEnabled]=useState(true);
  const [adjDoc,setAdjDoc]=useState(''),[adjKind,setAdjKind]=useState('BadDebtWriteOff'),[adjOff,setAdjOff]=useState(''),[adjAmt,setAdjAmt]=useState(''),[adjReason,setAdjReason]=useState('');
  const [allocParty,setAllocParty]=useState(''),[allocKind,setAllocKind]=useState<'AR'|'AP'>('AR'),[allocAmt,setAllocAmt]=useState(''),[allocRef,setAllocRef]=useState(''),[allocReason,setAllocReason]=useState('Oldest-first assisted allocation');
- const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer'),[termLimit,setTermLimit]=useState('5000.00'),[termDays,setTermDays]=useState('7'),[termGrace,setTermGrace]=useState('2'),[termBlock,setTermBlock]=useState(true);
+ const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer');
+ const termTarget=parties.data?.find(p=>p.partyId===termParty);
  const [mYear,setMYear]=useState(String(now.getFullYear())),[mMonth,setMMonth]=useState(String(now.getMonth()+1)),[closePeriodId,setClosePeriodId]=useState(''),[closeReason,setCloseReason]=useState('');
  const [tblLabel,setTblLabel]=useState(''),[tblSeats,setTblSeats]=useState('4');
  const [xferFrom,setXferFrom]=useState(''),[xferTo,setXferTo]=useState(''),[xferReason,setXferReason]=useState('Guests relocated to larger table');
@@ -285,13 +290,9 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
 
   <Dialog open={drawer==='terms'} onClose={()=>setDrawer('')} title="Publish party credit terms" subtitle="Per-party credit limits, payment days & overdue block" variant="drawer-right">
    <div className="form-stack">
-    <label>Role<select value={termRole} onChange={e=>setTermRole(e.target.value as 'Customer'|'Supplier')}><option value="Customer">Customer</option><option value="Supplier">Supplier</option></select></label>
-    <label>Party<select value={termParty} onChange={e=>setTermParty(e.target.value)}><option value="">Select party…</option>{(parties.data??[]).map(p=><option key={str(p.partyId)} value={str(p.partyId)}>{str(p.name)}</option>)}</select></label>
-    <Input label="Credit limit (PHP)" value={termLimit} set={setTermLimit}/>
-    <Input label="Payment term days" value={termDays} set={setTermDays}/>
-    <Input label="Grace days" value={termGrace} set={setTermGrace}/>
-    <CheckCard label="Block new credit when past grace" checked={termBlock} onChange={setTermBlock}/>
-    <Btn disabled={c.busy||!termParty} onClick={()=>{const revisionId=uid();void c.run(()=>erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(termParty),expectedRevisionId:null,role:termRole,creditLimitCentavos:cents(termLimit.trim()||'0'),paymentTermsDays:Number(termDays)||7,gracePeriodDays:Number(termGrace)||0,blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}),{title:'Publish party credit terms',onSuccess:()=>setDrawer('')});}}>Publish credit terms</Btn>
+    <label>Role<select aria-label="Credit terms role" value={termRole} onChange={e=>setTermRole(e.target.value as 'Customer'|'Supplier')}><option value="Customer">Customer</option><option value="Supplier">Supplier</option></select></label>
+    <label>Party<select aria-label="Credit terms party" value={termParty} onChange={e=>setTermParty(e.target.value)}><option value="">Select party…</option>{(parties.data??[]).map(p=><option key={str(p.partyId)} value={str(p.partyId)}>{str(p.name)}</option>)}</select></label>
+    {drawer==='terms'&&termTarget&&parties.current&&!parties.error&&<TermsRead key={JSON.stringify([c.sessionReadIdentity,termParty,termRole])} c={c} party={termTarget} role={termRole} done={()=>setDrawer('')}/>}
    </div>
   </Dialog>
 
@@ -374,7 +375,9 @@ export function Owner(c:Context){
  const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(voidCandidates.data?.length??0)+drawerOpsCount+(financeCandidates.data?.length??0);
  const hasAnyApproval=review.allowed||voidCandidates.allowed||evidence.allowed||drawerReview.allowed||qualification||financeCustody;
  const hasOverview=report.allowed||regs.allowed||(qualification&&c.grant('erp','stock_read'));
+ const recoveryAccess=['physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>c.grant('sales',a));
  const navCategories:SubnavCategory[]=[
+  ...(recoveryAccess?[{id:'recovery',label:'Recovery',items:[{id:'recovery',label:'Independent recovery reviews'}]}]:[]),
   ...(hasOverview?[{id:'today',label:'Today',items:[
    {id:'overview',label:'Business overview'},
   ]}]:[]),
@@ -396,7 +399,7 @@ export function Owner(c:Context){
  ].filter(cat=>cat.items.length>0);
  const approvalLegacyMap:Partial<Record<string,'shifts'|'voids'|'evidence'|'drawer-ops'>>={shifts:'shifts',voids:'voids',evidence:'evidence','drawer-ops':'drawer-ops'};
  const validDests=new Set([...navCategories.flatMap(cat=>cat.items.map(i=>i.id)),'shifts','voids','evidence','drawer-ops','registers','tables','reservations','readiness','policies']);
- const defaultDest=report.allowed?'overview':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
+ const defaultDest=report.allowed?'overview':recoveryAccess&&!review.allowed&&!voidCandidates.allowed&&!evidence.allowed&&!drawerReview.allowed?'recovery':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
  const effectiveInboxFilter=approvalLegacyMap[activeDest]??inboxFilter;
  const subnavActiveId=approvalLegacyMap[activeDest]?'approvals':activeDest;
@@ -421,6 +424,8 @@ export function Owner(c:Context){
  return (
   <div className="owner-workspace">
    <Subnav categories={navCategories} activeId={subnavActiveId} baseRoute="owner" onSelect={selectDest} ariaLabel="Owner management sections"/>
+   {activeDest==='recovery'&&<RecoveryReviews {...c}/>}
+   {activeDest==='approvals'&&c.grant('sales','approve-cash-operation')&&<CreditPreparationEvidence {...c} branchReview/>}
    {activeDest==='overview'&&(()=>{
     const minDate=overviewPeriod==='7d'?manilaDateOffset(6):overviewPeriod==='30d'?manilaDateOffset(29):'';
     const filteredShifts=(report.data?.closedShifts??[]).filter(r=>!minDate||(typeof r.businessDate==='string'&&r.businessDate>=minDate));
@@ -829,7 +834,7 @@ export function Owner(c:Context){
      </Dialog>
     </div>
    )}
-   {activeDest==='expenses'&&qualification&&<CashierExpenseRequests {...c} mode="manager"/>}
+   {activeDest==='expenses'&&qualification&&<><CashierExpenseRequests {...c} mode="manager"/><CustodyGovernance {...c}/></>}
    {activeDest==='reversals'&&financeCustody&&<MixedRefundManager c={c} candidates={financeCandidates}/>}
    {activeDest==='closed-shifts'&&report.allowed&&(
     <Panel title="Closed drawer reconciliation"><Freshness q={report}/><div className="form-stack form-grid-2"><Input label="Closed shifts from" type="date" value={closedFrom} set={setClosedFrom}/><Input label="Closed shifts through" type="date" value={closedThrough} set={setClosedThrough}/><div className="form-actions"><button type="button" className="secondary" onClick={()=>{setClosedFrom('');setClosedThrough('');}}>Clear closed shift dates</button></div></div>{closedFrom&&closedThrough&&closedFrom>closedThrough&&<p role="alert">Start date is after end date.</p>}{report.data?<Table tableIdentity="closed-shifts-table" rowIdentity={r=>'closed-shift-'+id(r.shiftId)} rows={report.data.closedShifts.filter(r=>(!closedFrom||typeof r.businessDate==='string'&&r.businessDate>=closedFrom)&&(!closedThrough||typeof r.businessDate==='string'&&r.businessDate<=closedThrough)).map(r=>{const variance=typeof r.expectedCentavos==='number'&&typeof r.actualCentavos==='number'&&Number.isSafeInteger(r.actualCentavos-r.expectedCentavos)?r.actualCentavos-r.expectedCentavos:null;return{...r,shiftRef:shortCode(r.shiftId),varianceCentavos:variance,closeOutcome:variance===0?'Balanced':r.approvedBy?'Variance approved':'Closed'};})} cols={[['shiftRef','Shift'],['businessDate','Business date'],['openingCentavos','Float',true],['expectedCentavos','Expected',true],['actualCentavos','Actual',true],['varianceCentavos','Variance',true],['closeOutcome','Outcome']]}/>:<Loading q={report}/>}{qualification&&discrepancyInvestigations.allowed&&<><h3>Shift discrepancy investigations</h3><Freshness q={discrepancyInvestigations}/>{discrepancyInvestigations.data?discrepancyInvestigations.data.length>0?<Table rows={discrepancyInvestigations.data.map(r=>({...r,shiftRef:shortCode(r.shiftId)}))} cols={[['shiftRef','Shift'],['countVersion','Count v'],['varianceCentavos','Variance',true],['rootCause','Root cause'],['findings','Findings']]}/>:<EmptyState title="No discrepancy investigations recorded" message="Investigated shift variance notes appear here once submitted."/>:<Loading q={discrepancyInvestigations}/>}</>}</Panel>
@@ -863,4 +868,46 @@ export function Owner(c:Context){
    )}
   </div>
  );
+}
+
+type TermsProps={c:Context;party:Row;role:string;done:()=>void};
+function TermsRead(props:TermsProps){
+ const {c,party,role}=props;
+ const path='party-credit-terms?partyId='+id(party.partyId);
+ const q=useRead<Row[]>(c,'erp',path,'finance_read',true);
+ if(!q.allowed)return <p role="status">Financial read access is required to verify existing credit terms before publishing.</p>;
+ if(q.error)return <p role="alert">Credit terms unavailable. Refresh and review the original terms before publishing.</p>;
+ if(!q.current||!Array.isArray(q.data))return <p role="status">Checking current credit terms…</p>;
+ return <TermsEditor {...props} path={path} policy={q.data.find(r=>r.partyId===party.partyId&&r.role===role)}/>;
+}
+
+function TermsEditor({c,party,role,done,path,policy}:TermsProps&{path:string;policy?:Row}){
+ const [prior]=useState(policy);
+ const [limit,setLimit]=useState(prior?(Number(prior.creditLimitCentavos)/100).toFixed(2):'');
+ const [days,setDays]=useState(prior?str(prior.paymentTermsDays):'');
+ const [grace,setGrace]=useState(prior?str(prior.gracePeriodDays):'');
+ const [block,setBlock]=useState(prior?.blockOnOverdue!==false),[enabled,setEnabled]=useState(prior?.enabled===true);
+ const [reason,setReason]=useState('');
+ const valid=/^\d{1,12}(?:\.\d{1,2})?$/.test(limit.trim())&&/^\d+$/.test(days.trim())&&Number(days)<=365&&/^\d+$/.test(grace.trim())&&Number(grace)<=90;
+ const values={creditLimitCentavos:valid?cents(limit.trim()):null,paymentTermsDays:Number(days),gracePeriodDays:Number(grace),blockOnOverdue:block,enabled};
+ const changed=!prior||Object.entries(values).some(([key,value])=>prior[key]!==value);
+ const describe=(r:Row)=>[r.enabled?'enabled':'disabled',money(r.creditLimitCentavos)+' limit',str(r.paymentTermsDays)+' payment days',str(r.gracePeriodDays)+' grace days',r.blockOnOverdue?'block overdue credit':'no overdue block'].join(', ');
+ const before=prior?describe(prior)+' — '+str(prior.reason):'No published terms for this role';
+ const matches=(row?:Row)=>JSON.stringify(row)===JSON.stringify(prior);
+ return <>
+ <p>{before}</p>
+ <Input label="Credit limit (PHP)" value={limit} set={setLimit}/>
+ <Input label="Payment term days" value={days} set={setDays}/>
+ <Input label="Grace days" value={grace} set={setGrace}/>
+ <p>Enter a nonnegative limit, whole payment days (0–365) and grace days (0–90). Zero is allowed.</p>
+ <CheckCard label="Block new credit when past grace" checked={block} onChange={setBlock}/>
+ <CheckCard label="Enable credit terms" checked={enabled} onChange={setEnabled}/>
+ <Input label="Credit terms reason" value={reason} set={setReason}/>
+ {!changed&&<p>Change at least one setting to publish a new policy.</p>}
+ <PolicyReview c={c} current={matches(policy)} verify={async()=>matches((await read<Row[]>(c.branch,'erp',path)).find(r=>r.partyId===party.partyId&&r.role===role))}
+ valid={valid&&changed&&!!reason.trim()&&reason.trim().length<=160}
+ make={()=>{const revisionId=uid();return erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(party.partyId),expectedRevisionId:prior?id(prior.revisionId):null,role,...values,reason:reason.trim()});}}
+ title="Publish party credit terms" review="Publish credit terms" confirm="Confirm credit terms" done={done}
+ body={str(party.name)+' · '+role+'. From '+before+' to '+describe(values)+' — '+reason.trim()+'. Disabled terms do not enforce these limits.'}/>
+ </>;
 }

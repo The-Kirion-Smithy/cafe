@@ -16,7 +16,7 @@ export class ApiError extends Error {
  }
 }
 const root='/api/v1';
-export async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,signal?:AbortSignal):Promise<T>{
+export async function request<T>(path:string,method='GET',body?:unknown,csrf?:string,signal?:AbortSignal,expectedStatus?:number):Promise<T>{
  try{
   const response=await fetch(root+path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',signal,headers:{Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{}),...(csrf?{'X-CSRF-TOKEN':csrf}:{})},body:body===undefined?undefined:JSON.stringify(body)});
   if(!response.ok){
@@ -26,15 +26,16 @@ export async function request<T>(path:string,method='GET',body?:unknown,csrf?:st
    }
    throw new ApiError(response.status,detail);
   }
+  if(expectedStatus!==undefined&&response.status!==expectedStatus)throw new ApiError(502);
   if(response.status===204)return undefined as T;
   if(!response.headers.get('content-type')?.includes('application/json'))throw new ApiError(502);
   return await response.json() as T;
  }catch(error){if(error instanceof ApiError)throw error;throw new ApiError(0);}
 }
-export async function change<T>(path:string,method:string,body?:unknown):Promise<T>{
+export async function change<T>(path:string,method:string,body?:unknown,expectedStatus?:number):Promise<T>{
  const {token}=await request<{token:string}>('/auth/csrf');
  if(typeof token!=='string'||!token)throw new ApiError(502);
- return request<T>(path,method,body,token);
+ return request<T>(path,method,body,token,undefined,expectedStatus);
 }
 // Named cookie session is shared across same-origin tabs. Serialize auth/pairing with business requests.
 export async function withSessionLock<T>(work:()=>Promise<T>):Promise<T>{
@@ -51,7 +52,10 @@ export const iam={
  session:(signal?:AbortSignal)=>request<Session>('/auth/session','GET',undefined,undefined,signal),
  login:(username:string,password:string)=>withSessionLock(()=>change<Session>('/auth/login','POST',{username,password})),
  logout:()=>withSessionLock(()=>change<void>('/auth/logout','POST')),
- revoke:()=>withSessionLock(()=>change<void>('/auth/revoke-all','POST')),
+ revoke:(expectedActor?:string)=>withSessionLock(async()=>{
+  if(expectedActor&&(await request<Session>('/auth/session')).actorId!==expectedActor)throw Error('Named operator changed. Refresh account security before continuing.');
+  return change<void>('/auth/revoke-all','POST',undefined,204);
+ }),
  branches:(signal?:AbortSignal)=>request<Branch[]>('/platform/branches','GET',undefined,undefined,signal),
  effective:(branch:string,signal?:AbortSignal)=>request<Effective>(scoped(branch)+'/permissions','GET',undefined,undefined,signal),
  admin:(branch:string,signal?:AbortSignal)=>request<Admin>(admin(branch),'GET',undefined,undefined,signal),

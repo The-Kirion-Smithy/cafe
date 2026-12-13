@@ -1,3 +1,6 @@
+import {prepareResume,validCart,type CartSelection} from '../parked-resume';
+import {DraftSplit} from './draft-split';
+import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {change,reason} from '../iam';
@@ -19,22 +22,30 @@ export function restore(k:string):unknown{try{return JSON.parse(sessionStorage.g
 
 export function store(k:string,value:unknown){try{if(value===null)sessionStorage.removeItem(k);else sessionStorage.setItem(k,JSON.stringify(value));return true;}catch{return false;}}
 
-function validCart(v:unknown):v is CartSelection{try{const x=v as CartSelection;id(x.variantId);id(x.revision);return typeof x.description==='string'&&Number.isSafeInteger(x.quantity)&&x.quantity>0&&x.quantity<=10000&&(x.unitCentavos===null||Number.isSafeInteger(x.unitCentavos));}catch{return false;}}
-
-type CartSelection={variantId:string;revision:string;description:string;quantity:number;unitCentavos:number|null;modifierRevisionId?:string;modifiers?:ModifierPick[]};
-
 function refundLines(command:Row):Row[]{if(!Array.isArray(command.lines)||command.lines.length<1||command.lines.length>100)throw Error('Missing authoritative tender evidence');return command.lines as Row[];}
 
 function refundTotals(command:Row){const lines=refundLines(command);let cash=0,clearing=0;for(const line of lines){const n=version(line.amountCentavos);if(!n)throw Error('Invalid tender amount');if(line.cashExchangeId)cash+=n;else clearing+=n;if(!Number.isSafeInteger(cash)||!Number.isSafeInteger(clearing))throw Error('Amount outside browser range');}return{cash,clearing};}
 
 function RefundSummary({command}:{command:Row}){try{const totals=refundTotals(command);return <><p>Original cash: <strong>{money(totals.cash)}</strong> · Original clearing: <strong>{money(totals.clearing)}</strong></p><Table rows={refundLines(command).map(line=>({...line,channel:line.cashExchangeId?'Cash':'Original clearing',evidence:line.externalReference??'Original drawer'}))} cols={[['channel','Channel'],['amountCentavos','Amount',true],['evidence','Evidence reference']]}/><p>{str(command.reason)}</p></>;}catch{return <p role="alert">Invalid refund projection. Do not proceed.</p>;}}
 
-function OrderDraftsPanel({c,cart,setCart,menu,onResumed}:{c:Context;cart:CartSelection[];setCart:(lines:CartSelection[])=>void;menu:Row[]|undefined;onResumed?:()=>void}){
- const drafts=useRead<Row[]>(c,'erp','order-drafts?state=Parked&limit=50&offset=0','menu.read',true,'sales');
+function OrderDraftsPanel({c,cart,menu}:{c:Context;cart:CartSelection[];menu:Row[]|undefined}){
+ const [offset,setOffset]=useState(0);
+ const drafts=useRead<Row[]>(c,'erp','order-drafts?state=Parked&limit=50&offset='+offset,'menu.read',true,'sales');
+ const draftTables=useErpPages(c,'cafe-tables','menu.read',rowId('tableId'),true,'sales');
  const [ch,setCh]=useState('DineIn'),[table,setTable]=useState(''),[notes,setNotes]=useState('');
  if(!qualification||!c.grant('sales','menu.read'))return null;
- return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation.</p><Freshness q={drafts}/>{c.grant('sales','confirm-cart')&&cart.length>0&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
- {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel)}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});setCart(restored);c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Resumed'}));onResumed?.();}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
+ return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation. Splitting currently requires one authoritative dining-table association; unassigned drafts cannot be split by the current server contract.</p><Freshness q={drafts}/>
+ <div className="action-row">
+ {offset>0&&<Btn disabled={c.busy} onClick={()=>setOffset(offset-50)}>Previous parked orders</Btn>}
+ {drafts.data?.length===50&&<Btn disabled={c.busy||!drafts.current||!!drafts.error} onClick={()=>setOffset(offset+50)}>Next parked orders</Btn>}
+ </div>
+ {cart.length>0&&<p>Finish or clear your current cart before resuming another order.</p>}
+ <MoreRecords label="Dining tables" q={draftTables} busy={c.busy}/>{c.grant('sales','confirm-cart')&&cart.length>0&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
+ {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel),notes:typeof r.notes==='string'?r.notes.replace(/Split from ([a-f0-9-]{36})/gi,(_,v:string)=>'Split from parked order '+shortCode(v,'#')):r.notes}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><DraftSplit c={c} row={r} available={original=>(original.lines as Row[]).every(l=>menu?.some(m=>m.variantId===l.variantId&&m.revisionId===l.revision))&&drafts.current&&!drafts.error&&!!drafts.data?.some(x=>x.draftId===original.draftId&&x.version===original.version)} tables={draftTables.data??[]} tablesReady={draftTables.current&&!draftTables.error&&!draftTables.more} lineName={line=>str(menu?.find(m=>m.variantId===line.variantId&&m.revisionId===line.revision)?.description??'Unavailable item')}/><button type="button" className="secondary compact-btn" disabled={c.busy||!!cart.length||!drafts.current||!!drafts.error} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});
+ void c.run(()=>{
+  const draftId=id(r.draftId),expectedVersion=version(r.version);
+  return prepareResume(c.scope,erp('order-draft-close',{draftId,expectedVersion,nextState:'Resumed'}),restored);
+ });}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
 }
 
 export function Cashier(c:Context){
@@ -47,7 +58,7 @@ export function Cashier(c:Context){
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
  const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
  const branchPolicies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read');
- const printerConfigs=useRead<Row[]>(c,'sales','printer-configs','shift.read',false);
+ const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const additionalFundings=useRead<Row[]>(c,'erp',qualification?'opening-additional-fundings':'','shift.read',false,'sales');
  const shiftCashTransfers=useRead<Row[]>(c,'erp',qualification?'shift-cash-transfers':'','shift.read',false,'sales');
  const [printAuditSaleId,setPrintAuditSaleId]=useState('');
@@ -56,7 +67,11 @@ export function Cashier(c:Context){
  const [cart,setCart]=useState<CartSelection[]>(()=>{const value=restore(c.scope+'/cart');return Array.isArray(value)?value.filter(validCart).slice(0,100):[];});
  const [cartError,setCartError]=useState('');
  const submittedCart=useRef<string|null>(typeof restore(c.scope+'/cart-sale')==='string'?restore(c.scope+'/cart-sale') as string:null);
- useEffect(()=>{store(c.scope+'/cart',cart);},[c.scope,cart]);
+ // Mounting must never overwrite an interrupted handoff with an empty cart.
+ const persisted=useRef(cart);
+ useEffect(()=>{
+  if(cart!==persisted.current&&store(c.scope+'/cart',cart))persisted.current=cart;
+ },[c.scope,cart]);
 
  const canCart=c.grant('sales','confirm-cart');
  const labels=useErpPages(c,qualification?'menu-labels':'','menu.read',rowId('variantId'),false,'sales');
@@ -89,6 +104,7 @@ export function Cashier(c:Context){
  const [modifierDrawerOpen,setModifierDrawerOpen]=useState(false);
 
  const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('');
+ const [openingTransfer,setOpeningTransfer]=useState(''),[openingAdditional,setOpeningAdditional]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
  const [saleId,setSaleId]=useState(''),[received,setReceived]=useState(''),[count,setCount]=useState(''),[approval,setApproval]=useState(''),[why,setWhy]=useState('');
  const [receiptWizardSaleId,setReceiptWizardSaleId]=useState<string>(()=>{const v=restore(c.scope+'/receipt-wizard');return typeof v==='string'?v:'';});
@@ -397,6 +413,14 @@ export function Cashier(c:Context){
  const defaultPosTab=settledShift==='none'||settledShift==='Counted'?'shift':'sell';
  const posTab=posTabOverride??defaultPosTab;
  const setPosTab=(next:string)=>setPosTabOverride(next);
+ // Recovery has already persisted the cart. A receipt only refreshes this view.
+ useEffect(()=>{
+  if(c.last?.result.state!=='Resumed')return;
+  const saved=restore(c.scope+'/cart');
+  if(!Array.isArray(saved)||!saved.length||!saved.every(validCart))return;
+  persisted.current=saved;
+  setCart(saved);setSaleId('');setReceiptWizardSaleId('');setPosTabOverride('sell');
+ },[c.last,c.scope]);
 
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);
@@ -461,7 +485,13 @@ export function Cashier(c:Context){
   setCount(sum>0?sum.toFixed(2):'');
  }
 
- const openFloatMatches=!qualification||(!!openingPolicy&&openingPolicy.enabled===true&&floatCents!==null&&floatCents===openingPolicy.amountCentavos);
+ const eligibleOpeningTransfers=(shiftCashTransfers.data??[]).filter(r=>r.drawerId===drawer&&!r.acceptedByShiftId);
+ const eligibleOpeningFunding=(additionalFundings.data??[]).filter(r=>r.drawerId===drawer&&r.cashierId===c.actor&&!r.consumedByShiftId&&r.approvedBy!==c.actor);
+ const transferSelected=!!openingTransfer&&eligibleOpeningTransfers.some(r=>r.transferId===openingTransfer);
+ const extraSelected=!!openingAdditional&&eligibleOpeningFunding.some(r=>r.approvalId===openingAdditional);
+ const fundingSourcesReady=openingPolicies.current&&!openingPolicies.error&&(!openingTransfer||shiftCashTransfers.current&&!shiftCashTransfers.error&&transferSelected)&&(!openingAdditional||additionalFundings.current&&!additionalFundings.error&&extraSelected&&openingPolicy?.allowAdditionalFunding===true);
+ const modeAllowsTransfer=openingPolicy?.fundingMode==='PriorShiftTransfer'||openingPolicy?.fundingMode==='Hybrid';
+ const openFloatMatches=!qualification||(!!openingPolicy&&openingPolicy.enabled===true&&fundingSourcesReady&&floatCents!==null&&(!openingTransfer||modeAllowsTransfer)&&(openingPolicy.fundingMode!=='PriorShiftTransfer'||transferSelected)&&((transferSelected||extraSelected)?floatCents>0:floatCents===openingPolicy.amountCentavos));
  const openFloatNoteOk=!qualification||!!openingEvidence.trim();
 
  const openShiftStepMeta:WizardStep[]=[
@@ -473,14 +503,14 @@ export function Cashier(c:Context){
  const openStepContent=openWizardStep==='register'?(
   <div className="form-stack">
    <p className="muted">Choose the physical cash register for this shift. Approved float rules ensure starting drawer balances match branch policy.</p>
-   {registers.data?<Pick label="Counter register" rows={registers.data} field="drawerId" display={registerName} value={drawer} set={setDrawer}/>:<Loading q={registers}/>}
+   {registers.data?<Pick label="Counter register" rows={registers.data} field="drawerId" display={registerName} value={drawer} set={v=>{setDrawer(v);setOpeningTransfer('');setOpeningAdditional('');}}/>:<Loading q={registers}/>}
    {qualification&&reg&&(
     <>
      <Freshness q={openingPolicies}/>
      {openingPolicy?.enabled===true?(
       <div className="notice compact-notice" style={{marginBottom:0}}>
-       <strong>Approved fixed opening float: {money(openingPolicy.amountCentavos)}</strong>
-       <span>Count this exact starting float inside your drawer before continuing.</span>
+       <strong>Approved fixed float component: {money(openingPolicy.amountCentavos)}</strong>
+       <span>Review the opening funding sources, then count the actual cash before continuing.</span>
       </div>
      ):(
       <div className="notice compact-notice" role="alert" style={{marginBottom:0}}>
@@ -499,13 +529,14 @@ export function Cashier(c:Context){
      <span>Physically count the cash inside your drawer and enter the actual counted amount below.</span>
     </div>
    )}
+   {qualification&&<><p>Select original funding evidence only when the current policy permits it. The server validates the combined amount and consumes each authorization exactly once.</p>{modeAllowsTransfer&&<><Freshness q={shiftCashTransfers}/><Pick label="Verified prior-shift transfer (optional for hybrid policy)" rows={eligibleOpeningTransfers} field="transferId" display={r=>money(r.amountCentavos)+' · '+str(r.evidenceReference)} value={openingTransfer} set={setOpeningTransfer}/></>}{openingPolicy?.allowAdditionalFunding===true&&<><Freshness q={additionalFundings}/><Pick label="Additional opening funding (optional)" rows={eligibleOpeningFunding} field="approvalId" display={r=>money(r.amountCentavos)+' · '+str(r.reason)} value={openingAdditional} set={setOpeningAdditional}/></>}</>}
    <Input label="Physical opening cash counted (PHP)" value={float} set={setFloat} inputMode="decimal" placeholder="Enter counted amount"/>
    {float.trim()&&(
     floatCents===null
      ?<small className="field-error" role="alert">Enter a valid PHP amount (for example 2000.00).</small>
-     :qualification&&openingPolicy?.enabled===true&&floatCents!==openingPolicy.amountCentavos
-      ?<small className="field-error" role="alert">Counted amount ({money(floatCents)}) must match approved float ({money(openingPolicy.amountCentavos)}).</small>
-      :<small className="muted">Counted opening float verified: <strong>{money(floatCents)}</strong></small>
+     :qualification&&openingPolicy?.enabled===true&&!openFloatMatches
+      ?<small className="field-error" role="alert">Review the current policy, eligible funding sources and counted cash. Fixed float without additions must match {money(openingPolicy.amountCentavos)}.</small>
+      :<small className="muted">Physical opening count: <strong>{money(floatCents)}</strong></small>
    )}
    {qualification&&<Input label="Opening count note / reference" value={openingEvidence} set={setOpeningEvidence} placeholder="e.g. Morning counter float count"/>}
   </div>
@@ -514,6 +545,7 @@ export function Cashier(c:Context){
    <div className="wizard-review-grid">
     <div className="wizard-review-item"><span>Register</span><strong>{reg?registerName(reg):'—'}</strong></div>
     <div className="wizard-review-item"><span>Opening float</span><strong className="mono-num">{floatCents!==null?money(floatCents):'—'}</strong></div>
+    {qualification&&openingTransfer&&<div className="wizard-review-item"><span>Verified transfer source</span><strong>{money(eligibleOpeningTransfers.find(r=>r.transferId===openingTransfer)?.amountCentavos)}</strong></div>}{qualification&&openingAdditional&&<div className="wizard-review-item"><span>Independent additional funding</span><strong>{money(eligibleOpeningFunding.find(r=>r.approvalId===openingAdditional)?.amountCentavos)}</strong></div>}
     {qualification&&<div className="wizard-review-item"><span>Count reference</span><strong>{openingEvidence.trim()||'—'}</strong></div>}
    </div>
    {!c.grant('sales','open')&&(
@@ -541,7 +573,7 @@ export function Cashier(c:Context){
  ):(
   <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
    <button type="button" className="secondary" disabled={c.busy} onClick={()=>setOpenWizardStep('float')}>← Adjust count</button>
-   <Btn className="primary" disabled={c.busy||!reg||floatCents===null||!c.grant('sales','open')||!openFloatMatches||!openFloatNoteOk} onClick={()=>command('open',()=>({shiftId:uid(),drawerId:id(reg?.drawerId),terminalId:id(reg?.terminalId),openingCentavos:cents(float),...(qualification?{funding:{policyRevisionId:id(openingPolicy?.revisionId),countedCentavos:cents(float),evidenceReference:openingEvidence.trim()}}:{})}))}>Open shift</Btn>
+   <Btn className="primary" disabled={c.busy||!reg||floatCents===null||!c.grant('sales','open')||!openFloatMatches||!openFloatNoteOk} onClick={()=>command('open',()=>({shiftId:uid(),drawerId:id(reg?.drawerId),terminalId:id(reg?.terminalId),openingCentavos:cents(float),...(qualification?{funding:{policyRevisionId:id(openingPolicy?.revisionId),countedCentavos:cents(float),evidenceReference:openingEvidence.trim(),priorShiftTransferId:openingTransfer||null,additionalFundingApprovalId:openingAdditional||null}}:{})}))}>Open shift</Btn>
   </div>
  );
 
@@ -835,6 +867,7 @@ export function Cashier(c:Context){
 
  const activeCheckoutSection=order&&(
   <div className="form-stack" style={{marginTop:0}}>
+   <CreditPreparationEvidence {...c} saleId={str(order.saleId)}/>
    <ol className="shift-steps" aria-label="Checkout progress" style={{padding:'8px 10px'}}>
     <li className="done">1. Order</li>
     <li className="current">2. Payment</li>
@@ -1246,7 +1279,7 @@ export function Cashier(c:Context){
      />
     ):<EmptyState title="No unpaid orders open" message="All confirmed orders in this shift are either paid, handed off, or cancelled."/>:<Loading q={orders}/>}
    </Panel>
-   <OrderDraftsPanel c={c} cart={cart} setCart={setCart} menu={menu.data} onResumed={()=>{setSaleId('');setReceiptWizardSaleId('');setPosTab('sell');}}/>
+   <OrderDraftsPanel c={c} cart={cart} menu={menu.data}/>
   </div>
  );
 
