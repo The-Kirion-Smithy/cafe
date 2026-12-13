@@ -31,13 +31,26 @@ function refundTotals(command:Row){const lines=refundLines(command);let cash=0,c
 
 function RefundSummary({command}:{command:Row}){try{const totals=refundTotals(command);return <><p>Original cash: <strong>{money(totals.cash)}</strong> · Original clearing: <strong>{money(totals.clearing)}</strong></p><Table rows={refundLines(command).map(line=>({...line,channel:line.cashExchangeId?'Cash':'Original clearing',evidence:line.externalReference??'Original drawer'}))} cols={[['channel','Channel'],['amountCentavos','Amount',true],['evidence','Evidence reference']]}/><p>{str(command.reason)}</p></>;}catch{return <p role="alert">Invalid refund projection. Do not proceed.</p>;}}
 
-function OrderDraftsPanel({c,cart,setCart,menu,onResumed}:{c:Context;cart:CartSelection[];setCart:(lines:CartSelection[])=>void;menu:Row[]|undefined;onResumed?:()=>void}){
- const drafts=useRead<Row[]>(c,'erp','order-drafts?state=Parked&limit=50&offset=0','menu.read',true,'sales');
+function OrderDraftsPanel({c,cart,menu}:{c:Context;cart:CartSelection[];menu:Row[]|undefined}){
+ const [offset,setOffset]=useState(0);
+ const drafts=useRead<Row[]>(c,'erp','order-drafts?state=Parked&limit=50&offset='+offset,'menu.read',true,'sales');
  const draftTables=useErpPages(c,'cafe-tables','menu.read',rowId('tableId'),true,'sales');
  const [ch,setCh]=useState('DineIn'),[table,setTable]=useState(''),[notes,setNotes]=useState('');
  if(!qualification||!c.grant('sales','menu.read'))return null;
- return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation. Splitting currently requires one authoritative dining-table association; unassigned drafts cannot be split by the current server contract.</p><Freshness q={drafts}/><MoreRecords label="Dining tables" q={draftTables} busy={c.busy}/>{c.grant('sales','confirm-cart')&&cart.length>0&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
- {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel),notes:typeof r.notes==='string'?r.notes.replace(/Split from ([a-f0-9-]{36})/gi,(_,v:string)=>'Split from parked order '+shortCode(v,'#')):r.notes}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><DraftSplit c={c} row={r} available={original=>drafts.current&&!drafts.error&&!!drafts.data?.some(x=>x.draftId===original.draftId&&x.version===original.version)} tables={draftTables.data??[]} tablesReady={draftTables.current&&!draftTables.error&&!draftTables.more} lineName={line=>str(menu?.find(m=>m.variantId===line.variantId)?.description??'Menu item')}/><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});setCart(restored);c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Resumed'}));onResumed?.();}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
+ return <Panel title="Parked order drafts"><p className="muted">Park an active cart for Counter, Dine-in or Takeout without reserving stock or creating an order. Resuming loads lines back into your cart for explicit confirmation. Splitting currently requires one authoritative dining-table association; unassigned drafts cannot be split by the current server contract.</p><Freshness q={drafts}/>
+ <div className="action-row">
+ {offset>0&&<Btn disabled={c.busy} onClick={()=>setOffset(offset-50)}>Previous parked orders</Btn>}
+ {drafts.data?.length===50&&<Btn disabled={c.busy||!drafts.current||!!drafts.error} onClick={()=>setOffset(offset+50)}>Next parked orders</Btn>}
+ </div>
+ {cart.length>0&&<p>Finish or clear your current cart before resuming another order.</p>}
+ <MoreRecords label="Dining tables" q={draftTables} busy={c.busy}/>{c.grant('sales','confirm-cart')&&cart.length>0&&<div className="form-stack"><div className="form-stack form-grid-2"><label>Order channel<select aria-label="Order channel" value={ch} onChange={e=>setCh(e.target.value)}><option value="Counter">Counter</option><option value="DineIn">Dine-in</option><option value="Takeout">Takeout</option></select></label><Input label="Table label (optional)" value={table} set={setTable}/></div><Input label="Order notes (optional)" value={notes} set={setNotes}/><Btn disabled={c.busy||!cart.length} onClick={()=>c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:ch,tableLabel:table.trim()||null,notes:notes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}))}>Park current cart</Btn></div>}
+ {drafts.data?drafts.data.length>0?<Table rows={drafts.data.map(r=>({...r,channelLabel:humanActionName(r.channel),notes:typeof r.notes==='string'?r.notes.replace(/Split from ([a-f0-9-]{36})/gi,(_,v:string)=>'Split from parked order '+shortCode(v,'#')):r.notes}))} cols={[['channelLabel','Channel'],['tableLabel','Table'],['notes','Notes']]} action={c.grant('sales','confirm-cart')?r=><div className="action-row"><DraftSplit c={c} row={r} available={original=>(original.lines as Row[]).every(l=>menu?.some(m=>m.variantId===l.variantId&&m.revisionId===l.revision))&&drafts.current&&!drafts.error&&!!drafts.data?.some(x=>x.draftId===original.draftId&&x.version===original.version)} tables={draftTables.data??[]} tablesReady={draftTables.current&&!draftTables.error&&!draftTables.more} lineName={line=>str(menu?.find(m=>m.variantId===line.variantId&&m.revisionId===line.revision)?.description??'Unavailable item')}/><button type="button" className="secondary compact-btn" disabled={c.busy||!!cart.length||!drafts.current||!!drafts.error} onClick={()=>{const raw=Array.isArray(r.lines)?r.lines as Row[]:[];const restored:CartSelection[]=raw.map(x=>{const m=menu?.find(v=>v.variantId===x.variantId);return{variantId:id(x.variantId),revision:id(x.revision),description:str(m?.description??x.variantId),quantity:version(x.quantity),unitCentavos:typeof m?.unitCentavos==='number'?m.unitCentavos:null,...(typeof x.modifierRevisionId==='string'?{modifierRevisionId:id(x.modifierRevisionId),modifiers:Array.isArray(x.modifiers)?x.modifiers as ModifierPick[]:undefined}:{})};});
+ void c.run(()=>{
+  const draftId=id(r.draftId),expectedVersion=version(r.version);
+  if(!restored.length||!restored.every(validCart)||!store(c.scope+'/awaiting-resume',{draftId,version:expectedVersion+1,lines:restored}))
+   throw Error('Cannot retain this parked order safely. Refresh and check browser storage.');
+  return erp('order-draft-close',{draftId,expectedVersion,nextState:'Resumed'});
+ });}}>Resume into cart</button><button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>c.run(()=>erp('order-draft-close',{draftId:id(r.draftId),expectedVersion:version(r.version),nextState:'Cancelled'}),{title:'Cancel parked draft',critical:true,confirmTitle:'Cancel this parked order draft?',confirmBody:'Removes the parked draft cleanly. No stock was reserved.',confirmLabel:'Cancel draft',confirmTone:'danger'})} >Cancel draft</button></div>:undefined}/>:<EmptyState title="No parked drafts" message="Park an order from Counter when a customer needs more time to decide."/>:<Loading q={drafts}/>}</Panel>;
 }
 
 export function Cashier(c:Context){
@@ -401,6 +414,17 @@ export function Cashier(c:Context){
  const defaultPosTab=settledShift==='none'||settledShift==='Counted'?'shift':'sell';
  const posTab=posTabOverride??defaultPosTab;
  const setPosTab=(next:string)=>setPosTabOverride(next);
+ // Both first delivery and exact recheck pass through the confirmed receipt.
+ useEffect(()=>{
+  const result=c.last?.result;
+  if(result?.state!=='Resumed')return;
+  const saved=restore(c.scope+'/awaiting-resume') as Row|null;
+  if(!saved||saved.draftId!==result.draftId||saved.version!==result.version||!Array.isArray(saved.lines)||!saved.lines.every(validCart))return;
+  if(cart.length){setCartError('Finish the current cart before loading the resumed order.');return;}
+  store(c.scope+'/awaiting-resume',null);
+  setCart(saved.lines);setSaleId('');setReceiptWizardSaleId('');setPosTabOverride('sell');
+ },[c.last,c.scope,cart.length]);
+
 
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);
@@ -1259,7 +1283,7 @@ export function Cashier(c:Context){
      />
     ):<EmptyState title="No unpaid orders open" message="All confirmed orders in this shift are either paid, handed off, or cancelled."/>:<Loading q={orders}/>}
    </Panel>
-   <OrderDraftsPanel c={c} cart={cart} setCart={setCart} menu={menu.data} onResumed={()=>{setSaleId('');setReceiptWizardSaleId('');setPosTab('sell');}}/>
+   <OrderDraftsPanel c={c} cart={cart} menu={menu.data}/>
   </div>
  );
 

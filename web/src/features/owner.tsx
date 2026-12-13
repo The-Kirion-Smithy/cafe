@@ -1,3 +1,4 @@
+import {PolicyReview} from './policy-review';
 import {CustodyGovernance} from './custody-governance';
 import {CreditPreparationEvidence} from './credit-preparation';
 import {operational,businessEnabled as qualification} from '../qualification-mode';
@@ -64,10 +65,8 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
  const [tmId,setTmId]=useState(''),[tmRev,setTmRev]=useState<string|null>(null),[tmCode,setTmCode]=useState(''),[tmName,setTmName]=useState(''),[tmAcc,setTmAcc]=useState(''),[tmReqRef,setTmReqRef]=useState(true),[tmEnabled,setTmEnabled]=useState(true);
  const [adjDoc,setAdjDoc]=useState(''),[adjKind,setAdjKind]=useState('BadDebtWriteOff'),[adjOff,setAdjOff]=useState(''),[adjAmt,setAdjAmt]=useState(''),[adjReason,setAdjReason]=useState('');
  const [allocParty,setAllocParty]=useState(''),[allocKind,setAllocKind]=useState<'AR'|'AP'>('AR'),[allocAmt,setAllocAmt]=useState(''),[allocRef,setAllocRef]=useState(''),[allocReason,setAllocReason]=useState('Oldest-first assisted allocation');
- const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer'),[termLimit,setTermLimit]=useState('5000.00'),[termDays,setTermDays]=useState('7'),[termGrace,setTermGrace]=useState('2'),[termBlock,setTermBlock]=useState(true);
- const currentTerms=useRead<Row[]>(c,'erp',drawer==='terms'&&termParty?'party-credit-terms?partyId='+encodeURIComponent(termParty):'','finance_read');
- const termNumbersValid=/^\d{1,12}(?:\.\d{1,2})?$/.test(termLimit.trim())&&/^\d+$/.test(termDays.trim())&&Number(termDays)<=365&&/^\d+$/.test(termGrace.trim())&&Number(termGrace)<=90;
- const termPrior=currentTerms.data?.find(r=>r.partyId===termParty&&r.role===termRole);
+ const [termParty,setTermParty]=useState(''),[termRole,setTermRole]=useState<'Customer'|'Supplier'>('Customer');
+ const termTarget=parties.data?.find(p=>p.partyId===termParty);
  const [mYear,setMYear]=useState(String(now.getFullYear())),[mMonth,setMMonth]=useState(String(now.getMonth()+1)),[closePeriodId,setClosePeriodId]=useState(''),[closeReason,setCloseReason]=useState('');
  const [tblLabel,setTblLabel]=useState(''),[tblSeats,setTblSeats]=useState('4');
  const [xferFrom,setXferFrom]=useState(''),[xferTo,setXferTo]=useState(''),[xferReason,setXferReason]=useState('Guests relocated to larger table');
@@ -293,11 +292,7 @@ export function MerchantSettlementAndGovernancePanel(c:Context&{section:OwnerFin
    <div className="form-stack">
     <label>Role<select aria-label="Credit terms role" value={termRole} onChange={e=>setTermRole(e.target.value as 'Customer'|'Supplier')}><option value="Customer">Customer</option><option value="Supplier">Supplier</option></select></label>
     <label>Party<select aria-label="Credit terms party" value={termParty} onChange={e=>setTermParty(e.target.value)}><option value="">Select party…</option>{(parties.data??[]).map(p=><option key={str(p.partyId)} value={str(p.partyId)}>{str(p.name)}</option>)}</select></label>
-    <Freshness q={currentTerms}/>{!c.grant('erp','finance_read')&&<p role="status">Financial read access is required to verify existing credit terms before publishing.</p>}<Input label="Credit limit (PHP)" value={termLimit} set={setTermLimit}/>
-    <Input label="Payment term days" value={termDays} set={setTermDays}/>
-    <Input label="Grace days" value={termGrace} set={setTermGrace}/>
-    <p>Enter an explicit nonnegative credit limit, whole payment days (0–365) and grace days (0–90). Blank, negative, fractional-day or malformed values cannot be published.</p><CheckCard label="Block new credit when past grace" checked={termBlock} onChange={setTermBlock}/>
-    <Btn disabled={c.busy||!termParty||!currentTerms.current||!!currentTerms.error||!termNumbersValid} onClick={()=>{const revisionId=uid();void c.run(()=>erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(termParty),expectedRevisionId:termPrior?id(termPrior.revisionId):null,role:termRole,creditLimitCentavos:cents(termLimit.trim()),paymentTermsDays:Number(termDays),gracePeriodDays:Number(termGrace),blockOnOverdue:termBlock,enabled:true,reason:'Updated via operator workspace'}),{title:'Publish party credit terms',onSuccess:()=>setDrawer('')});}}>Publish credit terms</Btn>
+    {drawer==='terms'&&termTarget&&parties.current&&!parties.error&&<TermsRead key={JSON.stringify([c.sessionReadIdentity,termParty,termRole])} c={c} party={termTarget} role={termRole} done={()=>setDrawer('')}/>}
    </div>
   </Dialog>
 
@@ -873,4 +868,46 @@ export function Owner(c:Context){
    )}
   </div>
  );
+}
+
+type TermsProps={c:Context;party:Row;role:string;done:()=>void};
+function TermsRead(props:TermsProps){
+ const {c,party,role}=props;
+ const path='party-credit-terms?partyId='+id(party.partyId);
+ const q=useRead<Row[]>(c,'erp',path,'finance_read',true);
+ if(!q.allowed)return <p role="status">Financial read access is required to verify existing credit terms before publishing.</p>;
+ if(q.error)return <p role="alert">Credit terms unavailable. Refresh and review the original terms before publishing.</p>;
+ if(!q.current||!Array.isArray(q.data))return <p role="status">Checking current credit terms…</p>;
+ return <TermsEditor {...props} path={path} policy={q.data.find(r=>r.partyId===party.partyId&&r.role===role)}/>;
+}
+
+function TermsEditor({c,party,role,done,path,policy}:TermsProps&{path:string;policy?:Row}){
+ const [prior]=useState(policy);
+ const [limit,setLimit]=useState(prior?(Number(prior.creditLimitCentavos)/100).toFixed(2):'');
+ const [days,setDays]=useState(prior?str(prior.paymentTermsDays):'');
+ const [grace,setGrace]=useState(prior?str(prior.gracePeriodDays):'');
+ const [block,setBlock]=useState(prior?.blockOnOverdue!==false),[enabled,setEnabled]=useState(prior?.enabled===true);
+ const [reason,setReason]=useState('');
+ const valid=/^\d{1,12}(?:\.\d{1,2})?$/.test(limit.trim())&&/^\d+$/.test(days.trim())&&Number(days)<=365&&/^\d+$/.test(grace.trim())&&Number(grace)<=90;
+ const values={creditLimitCentavos:valid?cents(limit.trim()):null,paymentTermsDays:Number(days),gracePeriodDays:Number(grace),blockOnOverdue:block,enabled};
+ const changed=!prior||Object.entries(values).some(([key,value])=>prior[key]!==value);
+ const describe=(r:Row)=>[r.enabled?'enabled':'disabled',money(r.creditLimitCentavos)+' limit',str(r.paymentTermsDays)+' payment days',str(r.gracePeriodDays)+' grace days',r.blockOnOverdue?'block overdue credit':'no overdue block'].join(', ');
+ const before=prior?describe(prior)+' — '+str(prior.reason):'No published terms for this role';
+ const matches=(row?:Row)=>JSON.stringify(row)===JSON.stringify(prior);
+ return <>
+ <p>{before}</p>
+ <Input label="Credit limit (PHP)" value={limit} set={setLimit}/>
+ <Input label="Payment term days" value={days} set={setDays}/>
+ <Input label="Grace days" value={grace} set={setGrace}/>
+ <p>Enter a nonnegative limit, whole payment days (0–365) and grace days (0–90). Zero is allowed.</p>
+ <CheckCard label="Block new credit when past grace" checked={block} onChange={setBlock}/>
+ <CheckCard label="Enable credit terms" checked={enabled} onChange={setEnabled}/>
+ <Input label="Credit terms reason" value={reason} set={setReason}/>
+ {!changed&&<p>Change at least one setting to publish a new policy.</p>}
+ <PolicyReview c={c} current={matches(policy)} verify={async()=>matches((await read<Row[]>(c.branch,'erp',path)).find(r=>r.partyId===party.partyId&&r.role===role))}
+ valid={valid&&changed&&!!reason.trim()&&reason.trim().length<=160}
+ make={()=>{const revisionId=uid();return erp('party-credit-terms',{sourceId:revisionId,revisionId,partyId:id(party.partyId),expectedRevisionId:prior?id(prior.revisionId):null,role,...values,reason:reason.trim()});}}
+ title="Publish party credit terms" review="Publish credit terms" confirm="Confirm credit terms" done={done}
+ body={str(party.name)+' · '+role+'. From '+before+' to '+describe(values)+' — '+reason.trim()+'. Disabled terms do not enforce these limits.'}/>
+ </>;
 }
