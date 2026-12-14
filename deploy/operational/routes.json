@@ -653,6 +653,14 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-custody-review",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-drop-queue",
       "admitted": true,
       "feature": "sales",
@@ -756,6 +764,28 @@
       "feature": "erp",
       "action": "approve_finance",
       "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-proposal",
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-proposals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -940,6 +970,20 @@
       "feature": "sales",
       "action": "approve-cash-operation",
       "scope": "named-independent-manager"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-approvals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -1880,6 +1924,14 @@
     {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-float-policy",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-eligible-cashiers",
       "admitted": true,
       "feature": "sales",
       "action": "approve-cash-operation",
@@ -3618,6 +3670,22 @@
       "feature": "sales",
       "action": "exchange-cancel",
       "scope": "paired-terminal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/exchange-cancel-approvals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "exchange-cancel",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/exchange-cancel-candidates",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-exchange-cancel",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",

@@ -54,6 +54,47 @@ public static class CartProjections
    return Results.Json(result);
   },ct));
 
+  s.MapGet("/exchange-cancel-candidates",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"approve-exchange-cancel",(w,t)=>OperatorProjections.Query(w,$"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT e.exchange_id AS "exchangeId",e.sale_id AS "saleId",e.shift_id AS "shiftId",
+      s.version AS "shiftVersion",s.custody_epoch AS "custodyEpoch",s.cashier_id AS "cashierId",
+      u."DisplayName" AS "cashierName",e.kind,e.received_centavos AS "receivedCentavos",
+      e.change_centavos AS "changeCentavos",e.applied_centavos AS "appliedCentavos",
+      e.created_at AS "createdAt",o.version AS "saleVersion"
+    FROM sales_exchange e JOIN sales_shift s USING(branch_id,shift_id)
+    JOIN sales_order o ON o.branch_id=e.branch_id AND o.sale_id=e.sale_id
+    JOIN named_users u ON u."Id"=s.cashier_id
+    WHERE e.branch_id={branchId} AND e.state='Pending' AND s.state='Open'
+      AND e.custody_epoch=s.custody_epoch AND s.cashier_id<>{w.Scope.ActorId}
+    ORDER BY e.created_at,e.exchange_id LIMIT 100) q
+    """,t),ct));
+
+  s.MapGet("/exchange-cancel-approvals",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"exchange-cancel",async(w,t)=>{
+   var terminal=await OperatorProjections.Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   var raw=await w.Db.Database.SqlQuery<string>($"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT a.approval_id AS "approvalId",v.shift_id AS "shiftId",v.sale_id AS "saleId",
+      v.exchange_id AS "exchangeId",v.shift_version AS "shiftVersion",v.custody_epoch AS "custodyEpoch",
+      v.certification,v.evidence_reference AS "evidenceReference",v.reason,
+      a.expires_at AS "expiresAt",a.approved_session_id AS "managerSessionId"
+    FROM sales_approval a JOIN sales_exchange_cancel_evidence v USING(branch_id,approval_id)
+    JOIN sales_shift s ON s.branch_id=v.branch_id AND s.shift_id=v.shift_id
+    JOIN sales_exchange e ON e.branch_id=v.branch_id AND e.exchange_id=v.exchange_id
+    WHERE a.branch_id={branchId} AND a.action='exchange-cancel' AND a.requested_by={w.Scope.ActorId}
+      AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value} AND s.state='Open'
+      AND s.version=v.shift_version AND s.custody_epoch=v.custody_epoch AND e.state='Pending'
+      AND a.consumed_at IS NULL AND a.expires_at>now()
+    ORDER BY a.expires_at DESC,a.approval_id LIMIT 100) q
+    """).SingleAsync(t);
+   var result=new List<Dictionary<string,JsonElement>>();
+   foreach(var row in JsonSerializer.Deserialize<List<Dictionary<string,JsonElement>>>(raw)??[])
+   {
+    if(await a.RequireAsync(row["managerSessionId"].GetGuid(),branchId,"sales","approve-exchange-cancel",t) is null)continue;
+    row.Remove("managerSessionId");result.Add(row);
+   }
+   return Results.Json(result);
+  },ct));
+
   s.MapGet("/void-candidates",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>OperatorProjections.Read(branchId,h,a,tx,"approve_void",(w,t)=>OperatorProjections.Query(w,$"""
    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
    (SELECT o.sale_id AS "saleId",o.version AS "saleVersion",o.shift_id AS "shiftId",s.cashier_id AS "cashierId",u."DisplayName" AS "cashierName",

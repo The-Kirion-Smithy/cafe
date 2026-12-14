@@ -6,15 +6,63 @@ public sealed record PublishClosingDispositionPolicy(Guid SourceId,Guid Revision
 public sealed record ClosingDispositionPolicyRow(Guid DrawerId,Guid RevisionId,string Mode,bool Enabled,string Reason,long RetainedFloatCentavos=0);
 public sealed record AcknowledgeDropRecipient(Guid SourceId,Guid AckId,Guid ShiftId,long CountVersion,Guid OperationId,string EvidenceReference);
 public sealed record ClosingDropRow(Guid ShiftId,long CountVersion,Guid OperationId,Guid CashierId,long AmountCentavos,bool Acknowledged);
-public sealed record VerifyNextShiftTransfer(Guid SourceId,Guid TransferId,Guid ShiftId,long CountVersion,string EvidenceReference);
-public sealed record RecordClosingTreasuryDeposit(Guid SourceId,Guid DepositId,Guid ShiftId,long CountVersion,string TreasuryReference);
+public sealed record VerifyNextShiftTransfer(Guid SourceId,Guid TransferId,Guid ShiftId,long CountVersion,string EvidenceReference,Guid PolicyRevisionId,long ExpectedCountedCentavos);
+public sealed record RecordClosingTreasuryDeposit(Guid SourceId,Guid DepositId,Guid ShiftId,long CountVersion,string TreasuryReference,Guid PolicyRevisionId,long ExpectedAcknowledgedDropCentavos);
+public sealed record ClosingCustodyReviewRow(Guid ShiftId,long CountVersion,Guid DrawerId,Guid CashierId,string? RegisterLabel,
+    long CountedCentavos,long ExpectedCentavos,Guid PolicyRevisionId,string Mode,Guid? DiscrepancyPolicyRevisionId,
+    long AppliedDropCentavos,long AcknowledgedDropCentavos,long UnacknowledgedDropCount,Guid? TransferId,Guid? DepositId);
 public sealed record PublishDiscrepancyPolicy(Guid SourceId,Guid RevisionId,Guid? ExpectedRevisionId,long MinorThresholdCentavos,long InvestigationThresholdCentavos,bool Enabled,string Reason);
 public sealed record DiscrepancyPolicyRow(Guid RevisionId,long MinorThresholdCentavos,long InvestigationThresholdCentavos,bool Enabled,string Reason);
-public sealed record RecordDiscrepancyInvestigation(Guid SourceId,Guid InvestigationId,Guid ShiftId,long CountVersion,string RootCause,string Findings);
+public sealed record RecordDiscrepancyInvestigation(Guid SourceId,Guid InvestigationId,Guid ShiftId,long CountVersion,string RootCause,string Findings,Guid DiscrepancyPolicyRevisionId);
 public sealed record DiscrepancyInvestigationRow(Guid InvestigationId,Guid ShiftId,long CountVersion,long VarianceCentavos,string RootCause,string Findings,Guid InvestigatedBy,DateTimeOffset CreatedAt);
 
 public sealed partial class SalesTransactions
 {
+    public Task<List<ClosingCustodyReviewRow>> ClosingCustodyReviewAsync(PlatformWork w,CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if(w.Scope.Feature!="sales"||w.Scope.Action!="approve-cash-operation")throw new UnauthorizedAccessException();
+        return new Sql(w,ct).Read("""
+            SELECT sh.shift_id,c.count_version,sh.drawer_id,sh.cashier_id,r.label,c.actual_centavos,c.expected_centavos,
+              p.revision_id,p.mode,dp.revision_id,COALESCE(d.applied,0),COALESCE(d.acknowledged,0),COALESCE(d.unacknowledged,0),
+              tr.transfer_id,td.deposit_id
+            FROM sales_shift sh
+            JOIN sales_count c ON c.branch_id=sh.branch_id AND c.shift_id=sh.shift_id AND c.count_version=sh.version
+            JOIN sales_register r ON r.branch_id=sh.branch_id AND r.drawer_id=sh.drawer_id
+            JOIN sales_closing_disposition_policy p ON p.branch_id=sh.branch_id AND p.drawer_id=sh.drawer_id AND p.enabled
+              AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
+            LEFT JOIN sales_discrepancy_policy dp ON dp.branch_id=sh.branch_id
+              AND NOT EXISTS(SELECT 1 FROM sales_discrepancy_policy n WHERE n.branch_id=dp.branch_id AND n.prior_revision_id=dp.revision_id)
+            LEFT JOIN LATERAL (
+              SELECT COALESCE(sum(o.amount_centavos),0)::bigint AS applied,
+                COALESCE(sum(CASE WHEN a.count_version=c.count_version AND a.amount_centavos=o.amount_centavos THEN a.amount_centavos ELSE 0 END),0)::bigint AS acknowledged,
+                count(*) FILTER (WHERE a.ack_id IS NULL OR a.count_version<>c.count_version OR a.amount_centavos<>o.amount_centavos) AS unacknowledged
+              FROM sales_drawer_operation o
+              LEFT JOIN sales_drop_recipient_ack a ON a.branch_id=o.branch_id AND a.operation_id=o.operation_id
+              WHERE o.branch_id=sh.branch_id AND o.shift_id=sh.shift_id AND o.kind='Drop' AND o.state='Applied'
+            ) d ON true
+            LEFT JOIN sales_shift_cash_transfer tr ON tr.branch_id=sh.branch_id AND tr.from_shift_id=sh.shift_id
+            LEFT JOIN sales_closing_treasury_deposit td ON td.branch_id=sh.branch_id AND td.shift_id=sh.shift_id
+            WHERE sh.branch_id=@b AND sh.state='Counted' AND sh.cashier_id<>@actor
+            ORDER BY sh.opened_at,sh.shift_id LIMIT 100
+            """,x=>new ClosingCustodyReviewRow(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2),x.GetGuid(3),
+                x.IsDBNull(4)?null:x.GetString(4),x.GetInt64(5),x.GetInt64(6),x.GetGuid(7),x.GetString(8),
+                x.IsDBNull(9)?null:x.GetGuid(9),x.GetInt64(10),x.GetInt64(11),x.GetInt64(12),
+                x.IsDBNull(13)?null:x.GetGuid(13),x.IsDBNull(14)?null:x.GetGuid(14)),("actor",w.Scope.ActorId));
+    }
+
+    private static async Task<long> RequireAcknowledgedDrops(Sql s,Shift shift,long countVersion)
+    {
+        var drops=await s.One("""
+            SELECT COALESCE(sum(o.amount_centavos),0)::bigint,
+              count(*) FILTER (WHERE a.ack_id IS NULL OR a.count_version<>@version OR a.amount_centavos<>o.amount_centavos)
+            FROM sales_drawer_operation o
+            LEFT JOIN sales_drop_recipient_ack a ON a.branch_id=o.branch_id AND a.operation_id=o.operation_id
+            WHERE o.branch_id=@b AND o.shift_id=@shift AND o.kind='Drop' AND o.state='Applied'
+            """,x=>(Total:x.GetInt64(0),Unacknowledged:x.GetInt64(1)),("shift",shift.Id),("version",countVersion));
+        Must(drops.Unacknowledged==0,"Applied cash drop lacks matching independent recipient evidence");
+        return drops.Total;
+    }
     public Task<MutationOutcome> PublishClosingDispositionPolicyAsync(BranchScope scope,SalesRequest r,PublishClosingDispositionPolicy c,CancellationToken ct=default)=>
         RunExpense(scope,r,"approve-cash-operation","closing-disposition-policy",c.RevisionId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.RevisionId,"Source-bound closing policy required");
@@ -76,9 +124,10 @@ public sealed partial class SalesTransactions
             Must(c.SourceId==r.SourceId&&c.SourceId==c.TransferId,"Source-bound next-shift transfer verification required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
             Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
-            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.enabled AND p.mode='NextShiftTransfer' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer)),"Enabled NextShiftTransfer closing policy required");
+            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.revision_id=@revision AND p.enabled AND p.mode='NextShiftTransfer' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer),("revision",Id(c.PolicyRevisionId))),"Reviewed current NextShiftTransfer policy required");
             var count=await CountBy(s,sh);
-            Must(count.Actual>0,"Positive counted cash required for next-shift transfer");
+            Must(count.Actual>0&&count.Actual==c.ExpectedCountedCentavos,"Reviewed positive counted cash required for next-shift transfer");
+            await RequireAcknowledgedDrops(s,sh,count.Version);
             await s.Change("INSERT INTO sales_shift_cash_transfer(branch_id,transfer_id,from_shift_id,from_count_version,drawer_id,amount_centavos,handed_over_by,verified_by,evidence_reference) VALUES(@b,@tid,@shift,@ver,@drawer,@amt,@cashier,@actor,@ref)",
                 ("tid",c.TransferId),("shift",sh.Id),("ver",count.Version),("drawer",sh.Drawer),("amt",count.Actual),("cashier",sh.Cashier),("actor",s.Actor),("ref",Bounded(c.EvidenceReference,160)));
             return new{c.TransferId,sh.Id,amountCentavos=count.Actual};
@@ -89,9 +138,9 @@ public sealed partial class SalesTransactions
             Must(c.SourceId==r.SourceId&&c.SourceId==c.DepositId,"Source-bound treasury deposit verification required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
             Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
-            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.enabled AND p.mode='TreasuryDeposit' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer)),"Enabled TreasuryDeposit closing policy required");
-            var dropTotal=await s.One("SELECT COALESCE(sum(o.amount_centavos),0)::bigint FROM sales_drawer_operation o WHERE o.branch_id=@b AND o.shift_id=@shift AND o.kind='Drop' AND o.state='Applied'",x=>x.GetInt64(0),("shift",sh.Id));
-            Must(dropTotal>0,"Applied cash drops required for treasury deposit verification");
+            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.revision_id=@revision AND p.enabled AND p.mode='TreasuryDeposit' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer),("revision",Id(c.PolicyRevisionId))),"Reviewed current TreasuryDeposit policy required");
+            var dropTotal=await RequireAcknowledgedDrops(s,sh,c.CountVersion);
+            Must(dropTotal>0&&dropTotal==c.ExpectedAcknowledgedDropCentavos,"Reviewed acknowledged cash drops required for treasury deposit verification");
             await s.Change("INSERT INTO sales_closing_treasury_deposit(branch_id,deposit_id,shift_id,count_version,amount_centavos,treasury_reference,verified_by) VALUES(@b,@id,@shift,@ver,@amt,@ref,@actor)",
                 ("id",c.DepositId),("shift",sh.Id),("ver",c.CountVersion),("amt",dropTotal),("ref",Bounded(c.TreasuryReference,160)),("actor",s.Actor));
             return new{c.DepositId,sh.Id,amountCentavos=dropTotal};
@@ -120,6 +169,7 @@ public sealed partial class SalesTransactions
             Must(c.SourceId==r.SourceId&&c.SourceId==c.InvestigationId,"Source-bound discrepancy investigation required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
             Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
+            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_discrepancy_policy p WHERE p.branch_id=@b AND p.revision_id=@revision AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_discrepancy_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("revision",Id(c.DiscrepancyPolicyRevisionId))),"Reviewed current discrepancy policy required");
             var count=await CountBy(s,sh);
             long variance=checked(count.Actual-count.Expected);
             Must(variance!=0,"No discrepancy to investigate on balanced shift");

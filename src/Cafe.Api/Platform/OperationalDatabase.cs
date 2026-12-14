@@ -11,8 +11,8 @@ public static class OperationalDatabase
 #if CAFE_OPERATIONAL_BUSINESS
   var expectedMigrations=db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
   var appliedMigrations=(await db.Database.GetAppliedMigrationsAsync(ct)).Order(StringComparer.Ordinal).ToArray();
-  if(expectedMigrations.Length!=61||!expectedMigrations.SequenceEqual(appliedMigrations))
-   throw new InvalidOperationException("Operational migration identities differ from the complete 61-migration source set.");
+  if(expectedMigrations.Length!=63||!expectedMigrations.SequenceEqual(appliedMigrations))
+   throw new InvalidOperationException("Operational migration identities differ from the complete 63-migration source set.");
   var safe=await db.Database.SqlQuery<bool>($"""
    SELECT (current_user='cafe_operational_runtime' AND session_user=current_user
     AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)

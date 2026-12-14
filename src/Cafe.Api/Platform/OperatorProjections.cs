@@ -71,16 +71,9 @@ public static class OperatorProjections
     """,t);
   },ct));
 
-  s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,$"""
-    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
-    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
-    FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
-    WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
-    AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
-    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
-    ORDER BY o.sale_id LIMIT 200) q
-    """,t),ct));
+  s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,KitchenQueueSql(branchId),t),ct));
+
+
 
   s.MapGet("/close-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"close-review",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
@@ -90,6 +83,23 @@ public static class OperatorProjections
     """,t),ct));
 
  }
+  public static FormattableString KitchenQueueSql(Guid branchId) => $"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
+    CASE WHEN (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
+      THEN 'ConfirmedPayment' ELSE 'AuthorizedCredit' END AS "preparationEvidence",
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
+    FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
+    WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
+    AND ((SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
+      OR EXISTS(SELECT 1 FROM sales_credit_prep_entitlement e
+        JOIN erp_open_document d ON d.branch_id=e.branch_id AND d.document_id=e.ar_document_id AND d.kind='AR'
+        WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id
+          AND e.authorized_amount_centavos=(o.bill_snapshot->>'total')::bigint
+            -(SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')))
+    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
+    ORDER BY o.sale_id LIMIT 200) q
+    """;
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  public static void Map(RouteGroupBuilder s)
  {

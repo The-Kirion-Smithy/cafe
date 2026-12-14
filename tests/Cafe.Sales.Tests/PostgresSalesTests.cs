@@ -303,8 +303,9 @@ public sealed partial class PostgresSalesTests
     public async Task NoExchangeSupervisorCancellation_ThenUnpaidVoid_AllowsClose()
     {
         await using var f=await Fixture.Create();await f.Open();await f.Confirm();await f.Intent();
-        var approval=Id();await f.Call("approve-exchange-cancel",(s,a)=>s.ApproveExchangeCancelAsync(a,Request(),new(f.ShiftId,f.SaleId,f.ExchangeId,approval,"No cash exchanged")),f.Manager);
-        await f.Call("exchange-cancel",(s,a)=>s.CancelExchangeAsync(a,Request(),new(f.At(2),f.SaleId,f.ExchangeId,approval,"No cash exchanged")));
+        var approval=Id();await f.Call("approve-exchange-cancel",(s,a)=>s.ApproveExchangeCancelAsync(a,Request(),new(f.ShiftId,f.SaleId,f.ExchangeId,approval,"No cash exchanged","NoExchangeOccurred","SHIFT-CASH-WITNESS-1")),f.Manager);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("exchange-cancel",(s,a)=>s.CancelExchangeAsync(a,Request(),new(f.At(2),f.SaleId,f.ExchangeId,approval,"No cash exchanged","CashReturned","SHIFT-CASH-WITNESS-1"))));
+        await f.Call("exchange-cancel",(s,a)=>s.CancelExchangeAsync(a,Request(),new(f.At(2),f.SaleId,f.ExchangeId,approval,"No cash exchanged","NoExchangeOccurred","SHIFT-CASH-WITNESS-1")));
         var unpaid=Id();await f.Call("approve_void",(s,a)=>s.ApproveVoidAsync(a,Request(),new(f.SaleId,1,Guid.Empty,unpaid,"Cancelled")),f.Manager);
         await f.Call("void-unpaid",(s,a)=>s.VoidUnpaidAsync(a,Request(),new(f.At(3),f.SaleId,1,unpaid,"Cancelled")));
         Assert.Equal("Cancelled",await f.Scalar<string>("SELECT state FROM sales_exchange WHERE branch_id=@b"));

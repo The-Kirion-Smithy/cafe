@@ -10,6 +10,33 @@ namespace Cafe.Sales.Tests;
 public sealed partial class PostgresSalesTests
 {
     [Fact]
+    public async Task Credit_preparation_proposal_is_nonposting_and_only_latest_customer_binding_is_discoverable()
+    {
+        await using var f = await Fixture.Create(); await f.Open();
+        var firstCustomer = Id(); var correctedCustomer = Id();
+        await f.Sql("INSERT INTO erp_party(branch_id,party_id,name,supplier,customer,active) VALUES(@b,@first,'First Customer',false,true,true),(@b,@second,'Corrected Customer',false,true,true)",
+            ("first", firstCustomer), ("second", correctedCustomer));
+        var sale = Id();
+        await f.Call("confirm", (s, a) => s.ConfirmAsync(a, Request(), new(f.At(1), sale, f.Variant, f.Revision, 1)));
+        var initial = Id();
+        await f.Call("confirm-cart", (s, a) => s.ProposeCreditPreparationAsync(a, new(initial, "initial-proposal"),
+            new(initial, initial, f.At(1), sale, 1, firstCustomer, null, "Initial customer selection")));
+        var rejected = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("confirm-cart", (s, a) => s.ProposeCreditPreparationAsync(a, new(rejected, "wrong-prior"),
+            new(rejected, rejected, f.At(1), sale, 1, correctedCustomer, null, "Incorrect predecessor"))));
+        var corrected = Id();
+        await f.Call("confirm-cart", (s, a) => s.ProposeCreditPreparationAsync(a, new(corrected, "corrected-proposal"),
+            new(corrected, corrected, f.At(1), sale, 1, correctedCustomer, initial, "Corrected customer before approval")));
+        var visible = await f.ReadWork("sales", "approve-cash-operation", (s, w, t) => s.CreditPrepProposalsAsync(w, t), f.Manager);
+        var latest = Assert.Single(visible);
+        Assert.Equal(corrected, latest.ProposalId);
+        Assert.Equal(correctedCustomer, latest.CustomerId);
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM erp_open_document WHERE branch_id=@b"));
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND posting_type='ar_invoice'"));
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM sales_tender WHERE branch_id=@b AND sale_id=@sale", ("sale", sale)));
+    }
+
+    [Fact]
     public async Task Scheduled_channel_pricing_and_governed_discounts_enforce_priority_compatibility_caps_and_approvals()
     {
         await using var f = await Fixture.Create(); await f.Open();
@@ -66,6 +93,15 @@ public sealed partial class PostgresSalesTests
         // Prio 1 QTY10 = 10% of 40000 = 4000 (net 36000); Prio 2 PROD10 = 1000 (net 35000); Prio 3 MGR25 = 2500 (net 32500); total discount 7500 <= 30% (12000) and <= 10000 cap!
         var discApp = Id();
         await f.Call("approve-cash-operation", (s, a) => s.ApproveDiscretionaryDiscountAsync(a, new(discApp, Id().ToString("N")), new(discApp, discApp, f.ShiftId, f.Cashier, 2500, "VIP recovery")), f.Manager);
+        var discovered = await f.ReadWork("sales", "approve-cash-operation", (s, w, t) => s.DiscountApprovalsAsync(w, null, t), f.Manager);
+        Assert.True(Assert.Single(discovered).CurrentApproverEligible);
+        await f.Sql("DELETE FROM branch_grants WHERE \"BranchId\"=@b AND \"ActorId\"=@manager AND \"Feature\"='sales' AND \"Action\"='approve-cash-operation'", ("manager", f.Manager));
+        var blockedSale = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("confirm-cart", (s, a) => s.ConfirmPricedCartAsync(a, new(blockedSale, Id().ToString("N")),
+            new(f.At(1), blockedSale, new[] { new CartLine(f.Variant, f.Revision, 2) }, "Counter", null, new[] { rQty, rProd, rDisc }, discApp))));
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM sales_order WHERE branch_id=@b AND sale_id=@sale", ("sale", blockedSale)));
+        await f.Sql("INSERT INTO branch_grants(\"Id\",\"ActorId\",\"BranchId\",\"Feature\",\"Action\") VALUES(@id,@manager,@b,'sales','approve-cash-operation')",
+            ("id", Id()), ("manager", f.Manager));
         var saleDisc = Id();
         var resDisc = await f.Call("confirm-cart", (s, a) => s.ConfirmPricedCartAsync(a, new(saleDisc, Id().ToString("N")), new(f.At(1), saleDisc, new[] { new CartLine(f.Variant, f.Revision, 2) }, "Counter", null, new[] { rQty, rProd, rDisc }, discApp)));
         Assert.Equal(32500L, JsonDocument.Parse(resDisc.Json).RootElement.GetProperty("totalCentavos").GetInt64());
@@ -88,8 +124,18 @@ public sealed partial class PostgresSalesTests
         var saleId = Id();
         await f.Call("confirm", (s, a) => s.ConfirmAsync(a, Request(), new(f.At(1), saleId, f.Variant, f.Revision, 1))); // total 10000
 
+        var proposalId = Id();
+        await f.Call("confirm-cart", (s, a) => s.ProposeCreditPreparationAsync(a, new(proposalId, "credit-proposal"),
+            new(proposalId, proposalId, f.At(1), saleId, 1, customer, null, "Corporate customer requested credit")));
+        var proposals = await f.ReadWork("sales", "approve-cash-operation", (s, w, t) => s.CreditPrepProposalsAsync(w, t), f.Manager);
+        var proposal = Assert.Single(proposals);
+        Assert.Equal(proposalId, proposal.ProposalId);
+        Assert.Equal(customer, proposal.CustomerId);
+        Assert.Equal(10000L, proposal.ProposedAmountCentavos);
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM erp_open_document WHERE branch_id=@b AND party_id=@customer", ("customer", customer)));
+
         // Default pay-before-prep: cannot authorize credit prep when policy absent/disabled
-        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(Id(), Id().ToString("N")), new(Id(), Id(), saleId, 1, customer, Id(), 1, "CR-001", "Corporate tab")), f.Manager));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(Id(), Id().ToString("N")), new(Id(), Id(), saleId, 1, customer, Id(), 1, "CR-001", "Corporate tab", proposalId)), f.Manager));
 
         // Publish enabled credit-prep policy (max per order 20000)
         var polId = Id();
@@ -97,10 +143,22 @@ public sealed partial class PostgresSalesTests
 
         // Authorize credit prep -> creates real AR open document + balanced ar_invoice journal + kitchen ticket, with ZERO sales_tender rows!
         var entId = Id(); var arDocId = Id();
-        await f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(entId, Id().ToString("N")), new(entId, entId, saleId, 1, customer, arDocId, 1, "CR-001", "Approved corporate account")), f.Manager);
+        await f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(entId, Id().ToString("N")), new(entId, entId, saleId, 1, customer, arDocId, 1, "CR-001", "Approved corporate account", proposalId)), f.Manager);
         Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM sales_tender WHERE branch_id=@b AND sale_id=@id", ("id", saleId)));
         Assert.Equal(10000L, await f.Scalar<long>("SELECT outstanding_centavos FROM erp_open_document WHERE branch_id=@b AND document_id=@doc AND kind='AR'", ("doc", arDocId)));
         Assert.Equal(1L, await f.Scalar<long>("SELECT count(*) FROM erp_journal WHERE branch_id=@b AND subject_id=@doc AND posting_type='ar_invoice'", ("doc", arDocId)));
+
+        await using (var queueDb = new Cafe.Api.Persistence.CafeDbContext(
+            new DbContextOptionsBuilder<Cafe.Api.Persistence.CafeDbContext>().UseNpgsql(f.ConnectionString).Options))
+        {
+            var queueJson = await queueDb.Database.SqlQuery<string>(OperatorProjections.KitchenQueueSql(f.Branch)).SingleAsync();
+            using var queue = JsonDocument.Parse(queueJson);
+            var ticket = Assert.Single(queue.RootElement.EnumerateArray());
+            Assert.Equal(saleId, ticket.GetProperty("saleId").GetGuid());
+            Assert.Equal("AuthorizedCredit", ticket.GetProperty("preparationEvidence").GetString());
+            var otherBranchJson = await queueDb.Database.SqlQuery<string>(OperatorProjections.KitchenQueueSql(Id())).SingleAsync();
+            Assert.Empty(JsonDocument.Parse(otherBranchJson).RootElement.EnumerateArray());
+        }
 
         // Kitchen acknowledges, prepares (consumes stock + posts COGS!), marks ready, and fulfills WITHOUT pretending credit is payment!
         var outboxId = await f.Scalar<Guid>("SELECT outbox_id FROM sales_ticket WHERE branch_id=@b AND sale_id=@id", ("id", saleId));
@@ -114,8 +172,11 @@ public sealed partial class PostgresSalesTests
         // Second credit order of 10000 exceeds customer's 15000 credit limit (10000 + 10000 = 20000 > 15000) -> REFUSED!
         var sale2 = Id();
         await f.Call("confirm", (s, a) => s.ConfirmAsync(a, Request(), new(f.At(1), sale2, f.Variant, f.Revision, 1)));
+        var proposal2 = Id();
+        await f.Call("confirm-cart", (s, a) => s.ProposeCreditPreparationAsync(a, new(proposal2, "credit-proposal-2"),
+            new(proposal2, proposal2, f.At(1), sale2, 1, customer, null, "Second corporate credit request")));
         var ent2 = Id();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(ent2, Id().ToString("N")), new(ent2, ent2, sale2, 1, customer, Id(), 1, "CR-002", "Exceeds limit")), f.Manager));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.AuthorizeCreditPreparationAsync(a, new(ent2, Id().ToString("N")), new(ent2, ent2, sale2, 1, customer, Id(), 1, "CR-002", "Exceeds limit", proposal2)), f.Manager));
     }
 }
 #endif

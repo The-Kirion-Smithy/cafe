@@ -118,6 +118,7 @@
     "sales_count",
     "sales_credit_prep_entitlement",
     "sales_credit_prep_policy",
+    "sales_credit_prep_proposal",
     "sales_daily_expense_handover",
     "sales_daily_expense_schedule",
     "sales_delivery",
@@ -136,6 +137,7 @@
     "sales_drawer_recovery_review",
     "sales_drop_recipient_ack",
     "sales_exchange",
+    "sales_exchange_cancel_evidence",
     "sales_expense_allowance",
     "sales_expense_category",
     "sales_expense_category_policy",
@@ -1348,6 +1350,7 @@
       "customer_id",
       "entitlement_id",
       "policy_revision_id",
+      "proposal_id",
       "reason",
       "requested_by",
       "sale_id",
@@ -1361,6 +1364,18 @@
       "prior_revision_id",
       "reason",
       "revision_id"
+    ],
+    "sales_credit_prep_proposal": [
+      "branch_id",
+      "customer_id",
+      "prior_proposal_id",
+      "proposal_id",
+      "proposed_amount_centavos",
+      "reason",
+      "requested_by",
+      "sale_id",
+      "sale_version",
+      "source_id"
     ],
     "sales_daily_expense_handover": [
       "actor",
@@ -1579,6 +1594,18 @@
       "shift_id",
       "state",
       "terminal_id"
+    ],
+    "sales_exchange_cancel_evidence": [
+      "approval_id",
+      "branch_id",
+      "certification",
+      "custody_epoch",
+      "evidence_reference",
+      "exchange_id",
+      "reason",
+      "sale_id",
+      "shift_id",
+      "shift_version"
     ],
     "sales_expense_allowance": [
       "actor",

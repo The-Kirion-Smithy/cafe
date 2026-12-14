@@ -184,11 +184,16 @@ public sealed partial class SalesTransactions
             Must(origTally.Count == splitTally.Count && origTally.All(kv => splitTally.TryGetValue(kv.Key, out var q) && q == kv.Value),
                 "Split bill lines must exactly equal parent draft quantities without loss or duplication");
 
-            // Mark parent draft Resumed (split closed) and clear table active_draft_id if pointing to parent
+            var linkedTables = await s.Read("SELECT table_id FROM sales_cafe_table WHERE branch_id=@b AND active_draft_id=@did FOR UPDATE",
+                x => x.GetGuid(0), ("did", c.ParentDraftId));
+            Must(linkedTables.Count <= 1, "Parent draft has ambiguous table association");
+
+            // Mark parent draft Resumed (split closed) and clear its actual table association, if present.
             await s.Change("UPDATE sales_order_draft SET state='Resumed', version=version+1, updated_by=@actor, updated_at=clock_timestamp() WHERE branch_id=@b AND draft_id=@id AND state='Parked' AND version=@v",
                 ("actor", s.Actor), ("id", c.ParentDraftId), ("v", c.ExpectedParentVersion));
-            await s.Change("UPDATE sales_cafe_table SET active_draft_id=NULL, version=version+1, updated_by=@actor, updated_at=clock_timestamp() WHERE branch_id=@b AND active_draft_id=@did",
-                ("actor", s.Actor), ("did", c.ParentDraftId));
+            if (linkedTables.Count == 1)
+                await s.Change("UPDATE sales_cafe_table SET active_draft_id=NULL, version=version+1, updated_by=@actor, updated_at=clock_timestamp() WHERE branch_id=@b AND table_id=@table AND active_draft_id=@did",
+                    ("actor", s.Actor), ("table", linkedTables[0]), ("did", c.ParentDraftId));
 
             int idx = 0;
             foreach (var part in parts)
