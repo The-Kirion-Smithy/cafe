@@ -37,6 +37,10 @@ public sealed record DiscountRuleRow(
 
 public sealed record ApproveDiscretionaryDiscount(
     Guid SourceId, Guid ApprovalId, Guid ShiftId, Guid RequestedBy, long MaxDiscountCentavos, string Reason);
+public sealed record DiscountApprovalRow(
+    Guid ApprovalId, Guid ShiftId, Guid RequestedBy, Guid ApprovedBy,
+    long MaxDiscountCentavos, string Reason, Guid? ConsumedSaleId,
+    DateTimeOffset CreatedAt, bool CurrentApproverEligible);
 
 public sealed record ConfirmPricedCart(
     Custody Custody, Guid SaleId, IReadOnlyList<CartLine> Lines, string Channel = "Counter",
@@ -49,9 +53,17 @@ public sealed record PublishCreditPrepPolicy(
     Guid SourceId, Guid RevisionId, Guid? ExpectedRevisionId, bool Enabled, long MaxOrderCreditCentavos, string Reason);
 public sealed record CreditPrepPolicyRow(Guid RevisionId, bool Enabled, long MaxOrderCreditCentavos, string Reason);
 
+public sealed record ProposeCreditPreparation(
+    Guid SourceId, Guid ProposalId, Custody Custody, Guid SaleId, long SaleVersion,
+    Guid CustomerId, Guid? PriorProposalId, string Reason);
+public sealed record CreditPrepProposalRow(
+    Guid ProposalId, Guid SaleId, long SaleVersion, Guid CustomerId, string CustomerName,
+    long ProposedAmountCentavos, Guid RequestedBy, string Reason, DateTimeOffset CreatedAt);
+
 public sealed record AuthorizeCreditPreparation(
     Guid SourceId, Guid EntitlementId, Guid SaleId, long SaleVersion, Guid CustomerId,
-    Guid ArDocumentId, long ExpectedCreditPolicyVersion, string Reference, string Reason);
+    Guid ArDocumentId, long ExpectedCreditPolicyVersion, string Reference, string Reason,
+    Guid? ProposalId = null);
 public sealed record CreditPrepEntitlementRow(
     Guid EntitlementId, Guid SaleId, Guid CustomerId, Guid PolicyRevisionId, Guid ArDocumentId,
     Guid ArJournalId, long AuthorizedAmountCentavos, Guid RequestedBy, Guid ApprovedBy, string Reason, DateTimeOffset CreatedAt);
@@ -202,6 +214,38 @@ public sealed partial class SalesTransactions
             return new { c.ApprovalId, c.ShiftId, c.MaxDiscountCentavos };
         }, ct);
 
+    public async Task<List<DiscountApprovalRow>> DiscountApprovalsAsync(PlatformWork w, Guid? terminalId, CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if (w.Scope.Feature != "sales" || w.Scope.Action is not ("shift.read" or "approve-cash-operation"))
+            throw new UnauthorizedAccessException();
+        if (w.Scope.Action == "shift.read" && terminalId is null) throw new UnauthorizedAccessException();
+        var rows = await new Sql(w, ct).Read("""
+            SELECT a.approval_id,a.shift_id,a.requested_by,a.approved_by,a.max_discount_centavos,a.reason,
+                   u.sale_id,a.created_at
+            FROM sales_discount_approval a
+            JOIN sales_shift sh ON sh.branch_id=a.branch_id AND sh.shift_id=a.shift_id
+            LEFT JOIN sales_discount_approval_use u ON u.branch_id=a.branch_id AND u.approval_id=a.approval_id
+            WHERE a.branch_id=@b AND
+              (@manager OR (a.requested_by=@actor AND sh.cashier_id=@actor AND sh.terminal_id=@terminal))
+            ORDER BY a.created_at DESC,a.approval_id LIMIT 100
+            """, x => (Id: x.GetGuid(0), Shift: x.GetGuid(1), Requester: x.GetGuid(2),
+                Approver: x.GetGuid(3), Max: x.GetInt64(4), Reason: x.GetString(5),
+                UsedSale: x.IsDBNull(6) ? (Guid?)null : x.GetGuid(6),
+                Created: new DateTimeOffset(x.GetDateTime(7), TimeSpan.Zero)),
+            ("manager", w.Scope.Action == "approve-cash-operation"), ("actor", w.Scope.ActorId), ("terminal", terminalId));
+        var result = new List<DiscountApprovalRow>(rows.Count);
+        foreach (var row in rows)
+        {
+            var eligible = await new Sql(w, ct).One("SELECT EXISTS(SELECT 1 FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@actor AND \"Enabled\")",
+                x => x.GetBoolean(0), ("actor", row.Approver))
+                && await IamPolicy.HasGrantAsync(w.Db, row.Approver, w.Scope.BranchId, "sales", "approve-cash-operation", ct);
+            result.Add(new(row.Id, row.Shift, row.Requester, row.Approver, row.Max, row.Reason,
+                row.UsedSale, row.Created, eligible));
+        }
+        return result;
+    }
+
     public Task<MutationOutcome> ConfirmPricedCartAsync(BranchScope scope, SalesRequest r, ConfirmPricedCart c, CancellationToken ct = default) =>
         Run(scope, r, "confirm-cart", c.SaleId, c, (w, s, t) => FreezePricedCart(w, s, r, c, t), ct);
 
@@ -329,12 +373,15 @@ public sealed partial class SalesTransactions
             if (needsApproval)
             {
                 Must(c.DiscountApprovalId is Guid appId && appId != Guid.Empty, "Independent manager approval required for discount");
-                var approvedMax = await s.One("""
-                    SELECT a.max_discount_centavos FROM sales_discount_approval a
+                var approval = await s.One("""
+                    SELECT a.max_discount_centavos,a.approved_by FROM sales_discount_approval a
                     LEFT JOIN sales_discount_approval_use u ON u.branch_id=a.branch_id AND u.approval_id=a.approval_id
                     WHERE a.branch_id=@b AND a.approval_id=@aid AND a.shift_id=@shift AND a.requested_by=@actor AND a.approved_by<>@actor AND u.approval_id IS NULL
-                    """, x => x.GetInt64(0), ("aid", c.DiscountApprovalId!.Value), ("shift", sh.Id), ("actor", s.Actor));
-                Must(approvalRequiredDiscount <= approvedMax, "Discount exceeds independently approved limit");
+                    """, x => (Max: x.GetInt64(0), Approver: x.GetGuid(1)), ("aid", c.DiscountApprovalId!.Value), ("shift", sh.Id), ("actor", s.Actor));
+                Must(await s.One("SELECT EXISTS(SELECT 1 FROM branch_members WHERE \"BranchId\"=@b AND \"ActorId\"=@actor AND \"Enabled\")", x => x.GetBoolean(0), ("actor", approval.Approver))
+                    && await IamPolicy.HasGrantAsync(w.Db, approval.Approver, s.Branch, "sales", "approve-cash-operation", t),
+                    "Discount approver no longer eligible");
+                Must(approvalRequiredDiscount <= approval.Max, "Discount exceeds independently approved limit");
             }
         }
 
@@ -382,6 +429,63 @@ public sealed partial class SalesTransactions
             x => new CreditPrepPolicyRow(x.GetGuid(0), x.GetBoolean(1), x.GetInt64(2), x.GetString(3)));
     }
 
+    public Task<MutationOutcome> ProposeCreditPreparationAsync(BranchScope scope, SalesRequest r, ProposeCreditPreparation c, CancellationToken ct = default) =>
+        Run(scope, r, "confirm-cart", c.ProposalId, c, async (w, s, t) =>
+        {
+            ExpenseRequestsEnabled();
+            Must(c.SourceId == r.SourceId && c.SourceId == c.ProposalId, "Source-bound credit preparation proposal required");
+            Id(c.SaleId); Id(c.CustomerId);
+            var sh = await Own(s, c.Custody);
+            await NoPending(s, sh.Id);
+            var o = await OrderBy(s, c.SaleId);
+            Must(o.Shift == sh.Id && o.State == "Confirmed" && o.Version == c.SaleVersion,
+                "Original confirmed order and version required");
+            var remaining = checked(o.Bill.Total - await PaidAmount(s, o.Id));
+            Must(remaining > 0, "Credit proposal requires unpaid order balance");
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_credit_prep_entitlement WHERE branch_id=@b AND sale_id=@sale)",
+                x => x.GetBoolean(0), ("sale", o.Id)), "Order already has credit preparation entitlement");
+            await s.One("SELECT party_id FROM erp_party WHERE branch_id=@b AND party_id=@customer AND customer AND active FOR SHARE",
+                x => x.GetGuid(0), ("customer", c.CustomerId));
+            var latest = await s.Read("""
+                SELECT p.proposal_id FROM sales_credit_prep_proposal p
+                WHERE p.branch_id=@b AND p.sale_id=@sale
+                  AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_proposal n WHERE n.branch_id=p.branch_id AND n.prior_proposal_id=p.proposal_id)
+                """, x => x.GetGuid(0), ("sale", o.Id));
+            Must(latest.Count <= 1 && (latest.Count == 0 ? c.PriorProposalId is null : c.PriorProposalId == latest[0]),
+                "Current credit proposal revision required");
+            await s.Change("""
+                INSERT INTO sales_credit_prep_proposal
+                  (branch_id,proposal_id,sale_id,sale_version,customer_id,proposed_amount_centavos,requested_by,prior_proposal_id,reason,source_id)
+                VALUES(@b,@proposal,@sale,@version,@customer,@amount,@actor,@prior,@reason,@source)
+                """, ("proposal", c.ProposalId), ("sale", o.Id), ("version", o.Version),
+                ("customer", c.CustomerId), ("amount", remaining), ("actor", s.Actor),
+                ("prior", c.PriorProposalId), ("reason", Bounded(c.Reason, 500)), ("source", c.SourceId));
+            return new { c.ProposalId, c.SaleId, c.SaleVersion, c.CustomerId, proposedAmountCentavos = remaining };
+        }, ct);
+
+    public Task<List<CreditPrepProposalRow>> CreditPrepProposalsAsync(PlatformWork w, CancellationToken ct)
+    {
+        ExpenseRequestsEnabled();
+        if (w.Scope.Feature != "sales" || w.Scope.Action is not ("shift.read" or "approve-cash-operation"))
+            throw new UnauthorizedAccessException();
+        return new Sql(w, ct).Read("""
+            SELECT p.proposal_id,p.sale_id,p.sale_version,p.customer_id,c.name,p.proposed_amount_centavos,
+                   p.requested_by,p.reason,p.created_at
+            FROM sales_credit_prep_proposal p
+            JOIN sales_order o ON o.branch_id=p.branch_id AND o.sale_id=p.sale_id
+            JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+            JOIN erp_party c ON c.branch_id=p.branch_id AND c.party_id=p.customer_id
+            WHERE p.branch_id=@b AND sh.state='Open' AND o.state='Confirmed' AND o.version=p.sale_version
+              AND (sh.cashier_id=@actor OR (@manager AND sh.cashier_id<>@actor))
+              AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_proposal n WHERE n.branch_id=p.branch_id AND n.prior_proposal_id=p.proposal_id)
+              AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_entitlement e WHERE e.branch_id=p.branch_id AND e.sale_id=p.sale_id)
+            ORDER BY p.created_at DESC,p.proposal_id LIMIT 100
+            """, x => new CreditPrepProposalRow(x.GetGuid(0), x.GetGuid(1), x.GetInt64(2), x.GetGuid(3),
+                x.GetString(4), x.GetInt64(5), x.GetGuid(6), x.GetString(7),
+                new DateTimeOffset(x.GetDateTime(8), TimeSpan.Zero)),
+            ("actor", w.Scope.ActorId), ("manager", w.Scope.Action == "approve-cash-operation"));
+    }
+
     public Task<MutationOutcome> AuthorizeCreditPreparationAsync(BranchScope scope, SalesRequest r, AuthorizeCreditPreparation c, CancellationToken ct = default) =>
         RunExpense(scope, r, "approve-cash-operation", "credit-prep-authorize", c.EntitlementId, c, async (w, s, t) =>
         {
@@ -396,6 +500,16 @@ public sealed partial class SalesTransactions
             await NoPending(s, sh.Id); await NoEvidencePending(s, o.Id);
             long remaining = checked(o.Bill.Total - await PaidAmount(s, o.Id));
             Must(remaining > 0, "Order already fully paid; credit entitlement unnecessary");
+            var proposal = await s.One("""
+                SELECT p.customer_id,p.sale_version,p.proposed_amount_centavos,p.requested_by
+                FROM sales_credit_prep_proposal p
+                WHERE p.branch_id=@b AND p.proposal_id=@proposal AND p.sale_id=@sale
+                  AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_proposal n WHERE n.branch_id=p.branch_id AND n.prior_proposal_id=p.proposal_id)
+                FOR SHARE OF p
+                """, x => (Customer: x.GetGuid(0), Version: x.GetInt64(1), Amount: x.GetInt64(2), Requester: x.GetGuid(3)),
+                ("proposal", Id(c.ProposalId ?? Guid.Empty)), ("sale", o.Id));
+            Must(proposal.Customer == c.CustomerId && proposal.Version == o.Version && proposal.Amount == remaining && proposal.Requester == sh.Cashier,
+                "Credit preparation proposal no longer matches original cashier, customer, amount or order version");
 
             var pol = await s.One("SELECT revision_id,enabled,max_order_credit_centavos FROM sales_credit_prep_policy p WHERE p.branch_id=@b AND NOT EXISTS(SELECT 1 FROM sales_credit_prep_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)",
                 x => (Rev: x.GetGuid(0), Enabled: x.GetBoolean(1), MaxOrder: x.GetInt64(2)));
@@ -463,8 +577,8 @@ public sealed partial class SalesTransactions
                 ("j", journalId), ("acc", arMap.Credit), ("amt", remaining));
             await s.Change("INSERT INTO erp_open_document(branch_id,document_id,party_id,kind,principal_centavos,outstanding_centavos,version,source_id,journal_id,business_date,created_at) VALUES(@b,@doc,@cust,'AR',@amt,@amt,0,@source,@j,@day,now())",
                 ("doc", c.ArDocumentId), ("cust", c.CustomerId), ("amt", remaining), ("source", c.SourceId), ("j", journalId), ("day", sh.Day));
-            await s.Change("INSERT INTO sales_credit_prep_entitlement(branch_id,entitlement_id,sale_id,customer_id,policy_revision_id,ar_document_id,ar_journal_id,authorized_amount_centavos,requested_by,approved_by,reason,source_id) VALUES(@b,@id,@sale,@cust,@pol,@doc,@j,@amt,@req,@actor,@reason,@source)",
-                ("id", c.EntitlementId), ("sale", o.Id), ("cust", c.CustomerId), ("pol", pol.Rev), ("doc", c.ArDocumentId), ("j", journalId), ("amt", remaining), ("req", sh.Cashier), ("actor", s.Actor), ("reason", reason), ("source", c.SourceId));
+            await s.Change("INSERT INTO sales_credit_prep_entitlement(branch_id,entitlement_id,sale_id,customer_id,policy_revision_id,ar_document_id,ar_journal_id,authorized_amount_centavos,requested_by,approved_by,reason,source_id,proposal_id) VALUES(@b,@id,@sale,@cust,@pol,@doc,@j,@amt,@req,@actor,@reason,@source,@proposal)",
+                ("id", c.EntitlementId), ("sale", o.Id), ("cust", c.CustomerId), ("pol", pol.Rev), ("doc", c.ArDocumentId), ("j", journalId), ("amt", remaining), ("req", sh.Cashier), ("actor", s.Actor), ("reason", reason), ("source", c.SourceId), ("proposal", c.ProposalId));
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
             if (usedOverdueEx is Guid exId)
                 await s.Change("INSERT INTO erp_overdue_exception_use(branch_id,exception_id,document_id,actor) VALUES(@b,@ex,@doc,@actor)",

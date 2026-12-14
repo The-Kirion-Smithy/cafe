@@ -49,8 +49,8 @@ public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId
 public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason,IReadOnlyList<Guid>? DailyExpenseHandovers=null);
 public sealed record ApproveVoid(Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record UnpaidVoid(Custody Custody,Guid SaleId,long SaleVersion,Guid ApprovalId,string Reason);
-public sealed record ApproveExchangeCancel(Guid ShiftId,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
-public sealed record CancelExchange(Custody Custody,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason);
+public sealed record ApproveExchangeCancel(Guid ShiftId,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason,string Certification,string EvidenceReference);
+public sealed record CancelExchange(Custody Custody,Guid SaleId,Guid ExchangeId,Guid ApprovalId,string Reason,string Certification,string EvidenceReference);
 public sealed record VoidCash(Custody Custody,Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
 public sealed record ShiftView(Guid ShiftId,long Epoch,long Version,string State);
 public sealed record SaleView(Guid SaleId,long Version,string State,long TotalCentavos,Guid? JournalId=null,long? CostCentavos=null);
@@ -194,7 +194,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     public Task<MutationOutcome> OpenAsync(BranchScope scope,SalesRequest r,OpenDrawer c,CancellationToken ct=default)=>Run(scope,r,"open",c.ShiftId,c,async(w,s,t)=>{
         Id(c.DrawerId);Id(c.TerminalId);Must(c.OpeningCentavos>=0,"Invalid float");
         await s.One("SELECT drawer_id FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetGuid(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
-        var funding=await RequireOpeningFunding(s,c);
+        var funding=await RequireOpeningFunding(w,s,c);
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id=@b AND (drawer_id=@drawer OR terminal_id=@terminal OR cashier_id=@actor) AND state<>'Closed')",x=>x.GetBoolean(0),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor)),"Active custody exists");
         var epoch=await s.One("SELECT COALESCE(max(custody_epoch),0)+1 FROM sales_shift WHERE branch_id=@b AND drawer_id=@drawer",x=>x.GetInt64(0),("drawer",c.DrawerId));
         await s.Change("INSERT INTO sales_shift(branch_id,shift_id,drawer_id,terminal_id,cashier_id,business_date,opened_at,version,custody_epoch,state,opening_centavos) VALUES(@b,@id,@drawer,@terminal,@actor,(now() AT TIME ZONE 'Asia/Manila')::date,now(),1,@epoch,'Open',@opening)",("id",c.ShiftId),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor),("epoch",epoch),("opening",c.OpeningCentavos));
@@ -496,18 +496,28 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     },ct);
 
     private static Task<Exchange> ReadPending(Sql s,Guid id)=>s.One("SELECT exchange_id,shift_id,sale_id,custody_epoch,actor_id,terminal_id,kind,received_centavos,change_centavos,applied_centavos,state FROM sales_exchange WHERE branch_id=@b AND exchange_id=@id AND state='Pending' FOR UPDATE",x=>new Exchange(x.GetGuid(0),x.GetGuid(1),x.GetGuid(2),x.GetInt64(3),x.GetGuid(4),x.GetGuid(5),x.GetString(6),x.GetInt64(7),x.GetInt64(8),x.GetInt64(9),x.GetString(10)),("id",id));
-    private static string CancelDigest(Shift sh,Exchange e,string reason)=>Digest(new{action="exchange-cancel",sh.Id,sh.Epoch,sh.Cashier,sh.Version,exchange=e.Id,e.Sale,e.Kind,e.Received,e.Change,e.Applied,reason});
+    private static string CancelDigest(Shift sh,Exchange e,string reason,string certification,string evidenceReference)=>
+        Digest(new{action="exchange-cancel",sh.Id,sh.Epoch,sh.Cashier,sh.Version,exchange=e.Id,e.Sale,e.Kind,e.Received,e.Change,e.Applied,reason,certification,evidenceReference});
     // Supervisor certifies no physical exchange occurred, or all physical cash was returned.
     // Never invoke for an unresolved physical discrepancy. Such a discrepancy stays pending.
     public Task<MutationOutcome> ApproveExchangeCancelAsync(BranchScope scope,SalesRequest r,ApproveExchangeCancel c,CancellationToken ct=default)=>Run(scope,r,"approve-exchange-cancel",c.SaleId,c,async(w,s,t)=>{
         var sh=await ShiftBy(s,c.ShiftId);await NoMixedPending(s,sh.Id);var e=await ReadPending(s,c.ExchangeId);
         Must(sh.State=="Open"&&sh.Cashier!=s.Actor&&e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch,"Independent pending exchange review required");
-        await Approve(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"exchange-cancel");
+        Must(c.Certification is "NoExchangeOccurred" or "CashReturned","Physical cash disposition certification required");
+        var reason=Reason(c.Reason);var evidenceReference=Bounded(c.EvidenceReference,160);
+        await Approve(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason,c.Certification,evidenceReference));
+        await s.Change("INSERT INTO sales_exchange_cancel_evidence(branch_id,approval_id,shift_id,sale_id,exchange_id,shift_version,custody_epoch,certification,evidence_reference,reason) VALUES(@b,@approval,@shift,@sale,@exchange,@version,@epoch,@certification,@evidence,@reason)",
+            ("approval",c.ApprovalId),("shift",sh.Id),("sale",c.SaleId),("exchange",e.Id),("version",sh.Version),("epoch",sh.Epoch),("certification",c.Certification),("evidence",evidenceReference),("reason",reason));
+        return new ApprovalView(c.ApprovalId,"exchange-cancel");
     },ct);
     public Task<MutationOutcome> CancelExchangeAsync(BranchScope scope,SalesRequest r,CancelExchange c,CancellationToken ct=default)=>Run(scope,r,"exchange-cancel",c.SaleId,c,async(w,s,t)=>{
         var sh=await Own(s,c.Custody);await NoMixedPending(s,sh.Id);var e=await ReadPending(s,c.ExchangeId);
         Must(e.Shift==sh.Id&&e.Sale==c.SaleId&&e.Epoch==sh.Epoch&&e.Actor==s.Actor&&e.Terminal==sh.Terminal,"Exchange custody mismatch");
-        var reason=Reason(c.Reason);var manager=await CheckApproval(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason),true);
+        Must(c.Certification is "NoExchangeOccurred" or "CashReturned","Physical cash disposition certification required");
+        var reason=Reason(c.Reason);var evidenceReference=Bounded(c.EvidenceReference,160);
+        await s.One("SELECT approval_id FROM sales_exchange_cancel_evidence WHERE branch_id=@b AND approval_id=@approval AND shift_id=@shift AND sale_id=@sale AND exchange_id=@exchange AND certification=@certification AND evidence_reference=@evidence AND reason=@reason",
+            x=>x.GetGuid(0),("approval",c.ApprovalId),("shift",sh.Id),("sale",c.SaleId),("exchange",e.Id),("certification",c.Certification),("evidence",evidenceReference),("reason",reason));
+        var manager=await CheckApproval(s,sh,c.SaleId,c.ApprovalId,"exchange-cancel",CancelDigest(sh,e,reason,c.Certification,evidenceReference),true);
         await s.Change("UPDATE sales_exchange SET state='Cancelled',completed_at=now(),cancelled_by=@manager,cancellation_approval_id=@approval,cancellation_reason=@reason WHERE branch_id=@b AND exchange_id=@id AND state='Pending'",("manager",manager),("approval",c.ApprovalId),("reason",reason),("id",e.Id));
         await Bump(s,sh,"Open");return View(sh,"Open");
     },ct);

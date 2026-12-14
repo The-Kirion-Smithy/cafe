@@ -540,6 +540,10 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OpeningRegistersAsync(w,t),ct));
         }));
+        e.MapGet("/opening-eligible-cashiers",(Guid branchId,Guid drawerId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.EligibleOpeningCashiersAsync(w,drawerId,t),ct));
+        }));
         e.MapGet("/opening-additional-fundings",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.OpeningAdditionalFundingsAsync(w,t),ct));
@@ -557,6 +561,10 @@ public static class ErpWorkspace
         e.MapGet("/closing-drop-queue",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDropQueueAsync(w,t),ct));
+        }));
+        e.MapGet("/closing-custody-review",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingCustodyReviewAsync(w,t),ct));
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishClosingDispositionPolicy>(e,"closing-disposition-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishClosingDispositionPolicyAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.AcknowledgeDropRecipient>(e,"drop-recipient-ack","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AcknowledgeDropRecipientAsync(a,r,c,t));
@@ -593,6 +601,17 @@ public static class ErpWorkspace
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishDiscountRule>(e,"discount-rule","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishDiscountRuleAsync(a,r,c,t));
         ExpenseWrite<Cafe.Api.Modules.Sales.ApproveDiscretionaryDiscount>(e,"discount-approval","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.ApproveDiscretionaryDiscountAsync(a,r,c,t));
+        e.MapGet("/discount-approvals",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            if(scope is null)return Results.Forbid();
+            Guid? terminal=null;
+            if(scope.Action=="shift.read")
+            {
+                terminal=await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct);
+                if(terminal is null)return Results.Forbid();
+            }
+            return Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DiscountApprovalsAsync(w,terminal,t),ct));
+        }));
         e.MapPost("/confirm-priced-cart",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ConfirmPricedCart> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
             if(scope is null)return Results.Forbid();if(body.Command?.Custody is null)return Results.BadRequest();
@@ -604,6 +623,18 @@ public static class ErpWorkspace
         e.MapGet("/credit-prep-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPrepPoliciesAsync(w,t),ct));
+        }));
+        e.MapPost("/credit-prep-proposal",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.ProposeCreditPreparation> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command?.Custody is null)return Results.BadRequest();
+            var terminal=body.Command.Custody.TerminalId;
+            if(terminal==Guid.Empty||await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)!=terminal)return Results.Forbid();
+            var result=await service.ProposeCreditPreparationAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapGet("/credit-prep-proposals",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.CreditPrepProposalsAsync(w,t),ct));
         }));
         ExpenseWrite<Cafe.Api.Modules.Sales.PublishCreditPrepPolicy>(e,"credit-prep-policy","approve-cash-operation",c=>c.SourceId,(s,a,r,c,approval,t)=>s.PublishCreditPrepPolicyAsync(a,r,c,t));
         e.MapGet("/credit-prep-entitlements",(Guid branchId,Guid? saleId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{

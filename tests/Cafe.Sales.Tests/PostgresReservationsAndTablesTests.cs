@@ -75,6 +75,22 @@ public sealed partial class PostgresSalesTests
         Assert.Equal("Parked", await f.Scalar<string>("SELECT state FROM sales_order_draft WHERE branch_id=@b AND draft_id=@id", ("id", child1)));
         Assert.Equal("Parked", await f.Scalar<string>("SELECT state FROM sales_order_draft WHERE branch_id=@b AND draft_id=@id", ("id", child2)));
 
+        // An unassigned Counter draft has no table row to clear, but still splits atomically.
+        var counterDraft = Id(); var counterSource = Id();
+        await f.Call("confirm-cart", (s, a) => s.ParkOrderDraftAsync(a, new(counterSource, "counter-park"),
+            new(counterSource, counterDraft, null, "Counter", null, null, new[] { new CartLine(f.Variant, f.Revision, 3) })));
+        var counterChildA = Id(); var counterChildB = Id(); var counterSplitSource = Id(); var counterSplitId = Id();
+        var counterSplit = new SplitOrderDraft(counterSplitSource, counterSplitId, counterDraft, 0, new[]
+        {
+            new SplitDraftPart(counterChildA, "First", new[] { new CartLine(f.Variant, f.Revision, 2) }),
+            new SplitDraftPart(counterChildB, "Second", new[] { new CartLine(f.Variant, f.Revision, 1) })
+        });
+        await f.Call("confirm-cart", (s, a) => s.SplitOrderDraftAsync(a, new(counterSplitSource, "counter-split"), counterSplit));
+        await f.Call("confirm-cart", (s, a) => s.SplitOrderDraftAsync(a, new(counterSplitSource, "counter-split"), counterSplit));
+        Assert.Equal("Resumed", await f.Scalar<string>("SELECT state FROM sales_order_draft WHERE branch_id=@b AND draft_id=@id", ("id", counterDraft)));
+        Assert.Equal(1L, await f.Scalar<long>("SELECT count(*) FROM sales_draft_split_log WHERE branch_id=@b AND split_id=@id", ("id", counterSplitId)));
+        Assert.Equal(2L, await f.Scalar<long>("SELECT count(*) FROM sales_order_draft WHERE branch_id=@b AND draft_id IN (@first,@second)", ("first", counterChildA), ("second", counterChildB)));
+
         // R04-D32: Cancellation requires documented reason; documented cancellation frees reserved table back to Available
         var t1CleanSrc = Id();
         await f.Call("confirm-cart", (s, a) => s.UpdateTableStatusAsync(a, new(t1CleanSrc, "clean-1"), new(t1CleanSrc, t1, 4, "Available")));
