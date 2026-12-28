@@ -1,0 +1,99 @@
+name: W04 ordinary HTTPS hosting diagnostic
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  ordinary-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: combined
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build and verify ordinary production-mode host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence-host
+          git -C donor rev-parse HEAD > evidence-host/w04-sha.txt
+          git -C combined rev-parse HEAD > evidence-host/r11-sha.txt
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done > evidence-host/donor-trees.txt
+          git -C donor rev-parse 975b657c4819ec51ff15f560003b15f816df4fa6 > evidence-host/w03-sha.txt
+          rm -rf combined/web combined/tests/browser combined/clients
+          git -C donor archive 975b657c4819ec51ff15f560003b15f816df4fa6 web tests/browser clients | tar -x -C combined
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- deploy src/Cafe.Api/Platform src/Cafe.Api/Persistence src/Cafe.Api/Program.cs src/Cafe.Api/Cafe.Api.csproj > evidence-host/overlay.txt
+          while IFS= read -r p; do
+            mkdir -p "combined/$(dirname "$p")"
+            cp "donor/$p" "combined/$p"
+            sha256sum "combined/$p" >> evidence-host/overlay-hashes.txt
+          done < evidence-host/overlay.txt
+          cd combined
+          (cd web; npm ci --ignore-scripts; npm audit; VITE_CAFE_QUALIFICATION_BUSINESS=0 npm run build; touch dist/.cafe-ordinary-bundle)
+          dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:NuGetAudit=true -p:NuGetAuditMode=all -p:CafeQualificationHost=false -o "$RUNNER_TEMP/ordinary"
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe;Password=synthetic_ci_only'
+          export CAFE_BOOTSTRAP_USERNAME=ci-owner CAFE_BOOTSTRAP_PASSWORD='Synthetic-CI-owner-2026!' CAFE_BOOTSTRAP_DISPLAY_NAME='CI Owner' CAFE_BOOTSTRAP_BRANCH='CI Branch'
+          dll="$RUNNER_TEMP/ordinary/Cafe.Api.dll"
+          export PGHOST=127.0.0.1 PGDATABASE=cafe_test PGUSER=cafe PGPASSWORD=synthetic_ci_only
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE cafe_migrator LOGIN NOINHERIT PASSWORD 'synthetic_migrator_only';
+          CREATE ROLE cafe_runtime LOGIN NOINHERIT PASSWORD 'synthetic_runtime_only';
+          CREATE ROLE cafe_backup LOGIN NOINHERIT PASSWORD 'synthetic_backup_only';
+          SQL
+          psql -X -v ON_ERROR_STOP=1 -f deploy/database-roles-prepare.sql
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe_migrator;Password=synthetic_migrator_only'
+          dotnet "$dll" --migrate
+          dotnet "$dll" --bootstrap-owner
+          PGUSER=cafe_migrator PGPASSWORD=synthetic_migrator_only psql -X -v ON_ERROR_STOP=1 -f deploy/database-roles-grant.sql
+          export ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe_runtime;Password=synthetic_runtime_only'
+          export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_WEB_ROOT="$PWD/web/dist"
+          export CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/cafe-keys"
+          mkdir -m 700 "$CAFE_DATA_PROTECTION_DIR"
+          export ASPNETCORE_Kestrel__Certificates__Default__Path="$RUNNER_TEMP/ordinary.pfx" ASPNETCORE_Kestrel__Certificates__Default__Password=synthetic-cert-only
+          dotnet dev-certs https -ep "$ASPNETCORE_Kestrel__Certificates__Default__Path" -p "$ASPNETCORE_Kestrel__Certificates__Default__Password"
+          export ASPNETCORE_URLS='https://localhost:5443;http://127.0.0.1:5080'
+          # The production startup gate refuses privileged identities even if TLS is configured.
+          if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_test;Username=cafe;Password=synthetic_ci_only' timeout 15 dotnet "$dll" > ../evidence-host/privileged-start.log 2>&1; then exit 1; fi
+          grep -q 'Production database privilege or recovery gate refused startup' ../evidence-host/privileged-start.log
+          bash deploy/verify-database-privileges.sh | tee ../evidence-host/privileges.txt
+          dotnet "$dll" > ../evidence-host/host.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -ksSf --retry 20 --retry-connrefused --retry-delay 1 https://localhost:5443/health/ready
+          curl -ksSf -D ../evidence-host/headers.txt https://localhost:5443/ > ../evidence-host/index.html
+          cmp web/dist/index.html ../evidence-host/index.html
+          grep -qi '^strict-transport-security:' ../evidence-host/headers.txt
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5080/api/v1/auth/csrf)" = 426
+          test "$(curl -ks -o /dev/null -w '%{http_code}' -H 'Host: wrong.example' https://localhost:5443/)" = 400
+          python3 deploy/iam-smoke.py | tee ../evidence-host/iam.txt
+          test -n "$(find "$CAFE_DATA_PROTECTION_DIR" -name '*.xml' -type f -print -quit)"
+          echo "Ordinary production-mode HTTPS, built web, host validation, persistent key ring, IAM and qualification denial PASS" | tee ../evidence-host/result.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ordinary-host-${{ github.sha }}
+          path: evidence-host/
+          if-no-files-found: error

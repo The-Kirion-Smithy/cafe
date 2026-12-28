@@ -1,0 +1,119 @@
+name: W04 populated 02400 to 02500 recovery upgrade
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  recovery-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [completed, pending, legacy-continuation, fresh-canonical]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: legacy
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: successor
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compose pinned legacy and successor runtime, preserve exact migration prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence-rf-upgrade
+          for pin in 06c28a610bdc7a7527e5c912e62a72cf3301815b c027708a18119f5515068dc8f2331601741320a1 c97e8d86a4e5b364c9b4a99f5fa0054868839532 f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 "$GITHUB_SHA"; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done | tee evidence-rf-upgrade/pins.txt
+          for target in legacy successor; do
+            platform="$GITHUB_SHA"; sales=f44cbd759992088bd81e44b516c71c462f4b2741
+            if [[ "$target" == legacy ]]; then platform=c027708a18119f5515068dc8f2331601741320a1; sales=c97e8d86a4e5b364c9b4a99f5fa0054868839532; fi
+            git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 "$platform" -- src/Cafe.Api/Platform src/Cafe.Api/Program.cs src/Cafe.Api/Persistence src/Cafe.Api/Cafe.Api.csproj deploy > "evidence-rf-upgrade/$target-overlay.txt"
+            while IFS= read -r p; do
+              mkdir -p "$target/$(dirname "$p")"
+              git -C donor show "$platform:$p" > "$target/$p"
+              sha256sum "$target/$p" >> "evidence-rf-upgrade/$target-hashes.txt"
+            done < "evidence-rf-upgrade/$target-overlay.txt"
+            git -C donor archive "$sales" src/Cafe.Api/Modules/Sales tests/Cafe.Sales.Tests | tar -x -C "$target"
+            git -C donor archive bd8361058d1cf719e11ea695911914f8cdeaa7e8 src/Cafe.Api/Modules/Erp | tar -x -C "$target"
+            find "$target/src/Cafe.Api" -type f -print0 | sort -z | xargs -0 sha256sum > "evidence-rf-upgrade/$target-api-hashes.txt"
+          done
+          cp donor/deploy/qualification-recovery-upgrade.py legacy/deploy/
+          diff -r --exclude=RecoveryCanonicalProofMigration.cs legacy/src/Cafe.Api/Persistence successor/src/Cafe.Api/Persistence > evidence-rf-upgrade/persistence-diff.txt || test "$?" = 1
+          python3 - <<'PY'
+          from pathlib import Path
+          a=Path('legacy/src/Cafe.Api/Persistence');b=Path('successor/src/Cafe.Api/Persistence')
+          old=[p for p in a.glob('*Migration.cs')]
+          assert old and all(p.read_bytes()==(b/p.name).read_bytes() for p in old)
+          assert (b/'RecoveryCanonicalProofMigration.cs').is_file() and not (a/'RecoveryCanonicalProofMigration.cs').exists()
+          print('Earlier migration source bytes unchanged')
+          PY
+      - name: Populate real 02400 recovery, migrate same database, verify historical refusal
+        shell: bash
+        env:
+          RF_UPGRADE_CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          export RF_UPGRADE_STATE="$RUNNER_TEMP/recovery-upgrade.json" CAFE_QUALIFICATION_BUSINESS=true
+          cd legacy
+          python3 deploy/qualification-recovery-upgrade.py instrument "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE"
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules | tee ../evidence-rf-upgrade/legacy-http.txt
+          python3 deploy/qualification-recovery-upgrade.py snapshot "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/baseline.txt
+          kill "$CAFE_QUALIFICATION_PID"
+          wait "$CAFE_QUALIFICATION_PID" || true
+          cp "$RUNNER_TEMP/cafe-qualification-host.log" ../evidence-rf-upgrade/legacy-host.log
+          cd ../successor
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-rf-upgrade"
+          dotnet "$RUNNER_TEMP/cafe-rf-upgrade/Cafe.Api.dll" --migrate
+          dotnet "$RUNNER_TEMP/cafe-rf-upgrade/Cafe.Api.dll" > "$RUNNER_TEMP/cafe-rf-upgrade-host.log" 2>&1 &
+          export CAFE_QUALIFICATION_PID=$!
+          curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
+          python3 deploy/qualification-recovery-upgrade.py verify "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/result.txt
+          if [[ "$RF_UPGRADE_CASE" == legacy-continuation || "$RF_UPGRADE_CASE" == fresh-canonical ]]; then
+            python3 deploy/qualification-recovery-continuation.py execute "$RF_UPGRADE_CASE" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/continuation.txt
+          fi
+          if [[ "$RF_UPGRADE_CASE" == fresh-canonical ]]; then
+            kill "$CAFE_QUALIFICATION_PID"
+            wait "$CAFE_QUALIFICATION_PID" || true
+            PGDATABASE=cafe_qualification bash deploy/verify-fresh-recovery-upgrade-ci.sh "$PWD/../evidence-rf-upgrade" "$RF_UPGRADE_STATE" | tee ../evidence-rf-upgrade/fresh-restore.txt
+            dotnet publish src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=false -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/recovery-ordinary"
+            mkdir -m 700 "$RUNNER_TEMP/recovery-keys"
+            export CAFE_HOST_MODE=production CAFE_PUBLIC_ORIGIN=https://localhost:5443 CAFE_DATA_PROTECTION_DIR="$RUNNER_TEMP/recovery-keys"
+            unset CAFE_WEB_ROOT CAFE_QUALIFICATION_ACK CAFE_QUALIFICATION_BUSINESS CAFE_QUALIFICATION_WEB_ROOT
+            ulimit -c 0
+            if ConnectionStrings__Cafe='Host=127.0.0.1;Database=cafe_recovery_ci;Username=cafe_runtime;Password=synthetic_runtime_only' ASPNETCORE_ENVIRONMENT=Production timeout 15 dotnet "$RUNNER_TEMP/recovery-ordinary/Cafe.Api.dll" > ../evidence-rf-upgrade/restored-startup.log 2>&1; then exit 1; fi
+            grep -q 'Production database recovery hold refused startup after privilege and schema verification.' ../evidence-rf-upgrade/restored-startup.log
+            echo "Fresh canonical upgraded populated restore ordinary startup refused under hold PASS" | tee -a ../evidence-rf-upgrade/fresh-restore.txt
+          fi
+          rm "$RF_UPGRADE_STATE"
+      - name: Capture synthetic successor host log
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-rf-upgrade-host.log"; then cp "$RUNNER_TEMP/cafe-rf-upgrade-host.log" evidence-rf-upgrade/successor-host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: recovery-upgrade-${{ matrix.case }}-${{ github.sha }}
+          path: evidence-rf-upgrade/
+          if-no-files-found: error

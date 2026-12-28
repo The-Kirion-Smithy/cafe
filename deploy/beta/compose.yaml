@@ -1,0 +1,69 @@
+# RESTRICTED PLATFORM ONLY. Not an operational cafe deployment.
+# Explicit manual start; never automatically restart a restored database application.
+name: cafe-beta-r1-restricted
+services:
+  db:
+    image: ${CAFE_POSTGRES_IMAGE:?pinned PostgreSQL image required}
+    restart: "no"
+    environment:
+      POSTGRES_USER: cafe_dba
+      POSTGRES_DB: cafe_beta
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_dba
+    secrets: [db_dba]
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe_dba -d cafe_beta"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  app:
+    profiles: [restricted]
+    image: ${CAFE_SERVER_IMAGE:?versioned restricted server image required}
+    pull_policy: never
+    restart: "no"
+    env_file: ["${CAFE_RUNTIME_ENV:?external runtime env file required}"]
+    environment:
+      CAFE_HOST_MODE: production
+      CAFE_WEB_ROOT: /app/web
+      CAFE_DATA_PROTECTION_DIR: /var/cafe/keyring
+      ASPNETCORE_URLS: https://+:8443
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /run/cafe/tls/server.pfx
+    volumes:
+      - "${CAFE_KEY_DIR:?protected persistent key directory required}:/var/cafe/keyring"
+      - "${CAFE_CERT_FILE:?external certificate required}:/run/cafe/tls/server.pfx:ro"
+    ports: ["${CAFE_BIND_ADDRESS:-127.0.0.1}:${CAFE_HTTPS_PORT:-8443}:8443"]
+    networks: [private, ingress]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  maintenance:
+    profiles: [maintenance]
+    image: ${CAFE_SERVER_IMAGE:?versioned restricted server image required}
+    pull_policy: never
+    restart: "no"
+    command: ["--migrate"]
+    env_file: ["${CAFE_MAINTENANCE_ENV:?external maintenance env file required}"]
+    environment:
+      CAFE_HOST_MODE: production
+      CAFE_DATA_PROTECTION_DIR: /var/cafe/keyring
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /run/cafe/tls/server.pfx
+    volumes:
+      - "${CAFE_KEY_DIR:?protected persistent key directory required}:/var/cafe/keyring"
+      - "${CAFE_CERT_FILE:?external certificate required}:/run/cafe/tls/server.pfx:ro"
+    networks: [private]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+secrets:
+  db_dba:
+    file: ${CAFE_DBA_SECRET_FILE:?external DBA password file required}
+volumes:
+  db_data:
+networks:
+  private:
+    internal: true
+  ingress:

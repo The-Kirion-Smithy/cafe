@@ -1,0 +1,69 @@
+name: cafe-r1
+services:
+  db:
+    image: ${CAFE_POSTGRES_IMAGE:?pinned PostgreSQL digest required}
+    pull_policy: never
+    restart: "no"
+    environment:
+      POSTGRES_USER: cafe_dba
+      POSTGRES_DB: cafe
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_dba
+    secrets: [db_dba]
+    volumes: [db_data:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe_dba -d cafe"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  maintenance:
+    profiles: [maintenance]
+    image: ${CAFE_SERVER_IMAGE:?verified image ID required}
+    pull_policy: never
+    restart: "no"
+    command: ["--migrate"]
+    env_file: ["${CAFE_MAINTENANCE_ENV:?external maintenance env required}"]
+    networks: [private]
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  app:
+    profiles: [operational]
+    image: ${CAFE_SERVER_IMAGE:?verified image ID required}
+    pull_policy: never
+    restart: "no"
+    env_file: ["${CAFE_RUNTIME_ENV:?external runtime env required}"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Operational
+      CAFE_HOST_MODE: operational
+      CAFE_WEB_ROOT: /app/web
+      CAFE_DATA_PROTECTION_DIR: /var/cafe/keyring
+      CAFE_RECOVERY_AUTHORITY_PUBLIC_KEY_FILE: /run/cafe/recovery-authority-public.pem
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /run/cafe/server.pfx
+      CAFE_BIND_URL: https://0.0.0.0:8443
+    volumes:
+      - "${CAFE_KEY_DIR:?protected keyring directory required}:/var/cafe/keyring"
+      - "${CAFE_CERT_FILE:?external TLS PFX required}:/run/cafe/server.pfx:ro"
+      - "${CAFE_RECOVERY_PUBLIC_KEY_FILE:?external public key required}:/run/cafe/recovery-authority-public.pem:ro"
+    ports: ["${CAFE_BIND_ADDRESS:-127.0.0.1}:${CAFE_HTTPS_PORT:-8443}:8443"]
+    networks: [private, ingress]
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+secrets:
+  db_dba:
+    file: ${CAFE_DBA_SECRET_FILE:?external DBA password file required}
+volumes:
+  db_data:
+networks:
+  private:
+    internal: true
+  ingress:

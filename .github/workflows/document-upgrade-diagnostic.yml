@@ -1,0 +1,85 @@
+name: W04 populated R09 legacy document replay upgrade
+on:
+  push:
+    branches: ['forge/cafe-r1-w04-platform']
+permissions:
+  contents: read
+jobs:
+  legacy-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: cafe
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: cafe_qualification
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U cafe -d cafe_qualification"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: donor
+          fetch-depth: 0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f4bdc0de30655b4e8ad1b29c5f6e3038efdd9f39
+          path: legacy
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 06c28a610bdc7a7527e5c912e62a72cf3301815b
+          path: successor
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Real legacy HTTP then upgrade existing database and deny exact old receipts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence-upgrade
+          for p in legacy successor donor; do printf '%s %s %s\n' "$p" "$(git -C "$p" rev-parse HEAD)" "$(git -C "$p" rev-parse HEAD^{tree})"; done | tee evidence-upgrade/pins.txt
+          for pin in f44cbd759992088bd81e44b516c71c462f4b2741 bd8361058d1cf719e11ea695911914f8cdeaa7e8 975b657c4819ec51ff15f560003b15f816df4fa6; do printf '%s %s\n' "$pin" "$(git -C donor rev-parse "$pin^{tree}")"; done >> evidence-upgrade/pins.txt
+          git -C donor diff --name-only 24bbc91ecbf14345475b874eadda42ba9d1ef3e9 HEAD -- src/Cafe.Api/Platform src/Cafe.Api/Persistence deploy > evidence-upgrade/overlay.txt
+          while IFS= read -r p; do
+            mkdir -p "successor/$(dirname "$p")"
+            cp "donor/$p" "successor/$p"
+            sha256sum "successor/$p" >> evidence-upgrade/overlay-hashes.txt
+          done < evidence-upgrade/overlay.txt
+          cp donor/deploy/qualification-legacy-replay.py legacy/deploy/
+          export CAFE_QUALIFICATION_BUSINESS=true
+          cd legacy
+          source deploy/start-qualification.sh
+          python3 deploy/qualification-http.py --expect-modules | tee ../evidence-upgrade/legacy-http.txt
+          # Fresh process, same populated R09 database; keep production login throttle intact.
+          kill "$CAFE_QUALIFICATION_PID"
+          wait "$CAFE_QUALIFICATION_PID" || true
+          cp "$RUNNER_TEMP/cafe-qualification-host.log" ../evidence-upgrade/legacy-fixture-host.log
+          dotnet "$RUNNER_TEMP/cafe-qualification/Cafe.Api.dll" > "$RUNNER_TEMP/cafe-qualification-host.log" 2>&1 &
+          export CAFE_QUALIFICATION_PID=$!
+          curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
+          python3 deploy/qualification-legacy-replay.py seed "$RUNNER_TEMP/legacy-replay.json" | tee ../evidence-upgrade/legacy-seed.txt
+          kill "$CAFE_QUALIFICATION_PID"
+          wait "$CAFE_QUALIFICATION_PID" || true
+          cp "$RUNNER_TEMP/cafe-qualification-host.log" ../evidence-upgrade/legacy-host.log
+          cd ../successor
+          # Reuse the existing DB, never bootstrap or reseed; migrate the already populated R09.
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true -p:NuGetAudit=true -p:NuGetAuditMode=all -o "$RUNNER_TEMP/cafe-upgrade"
+          dotnet "$RUNNER_TEMP/cafe-upgrade/Cafe.Api.dll" --migrate
+          dotnet "$RUNNER_TEMP/cafe-upgrade/Cafe.Api.dll" > "$RUNNER_TEMP/cafe-upgrade-host.log" 2>&1 &
+          export CAFE_QUALIFICATION_PID=$!
+          curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail "$CAFE_BROWSER_BASE_URL/health/ready"
+          python3 deploy/qualification-legacy-replay.py verify "$RUNNER_TEMP/legacy-replay.json" | tee ../evidence-upgrade/result.txt
+          rm "$RUNNER_TEMP/legacy-replay.json"
+      - name: Capture synthetic successor host log
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/cafe-upgrade-host.log"; then cp "$RUNNER_TEMP/cafe-upgrade-host.log" evidence-upgrade/upgrade-host.log; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: legacy-replay-upgrade-${{ github.sha }}
+          path: evidence-upgrade/
+          if-no-files-found: error

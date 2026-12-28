@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.1" PrivateAssets="all" />
+  </ItemGroup>
+  <PropertyGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
+    <DefineConstants>$(DefineConstants);SALES_PLATFORM</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(CafeQualificationBusiness)' == 'true'">
+    <DefineConstants>$(DefineConstants);CAFE_BOOKING_STOCK</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
+    <ProjectReference Include="../../src/Cafe.Api/Cafe.Api.csproj" />
+  </ItemGroup>
+  <!-- Isolated W01 branch lacks platform host; pure unit tests only. Integrated CI references host. -->
+  <ItemGroup Condition="!Exists('../../src/Cafe.Api/Cafe.Api.csproj')">
+    <Compile Include="../../src/Cafe.Api/Modules/Sales/Domain/*.cs" Link="Domain/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

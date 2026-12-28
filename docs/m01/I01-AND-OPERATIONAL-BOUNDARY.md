@@ -1,0 +1,33 @@
+# OPERATIONFORGE — M01 / I01 Separation & Operational Runtime Boundary
+
+- **Authority:** Issue #52 (`#issuecomment-7419399933`), I01 (`#issuecomment-7316639569`), BETA-R1 Operational Host Design (`deploy/beta/OPERATIONAL-HOST-DESIGN.md`).
+- **Scope:** Exact factual separation of the I01 restriction from software work, operational runtime hosting, and database authority. Zero bypasses, zero edits to `src/Cafe.Api/Platform/`, zero weakened TLS/CSRF/grant safeguards.
+
+---
+
+## 1. Exact Separation of the 6 Categories
+
+| Category | Exact Scope & Source Anchors | Can M01 Modify? | Legitimate Resolution Path |
+|---|---|---|---|
+| **1. Original Rejected Source-Write Operation (I01)** | `src/Cafe.Api/Platform/` (IAM, session/device custody, offline sync/allocation/outbox/replay engine, `QualificationHost.cs`, `OperatorProjections.cs`, `PlatformHub.cs`) — frozen at CX05 base `e1344a62bf4d48f11e5c5a1c5f506811054a15f6`. | **NO** (0 edits verified) | Requires explicit Technical Authority (`Kirch-Nairu`) Platform custody lift or dedicated Platform PR under I01 governance. |
+| **2. Actual Application Software Defects (M01-P0B)** | `SalesReservationsAndTables.cs` (P0B-01, P0B-02), `PostgresStandardAccountingAndClose.cs` (P0B-03, posting-map verification), `PostgresArApTermsAndAdjustments.cs` (P0B-04), missing #38 CSV import (`PostgresOnboardingImport.cs`), missing non-expense shift handover (`SalesShiftObligationHandover.cs`). | **YES — REPAIRED & TESTED** | Implemented inside `src/Cafe.Api/Modules/` with PG17 regression tests; zero Platform edits required. |
+| **3. Operational Profile Compile/Runtime Restrictions** | `#if CAFE_QUALIFICATION_BUSINESS` guards across `src/Cafe.Api/Modules/Erp/ErpWorkspace.cs` & `Sales`/`Erp` persistence; `CafeOperationalStaging` compile profile; `deploy/beta/operational-allowlist.json` (`runtimeEnabled: false`, 23 first-slice routes only); `web/vite.config.ts` mutual exclusion between `mode === 'operational'` and `VITE_CAFE_QUALIFICATION_BUSINESS === '1'`. | **READ-ONLY AUDIT / PRESERVE GATES** | Operational mounting of the full 189+ qualification endpoints requires: (a) extracting shared module handlers into enumerated operational registrations (no `QualificationRoutes.Map` reuse), (b) expanding `deploy/beta/operational-allowlist.json`, (c) deriving exact column-level SQL privileges in `deploy/beta/stage-role.sql` + `stage-privileges.json`, and (d) explicit TA + Nox sign-off to flip `runtimeEnabled` on a dedicated operational host. |
+| **4. Missing Database Permissions / Runtime Authority** | `deploy/database-roles-grant.sql` (ordinary `cafe_runtime`) and `deploy/beta/stage-role.sql` (`cafe_beta_stage_runtime`) grant only first-slice tables; CX07/CX08/M01 tables (migrations `20261204002300`..`20261205003300`) are not yet enumerated in the least-privilege operational role script. | **DOCUMENTED FOR TA/DBA SIGN-OFF** | Generate column-level GRANT statements for migrations `20261204002300`..`20261205003300` and prove negative DDL/update/delete probes as `cafe_beta_stage_runtime` before operational promotion. |
+| **5. Unimplemented Offline & Synchronization Behavior (10 I01 Decisions)** | `R03-D01` (offline store), `R03-D02` (offline numbering/allocation), `R03-D03` (expiring offline authority), `R03-D06` (offline admission/replay), `R03-D08` (central remote sync), `R03-D11` (offline device custody transfer), `R03-D13` (offline PIN step-up), `R03-D15` (offline module wind-down), `R03-D16` (costing projection activation), `R03-D17` (provisional adjustment policy). Also partial offline slices of `R03-D04`, `D05`, `D07`, `D12`, `D14`. | **BLOCKED BY I01** | Requires I01 Platform authority to implement signed local transaction queue, deterministic replay/conflict admission, and expiring offline tokens in `src/Cafe.Api/Platform/Sync` and `clients/Cafe.Native`. |
+| **6. Independent & External Qualification Requirements** | CPA accounting-basis & opening-capital CoA sign-off (`cpa_validated=false`), BIR statutory invoicing & VAT accreditation (`StatutoryInvoicingEnabled=false`, `VatCalculationEnabled=false`), `standardUnitSubmissionQualified=false`, Android/Windows production release signing keystores, physical Bluetooth/USB thermal printer hardware acceptance, Jane human UX acceptance, and `@Kirion-Nox` independent whole-package review. | **EXTERNAL TO EXECUTOR** | Separate professional, hardware, and independent review gates; never bypassed or self-certified. |
+
+---
+
+## 2. Operational Hosting Profile Matrix
+
+| Build / Host Profile | Compile Flags | API Route Prefix | Web Build Command | Intended Use | Security / Safety Guard |
+|---|---|---|---|---|---|
+| **Ordinary (Default)** | *(none)* | `/api/v1/auth`, `/api/v1/iam`, `/api/v1/devices` (no business routes) | `npm run build` | Production baseline host (IAM/Platform only until operational sign-off) | Refuses `ASPNETCORE_ENVIRONMENT=Qualification` and `CAFE_QUALIFICATION_ACK` |
+| **Operational Staging** | `-p:CafeOperationalStaging=true` | `/api/v1/business/branches/{id}/...` (enumerated allowlist) | `npm run build:operational` | Private LAN staging host with real named IAM, real device custody, `cafe_beta_stage_runtime` | Mutually exclusive with `QualificationHost`; `operational-allowlist.json` currently `runtimeEnabled: false` |
+| **Qualification (Synthetic)** | `-p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true` | `/qualification/branches/{id}/...` | `VITE_CAFE_QUALIFICATION_BUSINESS=1 npm run build` | Authorized disposable loopback/synthetic PG17 qualification & full-feature verification | Enforces loopback-only (`127.0.0.1`/`::1`), HTTPS, `CAFE_QUALIFICATION_ACK=synthetic-only`, DB `cafe_qualification` |
+
+## 3. Legitimate Activation Sequence for Local-Network Production (Zero Bypasses)
+1. **Complete all eligible application code, frontend verticals, PG17/connected HTTPS tests, and packaging on PR #51** (this M01 campaign).
+2. **TA Authorization for Operational Allowlist Expansion:** Approve expanding `deploy/beta/operational-allowlist.json` and `deploy/beta/stage-role.sql` to enumerate the audited CX07/CX08/M01 handlers under `/api/v1/business/branches/{id}/...` (removing dependence on `QualificationHost` without weakening loopback/HTTPS/CSRF/device-custody guards).
+3. **TA I01 Platform Disposition:** Authorize Platform write scope for offline cash queue/sync (`R03-D01`..`D03`, `D06`, `D08`, `D11`, `D13`, `D15`) or explicitly stage connected-LAN operation first while offline remains disabled.
+4. **Independent Assurance:** `@Kirion-Nox` whole-package review + Jane UX review + CPA/BIR/signing sign-off before lifting BETA/production HOLD.

@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: cafe
+      POSTGRES_DB: cafe
+      POSTGRES_PASSWORD: ${CAFE_DB_PASSWORD:?set a local database password}
+    volumes: [cafe_pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cafe -d cafe"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  migrate:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    command: ["--migrate"]
+    environment:
+      ConnectionStrings__Cafe: Host=db;Database=cafe;Username=cafe;Password=${CAFE_DB_PASSWORD:?set password}
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    environment:
+      ConnectionStrings__Cafe: Host=db;Database=cafe;Username=cafe;Password=${CAFE_DB_PASSWORD:?set password}
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+volumes:
+  cafe_pg:
