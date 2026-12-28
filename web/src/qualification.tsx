@@ -1,3 +1,4 @@
+import {adoptResume,isResume,retireResume,reviewedResume,resumeNotice} from './parked-resume';
 import { Cashier } from './features/pos';
 import { Kitchen } from './features/kitchen';
 import { Owner } from './features/owner';
@@ -12,7 +13,7 @@ import { restore, store } from './features/pos';
 import { validOperation, activeScopes } from './qualification-shared';
 import type { Props, Context } from './qualification-shared';
 import {useEffect,useRef,useState} from 'react';
-import {has,reason,ApiError} from './iam';
+import {has,iam,reason,ApiError} from './iam';
 import {useOperationalRecovery} from './operational-recovery';
 import {execute,type Operation,type Receipt} from './qualification-api';
 import {operational} from './qualification-mode';
@@ -27,6 +28,7 @@ export default function Qualification(p:Props){
  const [pendingConfirm,setPendingConfirm]=useState<{make:()=>Operation;meta:TransactionMeta;resolve:(r:Receipt|null)=>void}|null>(null);
  const locked=useRef(false),live=useRef(true);
  const pendingMetaRef=useRef<{op:Operation;meta?:TransactionMeta}|null>(null);
+ const canResume=p.route==='pos'&&has(p.effective,'sales','confirm-cart')&&has(p.effective,'sales','menu.read');
  const durable=useOperationalRecovery(p.actor,p.branch,operational,p.onError,(op,receipt)=>{
   if(['confirm-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
   if(live.current){
@@ -39,7 +41,7 @@ export default function Qualification(p:Props){
    activeMeta?.onSuccess?.(receipt);
    refresh();
   }
- });
+ },canResume);
  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
  const refresh=()=>setRev(x=>x+1);
 
@@ -54,14 +56,30 @@ export default function Qualification(p:Props){
   }
   if(locked.current||activeScopes.has(scope)){setError('A request is already running. Wait for it to finish before submitting again.');return null;}
   const recovery=!!pending;
+  let resumeSource;
+  if(isResume(op)){
+   try{
+    if(!canResume)throw Error();
+    resumeSource=reviewedResume(scope,op);
+   }catch{setError('Use the original Counter tab and branch to recover this order.');return null;}
+  }
   const existing=restore(scope+'/pending');
   if(existing&&JSON.stringify(existing)!==JSON.stringify(op)){setError('Another pending request requires recheck first. Reload before continuing.');return null;}
   if(!store(scope+'/pending',op)){setError('Cannot preserve request safety record. No request was sent.');return null;}
   activeScopes.add(scope);locked.current=true;setBusy(true);setLast(null);setError('');
   try{
+   if(resumeSource){
+    if(JSON.stringify(restore(scope+'/pending'))!==JSON.stringify(op))throw Error('Unable to verify the saved request.');
+    if((await iam.session()).actorId!==p.actor)throw Error('Sign in as the original cashier before recovering this order.');
+   }
    const receipt=await execute(p.branch,op);
+   if(resumeSource)adoptResume(scope,op,receipt,resumeSource);
    if(['confirm-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
-   store(scope+'/pending',null);
+   const cleared=store(scope+'/pending',null);
+   if(isResume(op)){
+    if(!cleared||sessionStorage.getItem(scope+'/pending')!==null)throw Error('Cart saved. Recheck the request to finish recovery.');
+    retireResume(scope,op);
+   }
    if(live.current){
     setLast(receipt);setPending(null);
     const formatted=formatTransactionOutcome(op,receipt,meta);
@@ -108,15 +126,16 @@ export default function Qualification(p:Props){
   return executeRun(make,meta);
  }
 
+ const resume=pending&&isResume(pending)?resumeNotice(scope,pending,canResume):null;
  const parsedErr=error?translateFailure(error):null;
  const isBlocked=operational?durable.blocked:busy||!!pending||conflict;
- const c:Context={...p,scope,last,clearLast:()=>{setLast(null);setBannerOutcome(null);setModalOutcome(null);},rev,refresh,run,busy:isBlocked,submitting:operational?durable.blocked&&!pending:busy,grant:(m,a)=>has(p.effective,m,a)};
+ const c:Context={...p,scope,last,clearLast:()=>{setLast(null);setBannerOutcome(null);setModalOutcome(null);},rev,refresh,run,busy:isBlocked,submitting:operational?durable.blocked&&!durable.resumePaused&&!pending:busy,grant:(m,a)=>has(p.effective,m,a)};
  return (
   <div className="qualification">
    <div className="workspace-utility-bar">
     <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
     <div className="action-row">
-     {(operational?durable.blocked&&!pending:busy)&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
+     {c.submitting&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
      <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{refresh();p.onRefreshAccess?.();}}>Refresh data</button>
     </div>
    </div>
@@ -134,7 +153,8 @@ export default function Qualification(p:Props){
     </div>
    )}
    {conflict&&!pending&&<div className="notice"><strong>Reconfirmation required</strong><span>Review the refreshed figures before trying again. No request was retried automatically.</span><button type="button" className="secondary" disabled={busy} onClick={()=>{setConflict(false);setError('');}}>Acknowledge &amp; continue</button></div>}
-   {pending&&<div className="notice recovery-banner"><strong>Action needed: Previous submission status uncertain</strong><span>New actions are paused while checking: {describeOperation(pending)}. Recheck the exact request once; never repeat cash collection or refund.</span><button type="button" className="primary" disabled={busy} onClick={()=>void send(pending)}>Recheck exact request</button></div>}
+   {pending&&<div className="notice recovery-banner"><strong>{resume?'Parked order needs recovery':'Action needed: Previous submission status uncertain'}</strong>
+    {resume?<span>{resume.message}</span>:<span>New actions are paused while checking: {describeOperation(pending)}. Recheck the exact request once; never repeat cash collection or refund.</span>}<button type="button" className="primary" disabled={busy||resume?.blocked} onClick={()=>void send(pending)}>Recheck exact request</button></div>}
    <OutcomeBanner outcome={bannerOutcome} onDismiss={()=>setBannerOutcome(null)}/>
    <ConfirmMutationDialog
     pendingConfirm={pendingConfirm}

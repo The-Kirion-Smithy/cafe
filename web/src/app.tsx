@@ -2,6 +2,7 @@ import {lazy,Suspense,useCallback,useEffect,useRef,useState,type FormEvent,type 
 import {health,label,type ProbeResult} from './api.mjs';
 import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from './iam';
 import {Administration} from './admin';
+import {ConfirmDialog} from './ui/Dialog';
 import {PRIMARY_ROUTES,landingRouteFrom,screenMeta,settingsAccessFrom,type RouteId} from './routes';
 import {businessEnabled,operationalBuild,operational} from './qualification-mode';
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
@@ -173,6 +174,7 @@ function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh
 }
 
 export function App(){
+  const [securityConfirm,setSecurityConfirm]=useState(false),[securityNotice,setSecurityNotice]=useState('');
   const [hashState,setHashState]=useState(readHash),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const route=hashState.route,subRoute=hashState.subRoute;
   const generation=useRef(0),selected=useRef(''),authBusy=useRef(false),lastRoute=useRef<Route|'unknown'|undefined>(undefined);
@@ -231,6 +233,12 @@ export function App(){
 
   async function login(u:string,p:string){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.login(u,p);const e=await refresh();if(readHash().route==='login')location.hash='/'+(e?landingRoute(e):'owner');}catch(e){clear();setError(reason(e));}finally{authBusy.current=false;setBusy(false);}}
   async function logout(){if(authBusy.current)return;authBusy.current=true;setBusy(true);setError('');try{await iam.logout();clear();location.hash='/login';}catch(e){clear();setError('Sign-out not confirmed. '+reason(e));location.hash='/login';}finally{authBusy.current=false;setBusy(false);}}
+  async function revokeAll(){
+    if(authBusy.current||!session)return;authBusy.current=true;setBusy(true);setError('');setSecurityNotice('');
+    try{await iam.revoke(session.actorId);clear();setSecurityNotice('All sessions for this account were signed out by the server. Retained transaction requests remain saved.');location.hash='/login';}
+    catch(e){if(e instanceof ApiError&&(e.status===0||e.status>=500||e.status===401)){clear();setSecurityNotice('All-session sign-out is not confirmed. Local access is paused. Sign in as the same operator to recheck retained requests. A new sign-in does not prove older sessions were revoked; review Account security before making another explicit revocation.');location.hash='/login';}else setError(e instanceof Error&&['Another tab is handling this session. Refresh and retry.','Named operator changed. Refresh account security before continuing.','Browser session serialization unavailable.'].includes(e.message)?e.message:reason(e));}
+    finally{setSecurityConfirm(false);authBusy.current=false;setBusy(false);}
+  }
   async function selectBranch(id:string){if(authBusy.current||!branches.some(b=>b.branchId===id))return;const firstSelection=!selected.current;const n=++generation.current;selected.current=id;setBranchId(id);setEffective(null);setError('');try{const e=await iam.effective(id);if(n===generation.current&&e.branchId===id){setEffective(e);if(firstSelection&&(readHash().route==='login'||readHash().route==='owner'))location.hash='/'+landingRoute(e);}}catch(e){if(n===generation.current){setError(reason(e));onError(e);}}}
 
   const branch=branches.find(b=>b.branchId===branchId);
@@ -250,11 +258,12 @@ export function App(){
   const setupAccess=admin||(sales&&(has(effective,'sales','register.manage')||has(effective,'sales','recipe.manage')))||(erp&&has(effective,'erp','stock_setup'));
 
   const ownerFinanceAccess=erp&&(has(effective,'erp','finance_read')||has(effective,'erp','journal_read'));
-  const ownerSalesAccess=sales&&['report.read','approve-close','approve_void','evidence-resolve','approve-cash-operation','register.manage'].some(a=>has(effective,'sales',a));
+  const ownerSalesAccess=sales&&['report.read','approve-close','approve_void','evidence-resolve','approve-cash-operation','register.manage','physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>has(effective,'sales',a));
   const ownerAccess=ownerSalesAccess||ownerFinanceAccess;
 
   // Role-first navigation: only show routes the operator is authorized to use (hiding disabled clutter).
   const visible=routes.filter(x=>
+    (session&&x.id==='account')||
     (!session&&x.id==='login')||
     (session&&x.id==='pos'&&pos)||
     (session&&x.id==='kitchen'&&kitchen)||
@@ -277,6 +286,7 @@ export function App(){
   if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
   else if(loading)view=<section className="panel" aria-busy="true">Checking session…</section>;
   else if(!session)view=<Login onLogin={login} busy={busy} error={error}/>;
+  else if(route==='account')view=<section className="panel"><h2>Sign out all sessions</h2><p>Signed in as {session.displayName}. This ends every session for your named account, including this browser.</p><p>Pending transaction recovery stays saved. Sign in as the same operator to recheck the original request. Do not repeat any cash, payout or physical effect.</p><button type="button" className="danger" disabled={busy} onClick={()=>setSecurityConfirm(true)}>Sign out all sessions</button></section>;
   else if(route==='admin'&&branch&&effective&&!admin)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
   else if(!branch||!effective)view=(
     <section className="panel">
@@ -336,7 +346,7 @@ export function App(){
           <span className={'pill '+(value[1].state==='ok'?'status-delivered':value[1].state==='checking'?'':'status-pending')} title="Server & database connectivity">
             {value[1].state==='ok'?'Online':value[1].state==='checking'?'Checking…':'Degraded'}
           </span>
-          <span className="pill actor-pill">{session?session.displayName:'Unauthenticated'}</span>
+          {session?<a className="secondary-link-btn" href="#/account/security" aria-label={'Account security for '+session.displayName}>{session.displayName}</a>:<span className="pill actor-pill">Unauthenticated</span>}
           {session&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>void logout()}>Sign out</button>}
         </div>
       </header>
@@ -405,6 +415,8 @@ export function App(){
             )}
           </>;
         })()}
+        {securityNotice&&<div className="notice" role="status">{securityNotice}</div>}
+        <ConfirmDialog open={securityConfirm} onClose={()=>{if(!busy)setSecurityConfirm(false);}} onConfirm={()=>void revokeAll()} title="Sign out every session?" body="This signs out all sessions for your named account, including this browser. Retained financial requests stay saved and must be rechecked after signing in as the same operator. Do not repeat a physical effect." confirmLabel="Confirm all-session sign-out" tone="danger" busy={busy}/>
         {session&&error&&<div className="notice" role="alert">{error}</div>}
         {view}
       </main>
@@ -414,7 +426,7 @@ export function App(){
             const primaryId=effective?landingRoute(effective):'owner';
             const ordered=[
               ...visible.filter(x=>x.id===primaryId),
-              ...visible.filter(x=>x.id!==primaryId&&x.id!=='setup'&&x.id!=='status'),
+              ...visible.filter(x=>x.id!==primaryId&&x.id!=='setup'&&x.id!=='status'&&x.id!=='account'),
             ];
             return ordered.slice(0,3).map(x=>(
               <a key={x.id} href={`#/${x.id}`} className="mobile-footnav-link" aria-current={route===x.id?'page':undefined}>
