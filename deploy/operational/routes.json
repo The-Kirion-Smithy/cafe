@@ -3,6 +3,11 @@
   "profile": "CafeOperational source-run",
   "routes": [
     {
+      "method": "POST",
+      "path": "/api/v1/auth/change-password",
+      "admitted": true
+    },
+    {
       "method": "GET",
       "path": "/api/v1/auth/csrf",
       "admitted": true
@@ -605,6 +610,14 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-custody-review",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/closing-daily-expenses",
       "admitted": true,
       "feature": "sales",
@@ -814,6 +827,28 @@
       "scope": "named"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-proposal",
+      "admitted": true,
+      "feature": "sales",
+      "action": "confirm-cart",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-prep-proposals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/credit-requests",
       "admitted": true,
@@ -944,6 +979,20 @@
       "feature": "sales",
       "action": "approve-cash-operation",
       "scope": "named-independent-manager"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/discount-approvals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -1326,6 +1375,14 @@
       "scope": "named"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-candidates",
+      "admitted": true,
+      "feature": "erp",
+      "action": "finance_read",
+      "scope": "named"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-decide",
       "admitted": true,
@@ -1339,14 +1396,6 @@
       "admitted": true,
       "feature": "erp",
       "action": "settle_document",
-      "scope": "named"
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/business/branches/{branchId:guid}/erp/historical-refund-candidates",
-      "admitted": true,
-      "feature": "erp",
-      "action": "finance_read",
       "scope": "named"
     },
     {
@@ -1866,6 +1915,14 @@
           "action": "approve-close"
         }
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/opening-eligible-cashiers",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-cash-operation",
+      "scope": "named"
     },
     {
       "method": "GET",
@@ -3277,14 +3334,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve_void",
-      "admitted": true,
-      "feature": "sales",
-      "action": "approve_void",
-      "scope": "named"
-    },
-    {
-      "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/approve-cash-operation",
       "admitted": true,
       "feature": "sales",
@@ -3306,6 +3355,22 @@
       "feature": "sales",
       "action": "approve-exchange-cancel",
       "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/approve_void",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve_void",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/authorize-close",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-close",
+      "scope": "named-independent-manager"
     },
     {
       "method": "POST",
@@ -3652,11 +3717,35 @@
       "scope": "paired-terminal"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/exchange-cancel-approvals",
+      "admitted": true,
+      "feature": "sales",
+      "action": "exchange-cancel",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/exchange-cancel-candidates",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-exchange-cancel",
+      "scope": "named-independent-manager"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/fulfill",
       "admitted": true,
       "feature": "sales",
       "action": "fulfill",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/initiate-close",
+      "admitted": true,
+      "feature": "sales",
+      "action": "count",
       "scope": "paired-terminal"
     },
     {
@@ -3729,6 +3818,14 @@
       "admitted": true,
       "feature": "sales",
       "action": "orders.read",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/pause",
+      "admitted": true,
+      "feature": "sales",
+      "action": "open",
       "scope": "paired-terminal"
     },
     {
@@ -3812,6 +3909,30 @@
       "scope": "owner"
     },
     {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/request-variance-authorization",
+      "admitted": true,
+      "feature": "sales",
+      "action": "close",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/resume",
+      "admitted": true,
+      "feature": "sales",
+      "action": "open",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/shift-lifecycle",
+      "admitted": true,
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "paired-terminal"
+    },
+    {
       "method": "GET",
       "path": "/api/v1/business/branches/{branchId:guid}/sales/tenders",
       "admitted": true,
@@ -3867,11 +3988,6 @@
       "admitted": true
     },
     {
-      "method": "POST",
-      "path": "/api/v1/platform/branches/{branchId:guid}/devices/{deviceId:guid}/revoke",
-      "admitted": true
-    },
-    {
       "method": "GET",
       "path": "/api/v1/platform/branches/{branchId:guid}/devices/current",
       "admitted": true
@@ -3884,6 +4000,11 @@
     {
       "method": "POST",
       "path": "/api/v1/platform/branches/{branchId:guid}/devices/pair",
+      "admitted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/devices/{deviceId:guid}/revoke",
       "admitted": true
     },
     {
@@ -3903,12 +4024,27 @@
     },
     {
       "method": "PUT",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/members/{actorId:guid}/status",
+      "admitted": true
+    },
+    {
+      "method": "PUT",
       "path": "/api/v1/platform/branches/{branchId:guid}/iam/roles/{roleId:guid}",
       "admitted": true
     },
     {
       "method": "POST",
       "path": "/api/v1/platform/branches/{branchId:guid}/iam/users",
+      "admitted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/users/{actorId:guid}/reset-password",
+      "admitted": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/platform/branches/{branchId:guid}/iam/users/{actorId:guid}/revoke-sessions",
       "admitted": true
     },
     {
@@ -3930,54 +4066,6 @@
       "method": "GET",
       "path": "/health/ready",
       "admitted": true
-    },
-    {
-      "method": "GET",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/shift-lifecycle",
-      "admitted": true,
-      "feature": "sales",
-      "action": "shift.read",
-      "scope": "paired-terminal"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/pause",
-      "admitted": true,
-      "feature": "sales",
-      "action": "open",
-      "scope": "paired-terminal"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/resume",
-      "admitted": true,
-      "feature": "sales",
-      "action": "open",
-      "scope": "paired-terminal"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/initiate-close",
-      "admitted": true,
-      "feature": "sales",
-      "action": "count",
-      "scope": "paired-terminal"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/request-variance-authorization",
-      "admitted": true,
-      "feature": "sales",
-      "action": "close",
-      "scope": "paired-terminal"
-    },
-    {
-      "method": "POST",
-      "path": "/api/v1/business/branches/{branchId:guid}/sales/authorize-close",
-      "admitted": true,
-      "feature": "sales",
-      "action": "approve-close",
-      "scope": "named-independent-manager"
     }
   ]
 }

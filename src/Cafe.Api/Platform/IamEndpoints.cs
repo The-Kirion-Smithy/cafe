@@ -11,6 +11,9 @@ public sealed record CreateUserRequest(string Username,string DisplayName,string
 public sealed record RoleRequest(string Name,PermissionDto[] Permissions);
 public sealed record AssignRoleRequest(Guid RoleId);
 public sealed record FeatureRequest(bool Enabled);
+public sealed record ChangePasswordRequest(string CurrentPassword,string NewPassword);
+public sealed record ResetPasswordRequest(string NewPassword);
+public sealed record MemberStatusRequest(bool Enabled);
 public static class IamEndpoints
 {
  public const string CookieName="__Host-cafe-session";
@@ -94,6 +97,21 @@ public static class IamEndpoints
   api.MapGet("/auth/session",Current);
   api.MapPost("/auth/logout",(HttpContext c,CafeDbContext db,CancellationToken ct)=>Logout(c,db,ct,false));
   api.MapPost("/auth/revoke-all",(HttpContext c,CafeDbContext db,CancellationToken ct)=>Logout(c,db,ct,true));
+  api.MapPost("/auth/change-password",async(ChangePasswordRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>{
+   if(string.IsNullOrEmpty(req.CurrentPassword)||req.CurrentPassword.Length>128||!ValidPassword(req.NewPassword)||req.CurrentPassword==req.NewPassword)return Results.BadRequest(new{detail="New password must be 14 to 128 characters and differ from current password."});
+   var actor=Actor(c);var session=SessionId(c);
+   await using var tx=await db.Database.BeginTransactionAsync(ct);
+   await HistoricalAuthorityFence.AcquireAsync(db,ct);
+   var user=await db.Users.SingleOrDefaultAsync(x=>x.Id==actor,ct);
+   if(user is null||Hasher.VerifyHashedPassword(user,user.PasswordHash,req.CurrentPassword)==PasswordVerificationResult.Failed)return Results.Unauthorized();
+   var nextHash=Hasher.HashPassword(user,req.NewPassword);
+   await db.Users.Where(x=>x.Id==actor).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PasswordHash,nextHash),ct);
+   await db.Sessions.Where(s=>s.ActorId==actor&&s.Id!=session&&!s.Revoked).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
+   var branches=await db.Members.Where(m=>m.ActorId==actor&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
+   foreach(var branch in branches)db.Audits.Add(new(Guid.NewGuid(),actor,branch,"iam","password.change","user",actor.ToString(),"Self-service password change",c.TraceIdentifier,DateTimeOffset.UtcNow));
+   await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
+   return Results.NoContent();
+  });
   api.MapGet("/platform/branches",async(HttpContext c,CafeDbContext db,CancellationToken ct)=>{
    var actor=Actor(c);var owner=await db.Users.Where(u=>u.Id==actor).Select(u=>u.IsOwner).SingleAsync(ct);
    return Results.Ok(await (from m in db.Members join b in db.BranchProfiles on m.BranchId equals b.BranchId where m.ActorId==actor&&m.Enabled select new{branchId=b.BranchId,b.Name,isOwner=owner}).ToListAsync(ct));
@@ -108,7 +126,7 @@ public static class IamEndpoints
   admin.MapGet("",async(Guid branchId,HttpContext c,CafeDbContext db,CancellationToken ct)=>{
    if(!await Owner(db,c,branchId,ct))return Results.Forbid();
    var roles=await db.Roles.Where(r=>r.BranchId==branchId).ToListAsync(ct);var permissions=await db.RolePermissions.Where(p=>p.BranchId==branchId).ToListAsync(ct);
-   var members=await (from m in db.Members join u in db.Users on m.ActorId equals u.Id where m.BranchId==branchId&&m.Enabled select new{actorId=u.Id,u.Username,u.DisplayName,u.IsOwner,roleId=db.RoleAssignments.Where(a=>a.BranchId==branchId&&a.ActorId==u.Id).Select(a=>(Guid?)a.RoleId).FirstOrDefault()}).ToListAsync(ct);
+   var members=await (from m in db.Members join u in db.Users on m.ActorId equals u.Id where m.BranchId==branchId orderby m.Enabled descending,u.IsOwner descending,u.DisplayName select new{actorId=u.Id,u.Username,u.DisplayName,u.IsOwner,enabled=m.Enabled,roleId=db.RoleAssignments.Where(a=>a.BranchId==branchId&&a.ActorId==u.Id).Select(a=>(Guid?)a.RoleId).FirstOrDefault()}).ToListAsync(ct);
    return Results.Ok(new{roles=roles.Select(r=>new{r.RoleId,r.Name,permissions=permissions.Where(p=>p.RoleId==r.RoleId).Select(p=>new PermissionDto(p.Feature,p.Action))}),members,permissionCatalog=IamPolicy.Catalog.Where(p=>p.Feature!="iam"),features=await IamPolicy.FeatureList(db,branchId,ct)});
   });
   admin.MapPut("/roles/{roleId:guid}",(Guid branchId,Guid roleId,RoleRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,"role.change",roleId.ToString(),async()=>{
@@ -135,6 +153,31 @@ public static class IamEndpoints
    if(feature=="iam"||!IamPolicy.Available(feature))return Results.Conflict(new{code="feature_unavailable_or_required"});
    var row=await db.Features.SingleOrDefaultAsync(f=>f.BranchId==branchId&&f.Feature==feature,ct);
    if(row is null)db.Features.Add(new(branchId,feature,req.Enabled));else db.Entry(row).CurrentValues.SetValues(row with{Enabled=req.Enabled});return null;
+  },ct));
+  admin.MapPost("/users/{actorId:guid}/reset-password",(Guid branchId,Guid actorId,ResetPasswordRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,"password.reset",actorId.ToString(),async()=>{
+   if(!ValidPassword(req.NewPassword))return Results.BadRequest(new{detail="Password must be 14 to 128 characters."});
+   var target=await (from m in db.Members join u in db.Users on m.ActorId equals u.Id where m.BranchId==branchId&&u.Id==actorId select u).SingleOrDefaultAsync(ct);
+   if(target is null||target.IsOwner)return Results.Forbid();
+   var nextHash=Hasher.HashPassword(target,req.NewPassword);
+   await db.Users.Where(u=>u.Id==actorId).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.PasswordHash,nextHash),ct);
+   await db.Sessions.Where(s=>s.ActorId==actorId&&!s.Revoked).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
+   return null;
+  },ct));
+  admin.MapPut("/members/{actorId:guid}/status",(Guid branchId,Guid actorId,MemberStatusRequest req,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,req.Enabled?"member.enable":"member.disable",actorId.ToString(),async()=>{
+   var target=await (from m in db.Members join u in db.Users on m.ActorId equals u.Id where m.BranchId==branchId&&u.Id==actorId select new{m,u.IsOwner}).SingleOrDefaultAsync(ct);
+   if(target is null||target.IsOwner||actorId==Actor(c))return Results.Forbid();
+   await db.Members.Where(m=>m.BranchId==branchId&&m.ActorId==actorId).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Enabled,req.Enabled),ct);
+   if(!req.Enabled)
+   {
+    await db.Sessions.Where(s=>s.ActorId==actorId&&!s.Revoked).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
+    await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE platform_device SET revoked_at=now(), revoked_by={Actor(c)} WHERE branch_id={branchId} AND actor_id={actorId} AND revoked_at IS NULL",ct);
+   }
+   return null;
+  },ct));
+  admin.MapPost("/users/{actorId:guid}/revoke-sessions",(Guid branchId,Guid actorId,HttpContext c,CafeDbContext db,CancellationToken ct)=>AdminWrite(db,c,branchId,"session.revoke-user",actorId.ToString(),async()=>{
+   if(actorId==Actor(c)||!await db.Members.AnyAsync(m=>m.BranchId==branchId&&m.ActorId==actorId,ct))return Results.Forbid();
+   await db.Sessions.Where(s=>s.ActorId==actorId&&!s.Revoked).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.Revoked,true),ct);
+   return null;
   },ct));
  }
 }

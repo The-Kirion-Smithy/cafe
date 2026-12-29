@@ -546,7 +546,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
 
         // Independent discrepancy investigation MUST succeed in ClosingAuthorization (even though sh.version > count_version)
         var invId = Id();
-        await f.Call("approve-cash-operation", (s, a) => s.RecordDiscrepancyInvestigationAsync(a, new(invId, Id().ToString("N")), new(invId, invId, shiftId, cntRes.Version, "Coin miscount", "Verified 5 PHP coin error")), f.Manager);
+        await f.Call("approve-cash-operation", (s, a) => s.RecordDiscrepancyInvestigationAsync(a, new(invId, Id().ToString("N")), new(invId, invId, shiftId, cntRes.Version, "Coin miscount", "Verified 5 PHP coin error", discPolId)), f.Manager);
 
         // AuthorizeAndCloseAsync MUST fail if dailyExpenseHandovers is omitted
         var failApprId = Id();
