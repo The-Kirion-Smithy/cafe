@@ -1,9 +1,9 @@
 name: Platform qualification
 on:
   push:
-    branches: ['forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration','forge/cafe-r1-rehearsal-*']
+    branches: ['main','forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration','forge/cafe-r1-rehearsal-*']
   pull_request:
-    branches: ['forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-erp-r1-integration']
 permissions:
   contents: read
 concurrency:
@@ -45,9 +45,10 @@ jobs:
           dotnet list src/Cafe.Api/Cafe.Api.csproj package --include-transitive --vulnerable --format json > evidence/dependency-audit.json
           dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           test -f tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj
-          if [[ "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' || "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" != forge/cafe-r1-w04-platform ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/main' || "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' || "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" != forge/cafe-r1-w04-platform ]]; then
             test -f tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj
             test -f tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj
+            test -f tests/Cafe.Printing.Tests/Cafe.Printing.Tests.csproj
           fi
           failures=0
           while IFS= read -r p; do
@@ -68,6 +69,14 @@ jobs:
             fi
           done < <(find tests -name '*.Tests.csproj' | sort)
           test "$failures" = 0
+      - name: Operational profile build, route contract and grant check
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperational=true --no-restore
+          ASPNETCORE_ENVIRONMENT=Operational CAFE_HOST_MODE=operational CAFE_PUBLIC_ORIGIN=https://ci.local dotnet run --no-build -c Release -p:CafeOperational=true --project src/Cafe.Api -- --inspect-contract | tee evidence/operational-contract.txt
+          python3 deploy/operational/render-grants.py > evidence/rendered-grants.sql
+          test -s evidence/rendered-grants.sql
       - name: Host migration and readiness
         shell: bash
         run: |

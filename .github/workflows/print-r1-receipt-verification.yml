@@ -1,7 +1,9 @@
 name: PRINT-R1 Receipt Print-to-PDF Verification
 on:
   push:
-    branches: ['antigravity/ux-r1-web-experience']
+    branches: ['main', 'antigravity/ux-r1-web-experience']
+  pull_request:
+    branches: ['main']
   workflow_dispatch:
 permissions:
   contents: read

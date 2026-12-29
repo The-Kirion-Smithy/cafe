@@ -1,9 +1,9 @@
 name: Web and native build qualification
 on:
   push:
-    branches: ['forge/cafe-r1-rehearsal-*','forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-r1-rehearsal-*','forge/cafe-erp-r1-integration']
   pull_request:
-    branches: ['forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-erp-r1-integration']
 permissions:
   contents: read
 concurrency:
@@ -49,8 +49,10 @@ jobs:
           fi
           npm audit --json > ../evidence-web/npm-audit.json
           npm run build
+          npm run build:operational
           npm test | tee ../evidence-web/unit.txt
           npx playwright install --with-deps chromium
+          npx playwright test --config ../tests/browser/client-only.config.ts --reporter=line | tee ../evidence-web/client-only-browser.txt
           test "$locked" = 1
       - name: Real HTTPS browser IAM and responsive qualification
         shell: bash
