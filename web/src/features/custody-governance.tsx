@@ -5,14 +5,14 @@ import {Dialog} from '../ui/Dialog';
 import {humanStatus,shortCode} from '../ui/Humanize';
 
 export function CustodyGovernance(c:Context){
- const custodyQueue=useRead<Row[]>(c,'erp','closing-custody-review','approve-cash-operation',true,'sales');
- const registers=useRead<Row[]>(c,'erp','opening-registers','approve-cash-operation',false,'sales');
- const eligibleCashiers=useRead<Row[]>(c,'erp','opening-eligible-cashiers','approve-cash-operation',false,'sales');
- const drops=useRead<Row[]>(c,'erp','closing-drop-queue','approve-cash-operation',true,'sales');
- const funding=useRead<Row[]>(c,'erp','opening-additional-fundings','approve-cash-operation',true,'sales');
  const [action,setAction]=useState<''|'opening-additional-funding'|'transfer'|'deposit'|'investigation'>('');
  const [selectedRow,setSelectedRow]=useState<Row|null>(null);
  const [evidence,setEvidence]=useState(''),[findings,setFindings]=useState(''),[amount,setAmount]=useState(''),[drawer,setDrawer]=useState(''),[cashier,setCashier]=useState('');
+ const custodyQueue=useRead<Row[]>(c,'erp','closing-custody-review','approve-cash-operation',true,'sales');
+ const registers=useRead<Row[]>(c,'erp','opening-registers','approve-cash-operation',false,'sales');
+ const eligibleCashiers=useRead<Row[]>(c,'erp',drawer?'opening-eligible-cashiers?drawerId='+encodeURIComponent(drawer):'','approve-cash-operation',false,'sales');
+ const drops=useRead<Row[]>(c,'erp','closing-drop-queue','approve-cash-operation',true,'sales');
+ const funding=useRead<Row[]>(c,'erp','opening-additional-fundings','approve-cash-operation',true,'sales');
 
  function fundingForm(){
   setAction('opening-additional-funding');setSelectedRow(null);
@@ -22,9 +22,9 @@ export function CustodyGovernance(c:Context){
   setAction(kind);setSelectedRow(row);setEvidence('');setFindings('');
  }
 
- const cashierOptions=(eligibleCashiers.data??[]).filter(m=>m.actorId!==c.actor);
+ const cashierOptions=(eligibleCashiers.data??[]).filter(m=>m.cashierId!==c.actor);
  let amountOk=false;try{amountOk=cents(amount)>0;}catch{}
- const fundingReady=action==='opening-additional-funding'&&registers.current&&!registers.error&&eligibleCashiers.current&&!eligibleCashiers.error&&cashierOptions.some(m=>m.actorId===cashier)&&!!drawer&&amountOk&&!!evidence.trim();
+ const fundingReady=action==='opening-additional-funding'&&registers.current&&!registers.error&&eligibleCashiers.current&&!eligibleCashiers.error&&cashierOptions.some(m=>m.cashierId===cashier)&&!!drawer&&amountOk&&!!evidence.trim();
 
  function fundingCommand(){
   if(!fundingReady)throw Error('Verify eligible cashier, register and positive funding amount.');
@@ -95,8 +95,12 @@ export function CustodyGovernance(c:Context){
    <Dialog open={action==='opening-additional-funding'} onClose={()=>setAction('')} title="Authorize additional opening funding" variant="drawer-right">
     <div className="form-stack">
      {eligibleCashiers.error&&<p role="alert">{eligibleCashiers.error}</p>}
-     <Pick label="Eligible cashier" rows={cashierOptions} field="actorId" display={r=>`${str(r.displayName)} (@${str(r.username)})`} value={cashier} set={setCashier}/>
-     <Pick label="Funding register" rows={(registers.data??[]).filter(r=>r.enabled===true)} field="drawerId" display={registerName} value={drawer} set={setDrawer}/>
+     <Pick label="Funding register" rows={(registers.data??[]).filter(r=>r.enabled===true)} field="drawerId" display={registerName} value={drawer} set={v=>{setDrawer(v);setCashier('');}}/>
+     {drawer?(
+      <Pick label="Eligible cashier" rows={cashierOptions} field="cashierId" display={r=>str(r.displayName)} value={cashier} set={setCashier}/>
+     ):(
+      <p className="muted">Select a funding register first to load eligible cashiers.</p>
+     )}
      <Input label="Additional opening amount (PHP)" value={amount} set={setAmount}/>
      <Input label="Opening funding reason" value={evidence} set={setEvidence}/>
      <Btn disabled={c.busy||!fundingReady} onClick={()=>void c.run(()=>erp('opening-additional-funding',fundingCommand()),{title:'Record independent custody evidence',critical:true,confirmTitle:'Record this independent custody decision?',confirmBody:'Authorize funding for a future opening only. This neither repeats a physical movement nor closes or opens a shift.',confirmLabel:'Record custody decision',onSuccess:()=>setAction('')})}>Review custody decision</Btn>

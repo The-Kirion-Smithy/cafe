@@ -121,12 +121,12 @@ export function SettingsWorkspace(c:Context){
   if(!selectedTerminalId||!canManagePrinter)return;
   const existing=selectedPrinter;
   const is80=nextMm==='80';
+  const deviceAddress=typeof existing?.deviceAddress==='string'&&existing.deviceAddress.trim()?existing.deviceAddress.trim():null;
   const rawTransport=typeof existing?.transportKind==='string'?existing.transportKind.trim():'';
-  const transportKind=['WindowsQueue','BluetoothClassic','None'].includes(rawTransport)?rawTransport:'WindowsQueue';
+  const transportKind=deviceAddress?(['WindowsQueue','BluetoothClassic'].includes(rawTransport)?rawTransport:'WindowsQueue'):'None';
   const rawEncoding=typeof existing?.encoding==='string'?existing.encoding.trim():'';
   const encoding=['CP437','CP858','UTF8'].includes(rawEncoding)?rawEncoding:'UTF8';
-  const deviceName=typeof existing?.deviceName==='string'&&existing.deviceName.trim()?existing.deviceName.trim():'Front Counter Printer';
-  const deviceAddress=typeof existing?.deviceAddress==='string'&&existing.deviceAddress.trim()?existing.deviceAddress.trim():null;
+  const deviceName=transportKind==='None'?null:(typeof existing?.deviceName==='string'&&existing.deviceName.trim()?existing.deviceName.trim():'Front Counter Printer');
   c.run(()=>erp('printer-config',{
    revisionId:uid(),
    expectedRevisionId:typeof existing?.revisionId==='string'?id(existing.revisionId):null,

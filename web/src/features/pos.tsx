@@ -145,14 +145,6 @@ export function Cashier(c:Context){
 
  useEffect(()=>{if(!drawer&&registers.data?.length===1)setDrawer(id(registers.data[0].drawerId));},[drawer,registers.data]);
 
- // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
- useEffect(()=>{
-  const timer=window.setInterval(()=>{
-   if(!document.hidden&&!c.busy&&c.subRoute==='handoff')c.refresh();
-  },6000);
-  return()=>window.clearInterval(timer);
- },[c.busy,c.refresh,c.subRoute]);
-
  // Auto-select pending cash/refund exchange for recovery, or trigger Receipt Wizard when actively paid order settles.
  useEffect(()=>{
   const list=orders.data??[];
@@ -436,6 +428,13 @@ export function Cashier(c:Context){
  const defaultPosTab='sell';
  const posTab=posTabOverride??defaultPosTab;
  const setPosTab=(next:string)=>setPosTabOverride(next);
+ // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
+ useEffect(()=>{
+  const timer=window.setInterval(()=>{
+   if(!document.hidden&&!c.busy&&(posTab==='handoff'||c.subRoute==='handoff'))c.refresh();
+  },6000);
+  return()=>window.clearInterval(timer);
+ },[c.busy,c.refresh,c.subRoute,posTab]);
  // Recovery has already persisted the cart. A receipt only refreshes this view.
  useEffect(()=>{
   if(c.last?.result.state!=='Resumed')return;
@@ -1069,7 +1068,7 @@ export function Cashier(c:Context){
     defaultWidthMm={printerPaperWidth}
     isReprint={false}
     busy={c.busy}
-    onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(wizardOrder.saleId),reason:'Customer receipt print'})):undefined}
+    onQueueThermal={c.grant('sales','confirm-cart')&&typeof s?.terminalId==='string'&&s.terminalId.trim()?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',kind==='CustomerReceipt'?{jobId:uid(),saleId:id(wizardOrder.saleId),terminalId:id(s.terminalId),reason:'Customer receipt print'}:{jobId:uid(),saleId:id(wizardOrder.saleId),terminalId:id(s.terminalId),station:null,reason:'Kitchen ticket print'})):undefined}
    />
   </div>
  );
@@ -1575,7 +1574,7 @@ export function Cashier(c:Context){
      isReprint={true}
      reprintCopy={historyPreview.reprintCopy}
      busy={c.busy}
-     onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(historyPreview.order.saleId),reason:'History reprint copy'})):undefined}
+     onQueueThermal={c.grant('sales','confirm-cart')&&typeof s?.terminalId==='string'&&s.terminalId.trim()?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',kind==='CustomerReceipt'?{jobId:uid(),saleId:id(historyPreview.order.saleId),terminalId:id(s.terminalId),reason:'History reprint copy'}:{jobId:uid(),saleId:id(historyPreview.order.saleId),terminalId:id(s.terminalId),station:null,reason:'History kitchen ticket reprint'})):undefined}
     />
    )}
   </div>
@@ -1766,7 +1765,7 @@ export function Cashier(c:Context){
        <div className="muted" style={{fontSize:'13px'}}>{readyAlerts.map(a=>`${a.description} (${fmtTime(a.readyAt)})`).join(' · ')}</div>
       </div>
       <div className="action-row">
-       <button type="button" className="primary compact-btn" onClick={()=>setPosTab('handoff')}>Go to Handoff</button>
+       <button type="button" className="primary compact-btn" onClick={()=>{setPosTab('handoff');window.location.hash='#/pos/handoff';}}>Go to Handoff</button>
        <button type="button" className="secondary compact-btn" onClick={()=>setReadyAlerts([])}>Dismiss</button>
       </div>
      </div>

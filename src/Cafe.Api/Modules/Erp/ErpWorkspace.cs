@@ -721,11 +721,36 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftAttendanceLinksAsync(w,shiftId,limit??50,offset??0,t),ct));
         }));
         // CX-08 Vertical 5 (R02 residual): Native Customer Receipt & Kitchen Ticket thermal print jobs
-        ExpenseWrite<Cafe.Api.Modules.Sales.RequestCustomerReceiptPrint>(e,"customer-receipt-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestCustomerReceiptThermalPrintAsync(a,r,c,t));
-        e.MapPost("/kitchen-ticket-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales")??await Access(http,access,branchId,"kitchen-ack",ct,"sales");
+        e.MapPost("/customer-receipt-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestCustomerReceiptPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales");
             if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
-            var result=await service.RequestKitchenTicketThermalPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            var isSupervisor=await Access(http,access,branchId,"register.manage",ct,"sales") is not null
+                          ||await Access(http,access,branchId,"approve-close",ct,"sales") is not null;
+            Guid? bound=null;
+            if(!isSupervisor)
+            {
+                bound=await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct);
+                if(bound is null)return Results.Forbid();
+            }
+            var result=await service.RequestCustomerReceiptThermalPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapPost("/kitchen-ticket-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Persistence.CafeDbContext db,IConfiguration cfg,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var kitchenScope=await Access(http,access,branchId,"kitchen-ack",ct,"sales");
+            var scope=kitchenScope??await Access(http,access,branchId,"confirm-cart",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            Guid? bound=null;
+            if(kitchenScope is null)
+            {
+                var isSupervisor=await Access(http,access,branchId,"register.manage",ct,"sales") is not null
+                              ||await Access(http,access,branchId,"approve-close",ct,"sales") is not null;
+                if(!isSupervisor)
+                {
+                    bound=await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct);
+                    if(bound is null)return Results.Forbid();
+                }
+            }
+            var result=await service.RequestKitchenTicketThermalPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct,bound);
             return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
         }));
 

@@ -48,10 +48,11 @@ public static class IamEndpoints
   var u=await db.Users.AsNoTracking().SingleOrDefaultAsync(x=>x.Username==Normalize(request.Username),ct);
   var verified=Hasher.VerifyHashedPassword(u??Dummy,u?.PasswordHash??DummyHash,request.Password);
   if(u is null||verified==PasswordVerificationResult.Failed) return Results.Unauthorized();
+  var branches=await db.Members.Where(m=>m.ActorId==u.Id&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
+  if(branches.Count==0) return Results.Unauthorized();
   var token=SessionTokens.Generate();var expires=DateTimeOffset.UtcNow.AddHours(8);
   var sessionId=Guid.NewGuid();
   db.Sessions.Add(new(sessionId,u.Id,SessionTokens.Digest(token),expires,false));
-  var branches=await db.Members.Where(m=>m.ActorId==u.Id&&m.Enabled).Select(m=>m.BranchId).ToListAsync(ct);
   foreach(var branch in branches)db.Audits.Add(new(Guid.NewGuid(),u.Id,branch,"iam","login","session",sessionId.ToString(),"Named login",c.TraceIdentifier,DateTimeOffset.UtcNow));
   await db.SaveChangesAsync(ct);
   c.Response.Cookies.Append(CookieName,token,Cookie(expires));

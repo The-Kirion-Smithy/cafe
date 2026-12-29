@@ -69,7 +69,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
                 db.Branches.Add(new(f.Branch));
                 foreach (var (actor, session, actions) in new[]
                 {
-                    (f.Cashier, f.CashierSession, new[] { "shift.read", "open", "confirm", "cash-intent", "cash-complete", "evidence-submit", "drawer-operation-complete", "blind-view", "count", "close", "fulfill" }),
+                    (f.Cashier, f.CashierSession, new[] { "shift.read", "open", "confirm", "confirm-cart", "cash-intent", "cash-complete", "evidence-submit", "drawer-operation-complete", "blind-view", "count", "close", "fulfill" }),
                     (f.Manager, f.ManagerSession, new[] { "shift.read", "close-review", "approve-close", "approve-cash-operation", "report.read" }),
                     (f.Kitchen, f.KitchenSession, new[] { "kitchen-ack", "prepare", "ready" }),
                     (f.DualRoleOwner, f.DualRoleOwnerSession, new[] { "shift.read", "open", "count", "close", "close-review", "approve-close" })
@@ -588,6 +588,21 @@ public sealed class PostgresForgeLifecycleConformanceTests
         var handoverId = Id();
         var handoverRes = await f.Call("close", (s, a) => s.RecordShiftObligationHandoverAsync(a, new(handoverId, Id().ToString("N")), new RecordShiftObligationHandover(handoverId, handoverId, shiftId, "PendingEvidenceReview", tenderId, "Hand off pending GCash verification to next shift")));
         Assert.Contains("PendingAssumption", handoverRes.Json);
+
+        // Kitchen operator without a paired POS terminal queues a kitchen ticket with TerminalId = Guid.Empty -> resolved from order's shift terminal.
+        var ktJobId = Id();
+        var ktRes = await f.Call("kitchen-ack", (s, a) => s.RequestKitchenTicketThermalPrintAsync(a, new(ktJobId, Id().ToString("N")), new RequestKitchenTicketPrint(ktJobId, ktJobId, saleId, Guid.Empty, null, "Kitchen station ticket copy")), f.Kitchen);
+        Assert.Contains(f.Terminal.ToString("D"), ktRes.Json, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"documentKind\":\"KitchenTicket\"", ktRes.Json);
+
+        // Cashier customer receipt print must match bound terminal when device custody is enforced.
+        var wrongTerminal = Id();
+        var badJobId = Id();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            f.Call("confirm-cart", (s, a) => s.RequestCustomerReceiptThermalPrintAsync(a, new(badJobId, Id().ToString("N")), new RequestCustomerReceiptPrint(badJobId, badJobId, saleId, f.Terminal, "Wrong device check"), default, wrongTerminal)));
+        var okJobId = Id();
+        var okReceipt = await f.Call("confirm-cart", (s, a) => s.RequestCustomerReceiptThermalPrintAsync(a, new(okJobId, Id().ToString("N")), new RequestCustomerReceiptPrint(okJobId, okJobId, saleId, f.Terminal, "Customer receipt print"), default, f.Terminal));
+        Assert.Contains("\"documentKind\":\"CustomerReceipt\"", okReceipt.Json);
     }
 }
 #endif

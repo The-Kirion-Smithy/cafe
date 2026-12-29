@@ -483,12 +483,17 @@ public sealed partial class SalesTransactions
             var why=Bounded(c.Reason,160);
             var stationFilter=string.IsNullOrWhiteSpace(c.Station)?null:NormalizeStation(c.Station);
             var s=new Sql(w,t);
-            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(c.TerminalId)));
             var ord=await s.One("""
-                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,COALESCE(bp."Name",o.branch_id::text)
-                FROM sales_order o LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
+                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,COALESCE(bp."Name",o.branch_id::text),sh.terminal_id
+                FROM sales_order o
+                JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+                LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
                 WHERE o.branch_id=@b AND o.sale_id=@sale FOR SHARE OF o
-                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),BranchName:x.GetString(4)),("sale",Id(c.SaleId)));
+                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),BranchName:x.GetString(4),OrderTerminalId:x.GetGuid(5)),("sale",Id(c.SaleId)));
+            var terminalId=c.TerminalId!=Guid.Empty?c.TerminalId:ord.OrderTerminalId;
+            if(scope.Action is "confirm-cart" or "close"&&boundTerminalId.HasValue&&terminalId!=boundTerminalId.Value)
+                throw new UnauthorizedAccessException("Cashier kitchen ticket print must target bound terminal");
+            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(terminalId)));
             using var doc=JsonDocument.Parse(ord.BillJson);
             var items=new List<object>();
             if(doc.RootElement.TryGetProperty("lines",out var arr)&&arr.ValueKind==JsonValueKind.Array)
@@ -528,12 +533,12 @@ public sealed partial class SalesTransactions
                 INSERT INTO sales_thermal_print_job(branch_id,job_id,terminal_id,document_kind,sale_id,is_reprint,copy_number,
                   payload_json,payload_sha256,status,attempt_count,reason,requested_by,source_id)
                 VALUES(@b,@job,@term,'KitchenTicket',@sale,@reprint,@copy,@json,@sha,'Pending',0,@why,@actor,@source)
-                """,("job",c.JobId),("term",c.TerminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
+                """,("job",c.JobId),("term",terminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
                 ("json",payload),("sha",sha),("why",why),("actor",s.Actor),("source",c.SourceId));
             await s.Change("INSERT INTO sales_thermal_print_event(branch_id,event_id,job_id,event_kind,detail,actor) VALUES(@b,@ev,@job,@kind,@detail,@actor)",
                 ("ev",Guid.NewGuid()),("job",c.JobId),("kind",isReprint?"ReprintRequested":"Enqueued"),
                 ("detail",isReprint?$"Kitchen ticket COPY #{copyNumber}: {why}":$"Kitchen ticket queued: {why}"),("actor",s.Actor));
-            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,c.TerminalId,documentKind="KitchenTicket",station=stationFilter??"ALL",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
+            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,terminalId,documentKind="KitchenTicket",station=stationFilter??"ALL",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
         },ct);
     }
 }

@@ -58,6 +58,7 @@ jobs:
               Cafe.Platform.Tests) minimum=5 ;;
               Cafe.Sales.Tests) minimum=31 ;;
               Cafe.Erp.Tests) minimum=43 ;;
+              Cafe.Printing.Tests) minimum=12 ;;
             esac
             if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore -p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
               echo "$name failed restore or test" | tee -a evidence/suite-status.txt
@@ -69,14 +70,6 @@ jobs:
             fi
           done < <(find tests -name '*.Tests.csproj' | sort)
           test "$failures" = 0
-      - name: Operational profile build, route contract and grant check
-        shell: bash
-        run: |
-          set -euo pipefail
-          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperational=true --no-restore
-          ASPNETCORE_ENVIRONMENT=Operational CAFE_HOST_MODE=operational CAFE_PUBLIC_ORIGIN=https://ci.local dotnet run --no-build -c Release -p:CafeOperational=true --project src/Cafe.Api -- --inspect-contract | tee evidence/operational-contract.txt
-          python3 deploy/operational/render-grants.py > evidence/rendered-grants.sql
-          test -s evidence/rendered-grants.sql
       - name: Host migration and readiness
         shell: bash
         run: |
@@ -102,6 +95,14 @@ jobs:
           trap 'kill $! || true' EXIT
           curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready
           python3 deploy/iam-smoke.py | tee evidence/iam-smoke.txt
+      - name: Operational profile build, route contract and grant check
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperational=true --no-restore
+          ASPNETCORE_ENVIRONMENT=Operational CAFE_HOST_MODE=operational CAFE_PUBLIC_ORIGIN=https://ci.local dotnet run --no-build -c Release -p:CafeOperational=true --project src/Cafe.Api -- --inspect-contract | tee evidence/operational-contract.txt
+          python3 deploy/operational/render-grants.py > evidence/rendered-grants.sql
+          test -s evidence/rendered-grants.sql
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
