@@ -146,9 +146,10 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     private static async Task<Shift> Own(Sql s,Custody c,string state="Open")
     {
         var sh=await ShiftBy(s,c.ShiftId);
+        Must(sh.Cashier==s.Actor&&sh.Terminal==c.TerminalId&&sh.Epoch==c.Epoch,"Original custody/epoch required");
         if(state=="Open"&&sh.State!="Open")
             CafePosShiftLifecycleAdapter.RequireOperationalCommand(sh.State,PosOperationalCommand.CreateOrder);
-        Must(sh.Cashier==s.Actor&&sh.Terminal==c.TerminalId&&sh.Epoch==c.Epoch&&sh.Version==c.Version&&sh.State==state,"Original custody/version/epoch required");
+        Must(sh.Version==c.Version&&sh.State==state,"Original custody/version/epoch required");
         Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled)",x=>x.GetBoolean(0),("drawer",sh.Drawer),("terminal",sh.Terminal)),"Register unavailable");
         return sh;
     }

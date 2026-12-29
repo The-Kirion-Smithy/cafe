@@ -909,7 +909,8 @@ export function Cashier(c:Context){
    {!blindBarrier.ok&&(
     <div className="notice" role="alert" style={{borderLeft:'4px solid var(--danger-ink)',background:'var(--danger-bg)'}}>
      <strong>Blind-count confidentiality guard triggered</strong>
-     <span>Counter locked fail-closed: {blindBarrier.violations.join(', ')}. Refresh shift state before continuing.</span>
+     <span>Counter locked fail-closed because server shift figures did not pass blind-phase confidentiality checks. Refresh shift state before continuing.</span>
+     <details className="audit-disclosure"><summary>Technical details</summary><p className="muted" style={{margin:'6px 0 0'}}>{blindBarrier.violations.join(', ')}</p></details>
     </div>
    )}
    {lifecycleSnapshot.currentState==='CLOSED'&&(

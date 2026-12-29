@@ -41,7 +41,7 @@ public static class CartProjections
     FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sales_shift s USING(branch_id,shift_id) LEFT JOIN sales_order o ON o.branch_id=a.branch_id AND o.sale_id=a.sale_id
     WHERE a.branch_id={branchId} AND a.requested_by={w.Scope.ActorId} AND s.cashier_id={w.Scope.ActorId} AND s.terminal_id={terminal.Value}
     AND a.consumed_at IS NULL AND a.expires_at>now()
-    AND ((a.action='close' AND s.state='Counted' AND s.version=c.shift_version) OR (a.action='cash-operation' AND s.state='Open' AND s.version=c.shift_version) OR (a.action='void' AND s.state='Open' AND o.state='Confirmed' AND o.version=c.shift_version))
+    AND ((a.action='close' AND s.state IN ('Counted','ClosingAuthorization') AND EXISTS(SELECT 1 FROM sales_count sc WHERE sc.branch_id=s.branch_id AND sc.shift_id=s.shift_id AND sc.count_version=c.shift_version)) OR (a.action='cash-operation' AND s.state='Open' AND s.version=c.shift_version) OR (a.action='void' AND s.state='Open' AND o.state='Confirmed' AND o.version=c.shift_version))
     ORDER BY a.expires_at DESC LIMIT 100) q
     """).SingleAsync(t);
    var result=new List<Dictionary<string,JsonElement>>();

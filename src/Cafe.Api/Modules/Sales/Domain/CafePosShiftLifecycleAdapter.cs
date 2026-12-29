@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Forge.OperationalLifecycle;
 
@@ -68,7 +69,9 @@ public static class CafePosShiftLifecycleAdapter
     public static long ToEngineId(Guid id)
     {
         if (id == Guid.Empty) return 0;
-        var raw = BitConverter.ToInt64(id.ToByteArray(), 0) & long.MaxValue;
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(id.ToByteArray(), digest);
+        var raw = BitConverter.ToInt64(digest) & long.MaxValue;
         return raw == 0 ? 1L : raw;
     }
 

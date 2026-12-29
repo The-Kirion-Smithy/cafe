@@ -3,6 +3,7 @@ ARG SDK_BASE
 ARG RUNTIME_BASE
 FROM ${NODE_BASE} AS web
 WORKDIR /src/web
+COPY vendor/forge-operational-lifecycle/typescript /src/vendor/forge-operational-lifecycle/typescript
 COPY web/package*.json ./
 RUN npm ci --ignore-scripts && npm audit
 COPY web/ ./

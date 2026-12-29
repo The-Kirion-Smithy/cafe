@@ -30,9 +30,11 @@ public sealed class PostgresForgeLifecycleConformanceTests
         public Guid Cashier { get; } = Id();
         public Guid Manager { get; } = Id();
         public Guid Kitchen { get; } = Id();
+        public Guid DualRoleOwner { get; } = Id();
         private Guid CashierSession { get; } = Id();
         private Guid ManagerSession { get; } = Id();
         private Guid KitchenSession { get; } = Id();
+        private Guid DualRoleOwnerSession { get; } = Id();
         public Guid Drawer { get; } = Id();
         public Guid Terminal { get; } = Id();
         public Guid Variant { get; } = Id();
@@ -69,7 +71,8 @@ public sealed class PostgresForgeLifecycleConformanceTests
                 {
                     (f.Cashier, f.CashierSession, new[] { "shift.read", "open", "confirm", "cash-intent", "cash-complete", "blind-view", "count", "close", "fulfill" }),
                     (f.Manager, f.ManagerSession, new[] { "shift.read", "close-review", "approve-close", "report.read" }),
-                    (f.Kitchen, f.KitchenSession, new[] { "kitchen-ack", "prepare", "ready" })
+                    (f.Kitchen, f.KitchenSession, new[] { "kitchen-ack", "prepare", "ready" }),
+                    (f.DualRoleOwner, f.DualRoleOwnerSession, new[] { "shift.read", "open", "count", "close", "close-review", "approve-close" })
                 })
                 {
                     db.Members.Add(new(f.Branch, actor, true));
@@ -131,7 +134,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
         public async Task<MutationOutcome> Call(string action, Func<SalesTransactions, BranchScope, Task<MutationOutcome>> fn, Guid? actor = null, ApprovalContext? approval = null)
         {
             var a = actor ?? Cashier;
-            var session = a == Cashier ? CashierSession : a == Manager ? ManagerSession : KitchenSession;
+            var session = a == Cashier ? CashierSession : a == Manager ? ManagerSession : a == Kitchen ? KitchenSession : DualRoleOwnerSession;
             await using var db = Db();
             var access = new BranchAccess(db);
             var scope = await access.RequireAsync(session, Branch, "sales", action, default) ?? throw new UnauthorizedAccessException();
@@ -142,7 +145,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
         public async Task<CafeShiftLifecycleResponse> Snapshot(Guid? actor = null)
         {
             var a = actor ?? Cashier;
-            var session = a == Cashier ? CashierSession : a == Manager ? ManagerSession : KitchenSession;
+            var session = a == Cashier ? CashierSession : a == Manager ? ManagerSession : a == Kitchen ? KitchenSession : DualRoleOwnerSession;
             await using var db = Db();
             var access = new BranchAccess(db);
             var scope = await access.RequireAsync(session, Branch, "sales", "shift.read", default) ?? throw new UnauthorizedAccessException();
@@ -396,8 +399,13 @@ public sealed class PostgresForgeLifecycleConformanceTests
             f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReqRes.Version - 1, cntRes.Version, Id(), "Stale version")), f.Manager));
 
         // Independent Manager authorizes and finalizes close atomically (CLOSING_AUTHORIZATION -> CLOSED)
-        var mgrCloseRes = Read<ShiftView>(await f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReqRes.Version, cntRes.Version, Id(), "Verified 5 PHP shortage")), f.Manager));
+        // WITH populated ApprovalContext exactly as QualificationRoutes.cs sets it over HTTP!
+        var mgrApprovalId = Id();
+        var mgrReason = "Verified 5 PHP shortage";
+        var mgrApprovalCtx = new ApprovalContext { Pending = new(mgrApprovalId, shiftId, cntRes.Version, mgrReason) };
+        var mgrCloseRes = Read<ShiftView>(await f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReqRes.Version, cntRes.Version, mgrApprovalId, mgrReason)), f.Manager, mgrApprovalCtx));
         Assert.Equal("Closed", mgrCloseRes.State);
+        Assert.Equal(1L, await f.ScalarLong("SELECT count(*) FROM sales_approval_context WHERE branch_id=@b AND approval_id=@id AND shift_version=@v", ("id", mgrApprovalId), ("v", cntRes.Version)));
 
         var closedSnap = await f.Snapshot();
         Assert.Equal(PosShiftState.Closed, closedSnap.Snapshot.CurrentState);
@@ -406,6 +414,45 @@ public sealed class PostgresForgeLifecycleConformanceTests
         Assert.Equal(-500L, closedSnap.Snapshot.Data.LastClosedSummary!.CashVarianceCentavos);
         Assert.True(closedSnap.Snapshot.Data.LastClosedSummary.VarianceFlagged);
         Assert.NotNull(closedSnap.Snapshot.Data.LastClosedSummary.VarianceApprovedByUserId);
+    }
+
+    [Fact]
+    public async Task LC08_LC09_ApprovalContext_approve_close_in_ClosingAuthorization_and_dual_role_self_approval_refused()
+    {
+        await using var f = await LifecycleFixture.CreateAsync();
+
+        // Dual-role Owner holds BOTH sales:open/close AND sales:approve-close
+        var shiftId = Id();
+        var openRes = Read<ShiftView>(await f.Call("open", (s, a) => s.OpenAsync(a, Req(), new OpenDrawer(shiftId, f.Drawer, f.Terminal, 10000)), f.DualRoleOwner));
+        var c = new Custody(shiftId, f.Terminal, openRes.Epoch, openRes.Version);
+        var initRes = Read<ShiftView>(await f.Call("count", (s, a) => s.InitiateCloseAsync(a, Req(), new InitiateCloseCommand(c, "End of shift")), f.DualRoleOwner));
+        c = c with { Version = initRes.Version };
+        var cntRes = Read<ShiftView>(await f.Call("count", (s, a) => s.CountAsync(a, Req(), new BlindCount(c, 9200, RequireInitiated: true)), f.DualRoleOwner));
+        c = c with { Version = cntRes.Version };
+        var authReqRes = Read<ShiftView>(await f.Call("close", (s, a) => s.RequestVarianceAuthorizationAsync(a, Req(), new RequestVarianceAuthorizationCommand(c, "8 PHP short")), f.DualRoleOwner));
+        Assert.Equal("ClosingAuthorization", authReqRes.State);
+        c = c with { Version = authReqRes.Version };
+
+        // Dual-role Owner attempting to self-approve their OWN shift MUST fail with 403 UnauthorizedAccessException
+        var selfApprovalId = Id();
+        var selfCtx = new ApprovalContext { Pending = new(selfApprovalId, shiftId, cntRes.Version, "Self-approve attempt") };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReqRes.Version, cntRes.Version, selfApprovalId, "Self-approve attempt")), f.DualRoleOwner, selfCtx));
+
+        // Independent Manager approves via 2-step ApproveCloseAsync in ClosingAuthorization WITH populated ApprovalContext (HTTP parity)
+        var mgrApprovalId = Id();
+        var approveReason = "Independent manager verified 8 PHP shortage";
+        var approveCtx = new ApprovalContext { Pending = new(mgrApprovalId, shiftId, cntRes.Version, approveReason) };
+        await f.Call("approve-close", (s, a) => s.ApproveCloseAsync(a, Req(), new ApproveClose(shiftId, cntRes.Version, mgrApprovalId, approveReason)), f.Manager, approveCtx);
+        Assert.Equal(1L, await f.ScalarLong("SELECT count(*) FROM sales_approval_context WHERE branch_id=@b AND approval_id=@id AND shift_version=@v", ("id", mgrApprovalId), ("v", cntRes.Version)));
+
+        // Shift owner finalizes close using that approval -> CLOSED and re-locked
+        var closeRes = Read<ShiftView>(await f.Call("close", (s, a) => s.CloseAsync(a, Req(), new CloseDrawer(c, mgrApprovalId, approveReason)), f.DualRoleOwner));
+        Assert.Equal("Closed", closeRes.State);
+        var finalSnap = await f.Snapshot(f.DualRoleOwner);
+        Assert.Equal(PosShiftState.Closed, finalSnap.Snapshot.CurrentState);
+        Assert.Equal(OperationalSurface.Locked, finalSnap.Snapshot.OperationalSurface);
+        Assert.Equal(-800L, finalSnap.Snapshot.Data.LastClosedSummary!.CashVarianceCentavos);
     }
 }
 #endif

@@ -210,6 +210,8 @@ public sealed partial class SalesTransactions
         RunLifecycle(scope, r, "authorize-close", "approve-close", c.ShiftId, c, async (w, s, t) =>
         {
             var shRow = await ShiftLifecycleBy(s, c.ShiftId);
+            if (shRow.CashierId == s.Actor)
+                throw new UnauthorizedAccessException("Shift cashier cannot self-approve a variance closeout under dual-custody policy.");
             var sh = new Shift(shRow.ShiftId, shRow.DrawerId, shRow.TerminalId, shRow.CashierId, shRow.BusinessDate, shRow.Version, shRow.Epoch, shRow.State, shRow.OpeningCentavos);
             var count = await LatestCountOrDefault(s, sh.Id);
             Must(count is not null && count.Version == c.CountVersion, "Submitted count snapshot mismatch");
