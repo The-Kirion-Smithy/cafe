@@ -1,4 +1,6 @@
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS) && CAFE_SALES_MODULE
+using Cafe.Api.Modules.Sales;
+using Cafe.Api.Modules.Sales.Domain;
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -48,9 +50,18 @@ public static class OperatorProjections
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
-    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate"
+    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate",pause_reason AS "pauseReason",paused_at AS "pausedAt",close_reason AS "closeReason",variance_note AS "varianceNote"
     FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
     """,t);
+  },ct));
+
+  s.MapGet("/shift-lifecycle",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   var canOperate=await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","open",t)
+    ||await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","close",t);
+   var canSupervise=await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","approve-close",t);
+   var payload=await service.ReadShiftLifecycleAsync(w,terminal.Value,canOperate,canSupervise,t);
+   return Results.Json(payload,CafePosShiftLifecycleAdapter.WireJson);
   },ct));
 
   s.MapGet("/orders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
@@ -84,9 +95,12 @@ public static class OperatorProjections
 
   s.MapGet("/close-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"close-review",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT s.shift_id AS "shiftId",c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
-    c.actual_centavos-c.expected_centavos AS "varianceCentavos" FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id AND c.count_version=s.version
-    WHERE s.branch_id={branchId} AND s.state='Counted' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
+    (SELECT s.shift_id AS "shiftId",s.version AS "shiftVersion",s.state,s.close_reason AS "closeReason",s.variance_note AS "varianceNote",
+    c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
+    c.actual_centavos-c.expected_centavos AS "varianceCentavos"
+    FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id
+      AND c.count_version=(SELECT max(c2.count_version) FROM sales_count c2 WHERE c2.branch_id=s.branch_id AND c2.shift_id=s.shift_id)
+    WHERE s.branch_id={branchId} AND s.state IN ('Counted','ClosingAuthorization') AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
     """,t),ct));
 
  }

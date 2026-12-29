@@ -6,6 +6,7 @@ using System.Text;
 using Cafe.Api.Modules.Erp;
 using Cafe.Api.Modules.Sales.Domain;
 using Cafe.Api.Platform;
+using Forge.OperationalLifecycle;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -44,7 +45,7 @@ public sealed record KitchenStep(Guid SaleId,long Version);
 public sealed record KitchenDelivery(Guid SaleId,long Version,Guid OutboxId);
 public sealed record KitchenView(Guid SaleId,long Version,string State);
 public sealed record CountReviewView(Guid ShiftId,long CountVersion,long ExpectedCentavos,long ActualCentavos,long VarianceCentavos);
-public sealed record BlindCount(Custody Custody,long ActualCentavos);
+public sealed record BlindCount(Custody Custody,long ActualCentavos,bool RequireInitiated=false);
 public sealed record ApproveClose(Guid ShiftId,long CountVersion,Guid ApprovalId,string Reason);
 public sealed record CloseDrawer(Custody Custody,Guid? ApprovalId,string Reason,IReadOnlyList<Guid>? DailyExpenseHandovers=null);
 public sealed record ApproveVoid(Guid SaleId,long SaleVersion,Guid ExchangeId,Guid ApprovalId,string Reason);
@@ -144,7 +145,11 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         x=>new Shift(x.GetGuid(0),x.GetGuid(1),x.GetGuid(2),x.GetGuid(3),x.GetFieldValue<DateOnly>(4),x.GetInt64(5),x.GetInt64(6),x.GetString(7),x.GetInt64(8)),("id",id));
     private static async Task<Shift> Own(Sql s,Custody c,string state="Open")
     {
-        var sh=await ShiftBy(s,c.ShiftId);Must(sh.Cashier==s.Actor&&sh.Terminal==c.TerminalId&&sh.Epoch==c.Epoch&&sh.Version==c.Version&&sh.State==state,"Original custody/version/epoch required");
+        var sh=await ShiftBy(s,c.ShiftId);
+        Must(sh.Cashier==s.Actor&&sh.Terminal==c.TerminalId&&sh.Epoch==c.Epoch,"Original custody/epoch required");
+        if(state=="Open"&&sh.State!="Open")
+            CafePosShiftLifecycleAdapter.RequireOperationalCommand(sh.State,PosOperationalCommand.CreateOrder);
+        Must(sh.Version==c.Version&&sh.State==state,"Original custody/version/epoch required");
         Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled)",x=>x.GetBoolean(0),("drawer",sh.Drawer),("terminal",sh.Terminal)),"Register unavailable");
         return sh;
     }
@@ -192,8 +197,13 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     private static SaleView View(Order o,string state,Guid? journal=null,long? cost=null)=>new(o.Id,checked(o.Version+1),state,o.Bill.Total,journal,cost);
 
     public Task<MutationOutcome> OpenAsync(BranchScope scope,SalesRequest r,OpenDrawer c,CancellationToken ct=default)=>Run(scope,r,"open",c.ShiftId,c,async(w,s,t)=>{
-        Id(c.DrawerId);Id(c.TerminalId);Must(c.OpeningCentavos>=0,"Invalid float");
-        await s.One("SELECT drawer_id FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetGuid(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
+        Id(c.DrawerId);Id(c.TerminalId);
+        var regLabel=await s.One("SELECT COALESCE(NULLIF(trim(label),''),'Drawer '||left(drawer_id::text,8)) FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetString(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
+        var openActor=CafePosShiftLifecycleAdapter.BuildActor(s.Actor,canOperate:true,canSupervise:false);
+        CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.OpenShift(
+            PosShiftRecord.InitialClosed(),
+            openActor,
+            new OpenShiftRequest(CafePosShiftLifecycleAdapter.ToEngineId(c.ShiftId),regLabel,c.OpeningCentavos,ExpectedVersion:0)));
         var funding=await RequireOpeningFunding(s,c);
         Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id=@b AND (drawer_id=@drawer OR terminal_id=@terminal OR cashier_id=@actor) AND state<>'Closed')",x=>x.GetBoolean(0),("drawer",c.DrawerId),("terminal",c.TerminalId),("actor",s.Actor)),"Active custody exists");
         var epoch=await s.One("SELECT COALESCE(max(custody_epoch),0)+1 FROM sales_shift WHERE branch_id=@b AND drawer_id=@drawer",x=>x.GetInt64(0),("drawer",c.DrawerId));
@@ -402,15 +412,35 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     public Task<ShiftView> BlindViewAsync(BranchScope scope,Custody c,CancellationToken ct=default)
     {
         if(scope.Feature!="sales"||scope.Action!="blind-view")throw new UnauthorizedAccessException();
-        return tx.ExecuteAsync(scope,async(w,t)=>{var sh=await Own(new Sql(w,t),c);return new ShiftView(sh.Id,sh.Epoch,sh.Version,sh.State);},ct);
+        return tx.ExecuteAsync(scope,async(w,t)=>{
+            var s=new Sql(w,t);
+            var sh=await ShiftBy(s,c.ShiftId);
+            Must(sh.Cashier==s.Actor&&sh.Terminal==c.TerminalId&&sh.Epoch==c.Epoch&&sh.Version==c.Version&&sh.State is "Open" or "ClosingBlindCount","Original custody/version/epoch required");
+            Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled)",x=>x.GetBoolean(0),("drawer",sh.Drawer),("terminal",sh.Terminal)),"Register unavailable");
+            return new ShiftView(sh.Id,sh.Epoch,sh.Version,sh.State);
+        },ct);
     }
     public Task<MutationOutcome> CountAsync(BranchScope scope,SalesRequest r,BlindCount c,CancellationToken ct=default)=>Run(scope,r,"count",c.Custody.ShiftId,c,async(w,s,t)=>{
-        var sh=await Own(s,c.Custody);Must(c.ActualCentavos>=0,"Negative count");await Clear(s,sh.Id);
-        var expected=await Expected(s,sh);var v=checked(sh.Version+1);
+        var shRow=await OwnLifecycle(s,c.Custody);
+        var sh=new Shift(shRow.ShiftId,shRow.DrawerId,shRow.TerminalId,shRow.CashierId,shRow.BusinessDate,shRow.Version,shRow.Epoch,shRow.State,shRow.OpeningCentavos);
+        var actor=CafePosShiftLifecycleAdapter.BuildActor(s.Actor,canOperate:true,canSupervise:false);
+        var record=ToEngineRecord(shRow);
+        if(shRow.State=="Open"&&!c.RequireInitiated)
+        {
+            record=CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.InitiateClose(
+                record,actor,new InitiateCloseRequest("End-of-shift close",ExpectedVersion:c.Custody.Version)));
+        }
+        var expected=await Expected(s,sh);
+        var expectedVersion=shRow.State=="Open"&&!c.RequireInitiated?record.Version:c.Custody.Version;
+        CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.SubmitBlindCount(
+            record,actor,new SubmitBlindCountRequest(c.ActualCentavos,0,ExpectedVersion:expectedVersion),expected));
+        await Clear(s,sh.Id);
+        var v=checked(sh.Version+1);
         await s.Change("INSERT INTO sales_count(branch_id,shift_id,count_version,actor_id,actual_centavos,expected_centavos,occurred_at) VALUES(@b,@id,@v,@actor,@actual,@expected,now())",("id",sh.Id),("v",v),("actor",s.Actor),("actual",c.ActualCentavos),("expected",expected));
-        await Bump(s,sh,"Counted");return View(sh,"Counted");
+        await s.Change("UPDATE sales_shift SET version=version+1,state='Counted',close_reason=COALESCE(close_reason,'End-of-shift close'),close_initiated_at=COALESCE(close_initiated_at,now()) WHERE branch_id=@b AND shift_id=@id AND version=@v",("id",sh.Id),("v",sh.Version));
+        return View(sh,"Counted");
     },ct);
-    private static Task<Count> CountBy(Sql s,Shift sh)=>s.One("SELECT count_version,actual_centavos,expected_centavos FROM sales_count WHERE branch_id=@b AND shift_id=@id AND count_version=@v",x=>new Count(x.GetInt64(0),x.GetInt64(1),x.GetInt64(2)),("id",sh.Id),("v",sh.Version));
+    private static Task<Count> CountBy(Sql s,Shift sh)=>LatestCountBy(s,sh);
     private static string CloseDigest(Shift sh,Count c,string reason)=>Digest(new{action="close",sh.Id,sh.Epoch,sh.Cashier,c.Version,c.Actual,c.Expected,reason});
     private static string VoidDigest(Shift sh,Order o,Tender t,Guid exchange,string reason)=>Digest(new{action="void",sh.Id,sh.Epoch,sh.Cashier,sale=o.Id,o.Version,tender=t.Id,t.Journal,t.Amount,exchange,reason});
     private static Task Approve(Sql s,Shift sh,Guid? sale,Guid id,string action,string digest)=>s.Change("INSERT INTO sales_approval(branch_id,approval_id,shift_id,sale_id,action,request_digest,requested_by,approved_by,approved_session_id,expires_at) VALUES(@b,@id,@shift,@sale,@action,@digest,@requester,@manager,@session,now()+interval '10 minutes')",("id",Id(id)),("shift",sh.Id),("sale",sale),("action",action),("digest",digest),("requester",sh.Cashier),("manager",s.Actor),("session",s.Session));
@@ -428,21 +458,53 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         if(scope.Feature!="sales"||scope.Action!="close-review")throw new UnauthorizedAccessException();
         return tx.ExecuteAsync(scope,async(w,t)=>{
             var s=new Sql(w,t);var sh=await ShiftBy(s,shiftId);
-            Must(sh.State=="Counted"&&sh.Cashier!=s.Actor,"Independent submitted count review required");
+            Must(sh.State is "Counted" or "ClosingAuthorization"&&sh.Cashier!=s.Actor,"Independent submitted count review required");
             var count=await CountBy(s,sh);
             return new CountReviewView(sh.Id,count.Version,count.Expected,count.Actual,checked(count.Actual-count.Expected));
         },ct);
     }
     public Task<MutationOutcome> ApproveCloseAsync(BranchScope scope,SalesRequest r,ApproveClose c,CancellationToken ct=default)=>Run(scope,r,"approve-close",c.ShiftId,c,async(w,s,t)=>{
-        var sh=await ShiftBy(s,c.ShiftId);Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current count required");var count=await CountBy(s,sh);
+        var sh=await ShiftBy(s,c.ShiftId);Must(sh.State is "Counted" or "ClosingAuthorization"&&sh.Cashier!=s.Actor,"Independent current count required");var count=await CountBy(s,sh);
+        Must(count.Version==c.CountVersion,"Independent current count required");
         Must(count.Expected!=count.Actual,"No variance approval required");
         await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);
         await Approve(s,sh,null,c.ApprovalId,"close",CloseDigest(sh,count,Reason(c.Reason)));return new ApprovalView(c.ApprovalId,"close");
     },ct);
     public Task<MutationOutcome> CloseAsync(BranchScope scope,SalesRequest r,CloseDrawer c,CancellationToken ct=default)=>Run(scope,r,"close",c.Custody.ShiftId,c,async(w,s,t)=>{
-        var sh=await Own(s,c.Custody,"Counted");await Clear(s,sh.Id);var count=await CountBy(s,sh);Must(count.Expected==await Expected(s,sh),"Count snapshot changed");Guid? manager=null;
-        if(count.Expected!=count.Actual){await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);Must(c.ApprovalId.HasValue,"Independent approval required");manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,Reason(c.Reason)),true);}
-        else Must(c.ApprovalId is null,"Unexpected approval");
+        var shRow=await OwnLifecycle(s,c.Custody);
+        var sh=new Shift(shRow.ShiftId,shRow.DrawerId,shRow.TerminalId,shRow.CashierId,shRow.BusinessDate,shRow.Version,shRow.Epoch,shRow.State,shRow.OpeningCentavos);
+        var count=await LatestCountOrDefault(s,sh.Id);
+        var actor=CafePosShiftLifecycleAdapter.BuildActor(s.Actor,canOperate:true,canSupervise:false);
+        var record=ToEngineRecord(shRow,count);
+        if(shRow.State is not ("Counted" or "ClosingAuthorization")||count is null)
+        {
+            CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.FinalizeClose(
+                record,actor,new FinalizeCloseRequest(c.Reason,ExpectedVersion:c.Custody.Version)));
+        }
+        Must(sh.Version==c.Custody.Version,"Original custody/version/epoch required");
+        await Clear(s,sh.Id);
+        Must(count!.Expected==await Expected(s,sh),"Count snapshot changed");
+        Guid? manager=null;
+        if(count.Expected!=count.Actual)
+        {
+            if(!c.ApprovalId.HasValue)
+            {
+                CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.FinalizeClose(
+                    record with{State=PosShiftState.ClosingReconciliation},actor,new FinalizeCloseRequest(c.Reason,ExpectedVersion:c.Custody.Version)));
+            }
+            await RequireDiscrepancyInvestigationIfSignificant(s,sh,count);
+            var closeReason=Reason(c.Reason);
+            manager=await CheckApproval(s,sh,null,c.ApprovalId!.Value,"close",CloseDigest(sh,count,closeReason),true);
+            var supervisor=CafePosShiftLifecycleAdapter.BuildActor(manager.Value,canOperate:false,canSupervise:true);
+            CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.AuthorizeAndFinalizeClose(
+                record with{State=PosShiftState.ClosingAuthorization},supervisor,new AuthorizeAndFinalizeRequest(closeReason,ExpectedVersion:c.Custody.Version)));
+        }
+        else
+        {
+            Must(c.ApprovalId is null,"Unexpected approval");
+            CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.FinalizeClose(
+                record,actor,new FinalizeCloseRequest(c.Reason,ExpectedVersion:c.Custody.Version)));
+        }
         await RecordDailyExpenseHandovers(s,sh,count,c.DailyExpenseHandovers,r.SourceId);
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var disposition=await RequireClosingDisposition(s,sh,count);

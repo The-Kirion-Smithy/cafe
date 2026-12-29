@@ -684,14 +684,37 @@ export function Owner(c:Context){
        <div className="form-stack" style={{marginTop:0}}>
         <dl className="report-detail">
          <div><dt>Shift</dt><dd>Shift {shortCode(inboxItem.row.shiftId)}</dd></div>
+         <div><dt>Lifecycle stage</dt><dd>{humanStatus(inboxItem.row.state??'Counted')}</dd></div>
          <div><dt>Cashier</dt><dd>{typeof inboxItem.row.cashierName==='string'&&inboxItem.row.cashierName.trim()?inboxItem.row.cashierName:'Counted shift'}</dd></div>
+         {typeof inboxItem.row.closeReason==='string'&&inboxItem.row.closeReason.trim()&&<div><dt>Close reason</dt><dd>{inboxItem.row.closeReason}</dd></div>}
          <div><dt>Expected cash</dt><dd className="mono-num">{money(inboxItem.row.expectedCentavos)}</dd></div>
          <div><dt>Counted cash</dt><dd className="mono-num">{money(inboxItem.row.actualCentavos)}</dd></div>
          <div><dt>Variance</dt><dd className="mono-num"><strong>{money(inboxItem.row.varianceCentavos)}</strong></dd></div>
+         {typeof inboxItem.row.varianceNote==='string'&&inboxItem.row.varianceNote.trim()&&<div><dt>Cashier explanation</dt><dd>{inboxItem.row.varianceNote}</dd></div>}
         </dl>
         <Input label="Approval reason" value={why} set={setWhy} placeholder="e.g. Verified shortage and logged count note"/>
         <div className="action-row">
+         {inboxItem.row.state==='ClosingAuthorization'&&typeof inboxItem.row.shiftVersion==='number'&&(
+          <Btn
+           className="primary"
+           disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+           onClick={()=>{
+            const target=inboxItem.row;
+            void c.run(()=>sales('authorize-close',{shiftId:id(target.shiftId),shiftVersion:version(target.shiftVersion),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
+             title:'Authorize variance and close shift',
+             critical:true,
+             confirmTitle:`Authorize variance (${money(target.varianceCentavos)}) and close shift ${shortCode(target.shiftId)}?`,
+             confirmBody:'Finalizes shift closeout, persists the immutable shift summary, and locks the counter register.',
+             confirmLabel:'Authorize & close shift',
+             onSuccess:()=>{setInboxItem(null);setWhy('');},
+            });
+           }}
+          >
+           Authorize &amp; close shift ({money(inboxItem.row.varianceCentavos)})
+          </Btn>
+         )}
          <Btn
+          className={inboxItem.row.state==='ClosingAuthorization'?'secondary':'primary'}
           disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
           onClick={()=>{
            const target=inboxItem.row;

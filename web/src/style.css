@@ -1570,6 +1570,25 @@ h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
 .wizard-review-item span { font-size: 12px; font-weight: 600; color: var(--ink-muted); }
 .wizard-review-item strong { font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
 
+/* FORGE Operational Lifecycle Lock Banners & Progressive Shift Controls */
+.lifecycle-lock-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+}
+.lifecycle-lock-banner.closed { border-left: 4px solid #64748b; background: var(--surface-subtle); }
+.lifecycle-lock-banner.paused { border-left: 4px solid #d97706; background: #fffbeb; }
+.lifecycle-lock-banner.closing { border-left: 4px solid var(--accent); background: #f2f8f4; }
+.pos-shift-bar.paused { border-color: #d97706; background: #fffbeb; }
+.pos-shift-bar.closing { border-color: var(--accent); background: #f2f8f4; }
+.lifecycle-shift-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
 /* Authentic 58mm / 80mm Thermal Receipt Paper (SET-01 & POS-03) */
 .receipt-paper {
   margin: 0 auto;

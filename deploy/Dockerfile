@@ -3,6 +3,7 @@ ARG SDK_BASE=mcr.microsoft.com/dotnet/sdk:10.0
 ARG RUNTIME_BASE=mcr.microsoft.com/dotnet/aspnet:10.0
 FROM ${NODE_BASE} AS web
 WORKDIR /src/web
+COPY vendor/forge-operational-lifecycle/typescript /src/vendor/forge-operational-lifecycle/typescript
 COPY web/package*.json ./
 RUN npm ci --ignore-scripts && npm audit
 COPY web/ ./

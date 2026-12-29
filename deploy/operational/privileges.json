@@ -1779,13 +1779,19 @@
       "branch_id",
       "business_date",
       "cashier_id",
+      "close_initiated_at",
+      "close_reason",
       "custody_epoch",
       "drawer_id",
       "opened_at",
       "opening_centavos",
+      "pause_reason",
+      "paused_at",
       "shift_id",
       "state",
       "terminal_id",
+      "variance_note",
+      "variance_requested_at",
       "version"
     ],
     "sales_shift_attendance_link": [
@@ -2195,7 +2201,13 @@
       "label"
     ],
     "sales_shift": [
+      "close_initiated_at",
+      "close_reason",
+      "pause_reason",
+      "paused_at",
       "state",
+      "variance_note",
+      "variance_requested_at",
       "version"
     ],
     "sales_shift_obligation_handover": [

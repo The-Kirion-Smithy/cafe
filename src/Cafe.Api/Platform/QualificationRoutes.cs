@@ -134,6 +134,9 @@ public static class QualificationRoutes
   Sale<ResolveEvidence>(s,"evidence-resolve",(x,a,r,c,t)=>x.ResolveEvidenceAsync(a,r,c,t));
 #endif
   Sale<OpenDrawer>(s,"open",(x,a,r,c,t)=>x.OpenAsync(a,r,c,t),c=>c.TerminalId);
+  SaleScoped<PauseShiftCommand>(s,"pause","open",(x,a,r,c,t)=>x.PauseShiftAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  SaleScoped<ResumeShiftCommand>(s,"resume","open",(x,a,r,c,t)=>x.ResumeShiftAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  SaleScoped<InitiateCloseCommand>(s,"initiate-close","count",(x,a,r,c,t)=>x.InitiateCloseAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<CashIntent>(s,"cash-intent",(x,a,r,c,t)=>x.BeginCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<CompleteCash>(s,"cash-complete",(x,a,r,c,t)=>x.CompleteCashAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<KitchenDelivery>(s,"kitchen-ack",(x,a,r,c,t)=>x.AcknowledgeAsync(a,r,c,t));
@@ -141,7 +144,9 @@ public static class QualificationRoutes
   Sale<KitchenStep>(s,"ready",(x,a,r,c,t)=>x.ReadyAsync(a,r,c,t));
   Sale<KitchenStep>(s,"fulfill",(x,a,r,c,t)=>x.FulfillAsync(a,r,c,t));
   Sale<BlindCount>(s,"count",(x,a,r,c,t)=>x.CountAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
+  SaleScoped<RequestVarianceAuthorizationCommand>(s,"request-variance-authorization","close",(x,a,r,c,t)=>x.RequestVarianceAuthorizationAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   Sale<ApproveClose>(s,"approve-close",(x,a,r,c,t)=>x.ApproveCloseAsync(a,r,c,t));
+  SaleScoped<AuthorizeAndCloseCommand>(s,"authorize-close","approve-close",(x,a,r,c,t)=>x.AuthorizeAndCloseAsync(a,r,c,t));
   Sale<CloseDrawer>(s,"close",(x,a,r,c,t)=>x.CloseAsync(a,r,c,t),c=>c.Custody?.TerminalId??Guid.Empty);
   s.MapPost("/blind-view",(Guid branchId,Custody command,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
    var scope=await Scope(http,access,branchId,"sales","blind-view",ct);
@@ -157,8 +162,10 @@ public static class QualificationRoutes
  private static async Task<bool> Terminal(HttpContext http,CafeDbContext db,IConfiguration cfg,BranchScope scope,Guid requested,CancellationToken ct)
   => requested!=Guid.Empty && await DeviceCustody.ResolveAsync(http,db,cfg,scope,ct)==requested;
  private static void Sale<T>(RouteGroupBuilder group,string action,Func<SalesTransactions,BranchScope,SalesRequest,T,CancellationToken,Task<MutationOutcome>> execute,Func<T,Guid>? terminal=null) where T:class
+  => SaleScoped(group,action,action,execute,terminal);
+ private static void SaleScoped<T>(RouteGroupBuilder group,string route,string action,Func<SalesTransactions,BranchScope,SalesRequest,T,CancellationToken,Task<MutationOutcome>> execute,Func<T,Guid>? terminal=null) where T:class
  {
-  group.MapPost("/"+action,(Guid branchId,SaleEnvelope<T> body,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+  group.MapPost("/"+route,(Guid branchId,SaleEnvelope<T> body,HttpContext http,IBranchAccess access,CafeDbContext db,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
    var scope=await Scope(http,access,branchId,"sales",action,ct);
    if(scope is null)return Results.Forbid();
    if(body.Request is null||body.Command is null)return Results.BadRequest();
@@ -177,6 +184,7 @@ public static class QualificationRoutes
 #endif
    var capture=http.RequestServices.GetRequiredService<ApprovalContext>();
    if(body.Command is ApproveClose close)capture.Pending=new(close.ApprovalId,close.ShiftId,close.CountVersion,close.Reason);
+   if(body.Command is AuthorizeAndCloseCommand authClose)capture.Pending=new(authClose.ApprovalId,authClose.ShiftId,authClose.CountVersion,authClose.Reason);
    if(body.Command is ApproveVoid voidApproval)capture.Pending=new(voidApproval.ApprovalId,voidApproval.SaleId,voidApproval.SaleVersion,voidApproval.Reason);
 #if CAFE_SALES_CART
    if(body.Command is ApproveDrawerOperation drawer)capture.Pending=new(drawer.ApprovalId,drawer.ShiftId,drawer.ShiftVersion,drawer.Reason,drawer.OperationId,drawer.Kind,drawer.AmountCentavos);

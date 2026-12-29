@@ -1,0 +1,39 @@
+{
+  "sourceRepository": "https://github.com/Kirjane/Operation-FORGE.kirion",
+  "sourcePullRequest": 53,
+  "sourceBranch": "feat/operational-lifecycle-engine",
+  "sourceCommitSha": "967f80736c4bdb0f6ac9b40c80fac667c9f3a77f",
+  "unmodified": true,
+  "files": [
+    {
+      "sourcePath": "libraries/operational-lifecycle/csharp/src/Forge.OperationalLifecycle/Forge.OperationalLifecycle.csproj",
+      "vendoredPath": "csharp/src/Forge.OperationalLifecycle/Forge.OperationalLifecycle.csproj",
+      "sha256": "c2578dd5022c0d96999ac042abfaf25ce081b65fc53738f5e8f01917bd33750d"
+    },
+    {
+      "sourcePath": "libraries/operational-lifecycle/csharp/src/Forge.OperationalLifecycle/OperationalLifecycleCore.cs",
+      "vendoredPath": "csharp/src/Forge.OperationalLifecycle/OperationalLifecycleCore.cs",
+      "sha256": "a156cc213f4f3a5278c79f2ab1d5f63799cb540740ed78a344de832e427035b0"
+    },
+    {
+      "sourcePath": "libraries/operational-lifecycle/csharp/src/Forge.OperationalLifecycle/PosShiftLifecycle.cs",
+      "vendoredPath": "csharp/src/Forge.OperationalLifecycle/PosShiftLifecycle.cs",
+      "sha256": "0500d6784c2306b3e2e615e72b3a70ac60a2218dc5c9c7aa22e95572f8b6a57b"
+    },
+    {
+      "sourcePath": "libraries/operational-lifecycle/typescript/package.json",
+      "vendoredPath": "typescript/package.json",
+      "sha256": "978918fd191cca5941c481c4664f9b35237d9ab28a22e38f7a9ee2e0efa962cd"
+    },
+    {
+      "sourcePath": "libraries/operational-lifecycle/typescript/src/operationalLifecycle.ts",
+      "vendoredPath": "typescript/src/operationalLifecycle.ts",
+      "sha256": "7bd8d113267d37b802ca1687ceea23dd68723425c94adb9252888dff2a7d6d7d"
+    },
+    {
+      "sourcePath": "standards/lifecycle/blueprints/pos-shift-lifecycle.json",
+      "vendoredPath": "blueprint/pos-shift-lifecycle.json",
+      "sha256": "1d61daf130f57c53d5e3bdbd722d88fd20a5e90a15359a279b51bab44c158150"
+    }
+  ]
+}

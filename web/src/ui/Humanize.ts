@@ -3,8 +3,17 @@ import {money} from '../qualification-api';
 const STATUS_MAP:Record<string,string>={
   // Shift & reconciliation states
   Open:'Open',
-  Counted:'Counted (awaiting close)',
+  Paused:'Paused',
+  ClosingBlindCount:'Closing: Blind count',
+  Counted:'Counted (reconciliation)',
+  ClosingAuthorization:'Awaiting supervisor variance approval',
   Closed:'Closed',
+  ACTIVE:'Shift Active',
+  PAUSED:'Shift Paused',
+  CLOSING_BLIND_COUNT:'Closing: Blind Cash Count',
+  CLOSING_RECONCILIATION:'Closing: Reconciliation & Review',
+  CLOSING_AUTHORIZATION:'Closing: Variance Authorization',
+  CLOSED:'Register Closed',
   Balanced:'Balanced',
   ExactMatch:'Balanced',
   Shortage:'Cash shortage',

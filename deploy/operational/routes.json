@@ -3898,6 +3898,54 @@
       "method": "GET",
       "path": "/health/ready",
       "admitted": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/shift-lifecycle",
+      "admitted": true,
+      "feature": "sales",
+      "action": "shift.read",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/pause",
+      "admitted": true,
+      "feature": "sales",
+      "action": "open",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/resume",
+      "admitted": true,
+      "feature": "sales",
+      "action": "open",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/initiate-close",
+      "admitted": true,
+      "feature": "sales",
+      "action": "count",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/request-variance-authorization",
+      "admitted": true,
+      "feature": "sales",
+      "action": "close",
+      "scope": "paired-terminal"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/sales/authorize-close",
+      "admitted": true,
+      "feature": "sales",
+      "action": "approve-close",
+      "scope": "named-independent-manager"
     }
   ]
 }
