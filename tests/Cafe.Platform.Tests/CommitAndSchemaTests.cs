@@ -151,12 +151,12 @@ public sealed class CommitAndSchemaTests
   {
    await using var db=new CafeDbContext(new DbContextOptionsBuilder<CafeDbContext>().UseNpgsql(cs).Options);
    var allMigrations=db.Database.GetMigrations().ToList();
-   Assert.Equal(62,allMigrations.Count);
+   Assert.Equal(63,allMigrations.Count);
    Assert.Equal("20261130000100_Platform",allMigrations[0]);
    Assert.Equal("20261130002500_RecoveryCanonicalProof",allMigrations[24]);
    Assert.Equal("20261204000100_PurchasingUnits",allMigrations[25]);
-   Assert.Equal("20261206000200_RecoveryApprovalAuthentication",allMigrations[^2]);
-   Assert.Equal("20261229000100_ShiftLifecycleStates",allMigrations[^1]);
+   Assert.Equal("20261229000100_ShiftLifecycleStates",allMigrations[^2]);
+   Assert.Equal("20261229000200_ClosingAuthorizationCustodyGuards",allMigrations[^1]);
 
    await db.GetService<IMigrator>().MigrateAsync("20261130000100_Platform");
    Assert.Single(await db.Database.GetAppliedMigrationsAsync());

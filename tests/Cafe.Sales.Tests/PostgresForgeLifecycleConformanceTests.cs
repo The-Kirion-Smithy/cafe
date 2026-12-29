@@ -32,7 +32,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
         public Guid Kitchen { get; } = Id();
         public Guid DualRoleOwner { get; } = Id();
         private Guid CashierSession { get; } = Id();
-        private Guid ManagerSession { get; } = Id();
+        public Guid ManagerSession { get; } = Id();
         private Guid KitchenSession { get; } = Id();
         private Guid DualRoleOwnerSession { get; } = Id();
         public Guid Drawer { get; } = Id();
@@ -69,8 +69,8 @@ public sealed class PostgresForgeLifecycleConformanceTests
                 db.Branches.Add(new(f.Branch));
                 foreach (var (actor, session, actions) in new[]
                 {
-                    (f.Cashier, f.CashierSession, new[] { "shift.read", "open", "confirm", "cash-intent", "cash-complete", "blind-view", "count", "close", "fulfill" }),
-                    (f.Manager, f.ManagerSession, new[] { "shift.read", "close-review", "approve-close", "report.read" }),
+                    (f.Cashier, f.CashierSession, new[] { "shift.read", "open", "confirm", "cash-intent", "cash-complete", "evidence-submit", "drawer-operation-complete", "blind-view", "count", "close", "fulfill" }),
+                    (f.Manager, f.ManagerSession, new[] { "shift.read", "close-review", "approve-close", "approve-cash-operation", "report.read" }),
                     (f.Kitchen, f.KitchenSession, new[] { "kitchen-ack", "prepare", "ready" }),
                     (f.DualRoleOwner, f.DualRoleOwnerSession, new[] { "shift.read", "open", "count", "close", "close-review", "approve-close" })
                 })
@@ -83,6 +83,7 @@ public sealed class PostgresForgeLifecycleConformanceTests
                 db.Features.Add(new(f.Branch, "sales", true));
                 db.Features.Add(new(f.Branch, "erp", true));
                 db.Grants.Add(new(Id(), f.Manager, f.Branch, "erp", "execute"));
+                db.Grants.Add(new(Id(), f.Manager, f.Branch, "erp", "approve_finance"));
                 await db.SaveChangesAsync();
 
                 await f.ExecSql("INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES(@b,@d,@t,true,'Main Counter #1')", ("d", f.Drawer), ("t", f.Terminal));
@@ -129,6 +130,17 @@ public sealed class PostgresForgeLifecycleConformanceTests
             foreach (var (k, v) in args)
                 cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
             return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        }
+
+        public async Task<Guid> ScalarGuid(string sql, params (string, object?)[] args)
+        {
+            await using var conn = new NpgsqlConnection(_cs);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand(sql, conn);
+            cmd.Parameters.AddWithValue("b", Branch);
+            foreach (var (k, v) in args)
+                cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
+            return (Guid)(await cmd.ExecuteScalarAsync())!;
         }
 
         public async Task<MutationOutcome> Call(string action, Func<SalesTransactions, BranchScope, Task<MutationOutcome>> fn, Guid? actor = null, ApprovalContext? approval = null)
@@ -453,6 +465,129 @@ public sealed class PostgresForgeLifecycleConformanceTests
         Assert.Equal(PosShiftState.Closed, finalSnap.Snapshot.CurrentState);
         Assert.Equal(OperationalSurface.Locked, finalSnap.Snapshot.OperationalSurface);
         Assert.Equal(-800L, finalSnap.Snapshot.Data.LastClosedSummary!.CashVarianceCentavos);
+    }
+
+    [Fact]
+    public async Task V1_ClosingAuthorization_supports_daily_expense_handover_discrepancy_investigation_and_blocks_monthly_close()
+    {
+        await using var f = await LifecycleFixture.CreateAsync();
+        await f.ExecSql("UPDATE erp_period SET start_date=@s, end_date=@e WHERE branch_id=@b",
+            ("s", new DateOnly(f.Day.Year, f.Day.Month, 1)),
+            ("e", new DateOnly(f.Day.Year, f.Day.Month, DateTime.DaysInMonth(f.Day.Year, f.Day.Month))));
+        var periodId = await f.ScalarGuid("SELECT period_id FROM erp_period WHERE branch_id=@b LIMIT 1");
+
+        // Publish discrepancy policy (threshold 0 -> any variance requires investigation) + daily expense schedule
+        var discPolId = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.PublishDiscrepancyPolicyAsync(a, new(discPolId, Id().ToString("N")), new(discPolId, discPolId, null, 0, 0, true, "Investigate any shortage")), f.Manager);
+        var catId = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.PublishExpenseCategoryAsync(a, new(catId, Id().ToString("N")), new(catId, catId, "Ice Supply")), f.Manager);
+        var dailyAllow = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.PublishExpenseAllowanceAsync(a, new(dailyAllow, Id().ToString("N")), new(dailyAllow, dailyAllow, catId, "Daily", null, 20000, true, "Daily ice limit")), f.Manager);
+        var shiftAllow = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.PublishExpenseAllowanceAsync(a, new(shiftAllow, Id().ToString("N")), new(shiftAllow, shiftAllow, catId, "Shift", null, 20000, true, "Shift ice limit")), f.Manager);
+        var schedRev = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.PublishDailyExpenseScheduleAsync(a, new(schedRev, Id().ToString("N")), new(schedRev, schedRev, catId, null, 5000, "Daily ice delivery", true, "Scheduled ice")), f.Manager);
+
+        // Open shift and submit scheduled daily expense (leaving it unexecuted so it must be carried at close)
+        var shiftId = Id();
+        var openRes = Read<ShiftView>(await f.Call("open", (s, a) => s.OpenAsync(a, Req(), new OpenDrawer(shiftId, f.Drawer, f.Terminal, 10000))));
+        var c = new Custody(shiftId, f.Terminal, openRes.Epoch, openRes.Version);
+        var expReqId = Id();
+        await f.Call("drawer-operation-complete", (s, a) => s.SubmitExpenseRequestAsync(a, new(expReqId, Id().ToString("N")), new(expReqId, expReqId, c, catId, 5000, "Daily ice delivery", "ICE-REF-001", schedRev)));
+
+        // Pause shift -> Monthly close MUST refuse while Paused
+        var pauseRes = Read<ShiftView>(await f.Call("open", (s, a) => s.PauseShiftAsync(a, Req(), new PauseShiftCommand(c, "Break"))));
+        c = c with { Version = pauseRes.Version };
+        await using (var db = f.Db())
+        {
+            var access = new BranchAccess(db);
+            var tx = new PlatformTransactions(db, access);
+            var erp = new PostgresErpTransactions();
+            var mgrScope = new BranchScope(f.Manager, f.ManagerSession, f.Branch, "erp", "approve_finance");
+            var closeId = Id();
+            var pausedCloseEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                tx.ExecuteAsync(mgrScope, (w, t) => erp.CloseMonthlyPeriodAsync(w, new CloseMonthlyPeriod(closeId, closeId, periodId, 0, "Month end"), t), default));
+            Assert.Contains("unresolved cashier shift", pausedCloseEx.Message);
+        }
+
+        // Resume -> InitiateClose -> BlindCount (5 PHP short) -> RequestVarianceAuthorization (ClosingAuthorization)
+        var resRes = Read<ShiftView>(await f.Call("open", (s, a) => s.ResumeShiftAsync(a, Req(), new ResumeShiftCommand(c))));
+        c = c with { Version = resRes.Version };
+        var initRes = Read<ShiftView>(await f.Call("count", (s, a) => s.InitiateCloseAsync(a, Req(), new InitiateCloseCommand(c, "End of day"))));
+        c = c with { Version = initRes.Version };
+        var cntRes = Read<ShiftView>(await f.Call("count", (s, a) => s.CountAsync(a, Req(), new BlindCount(c, 9500, RequireInitiated: true))));
+        c = c with { Version = cntRes.Version };
+        var authReq = Read<ShiftView>(await f.Call("close", (s, a) => s.RequestVarianceAuthorizationAsync(a, Req(), new RequestVarianceAuthorizationCommand(c, "Short 5 PHP"))));
+        Assert.Equal("ClosingAuthorization", authReq.State);
+
+        // Monthly close MUST still refuse while in ClosingAuthorization
+        await using (var db = f.Db())
+        {
+            var access = new BranchAccess(db);
+            var tx = new PlatformTransactions(db, access);
+            var erp = new PostgresErpTransactions();
+            var mgrScope = new BranchScope(f.Manager, f.ManagerSession, f.Branch, "erp", "approve_finance");
+            var closeId = Id();
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                tx.ExecuteAsync(mgrScope, (w, t) => erp.CloseMonthlyPeriodAsync(w, new CloseMonthlyPeriod(closeId, closeId, periodId, 0, "Month end"), t), default));
+        }
+
+        // ClosingDailyExpensesAsync MUST return the pending scheduled expense for approve-close in ClosingAuthorization
+        await using (var db = f.Db())
+        {
+            var access = new BranchAccess(db);
+            var tx = new PlatformTransactions(db, access);
+            var erp = new PostgresErpTransactions();
+            var sales = new SalesTransactions(tx, erp, access, erp);
+            var mgrScope = new BranchScope(f.Manager, f.ManagerSession, f.Branch, "sales", "approve-close");
+            var pendingDaily = await tx.ExecuteAsync(mgrScope, (w, t) => sales.ClosingDailyExpensesAsync(w, t), default);
+            Assert.Contains(pendingDaily, x => x.RequestId == expReqId && x.ShiftId == shiftId);
+        }
+
+        // Independent discrepancy investigation MUST succeed in ClosingAuthorization (even though sh.version > count_version)
+        var invId = Id();
+        await f.Call("approve-cash-operation", (s, a) => s.RecordDiscrepancyInvestigationAsync(a, new(invId, Id().ToString("N")), new(invId, invId, shiftId, cntRes.Version, "Coin miscount", "Verified 5 PHP coin error")), f.Manager);
+
+        // AuthorizeAndCloseAsync MUST fail if dailyExpenseHandovers is omitted
+        var failApprId = Id();
+        var failCtx = new ApprovalContext { Pending = new(failApprId, shiftId, cntRes.Version, "Missing handover") };
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReq.Version, cntRes.Version, failApprId, "Missing handover")), f.Manager, failCtx));
+
+        // AuthorizeAndCloseAsync WITH dailyExpenseHandovers succeeds atomically (PB-1 resolved)
+        var okApprId = Id();
+        var okReason = "Verified shortage and carried daily ice expense";
+        var okCtx = new ApprovalContext { Pending = new(okApprId, shiftId, cntRes.Version, okReason) };
+        var closedRes = Read<ShiftView>(await f.Call("approve-close", (s, a) => s.AuthorizeAndCloseAsync(a, Req(), new AuthorizeAndCloseCommand(shiftId, authReq.Version, cntRes.Version, okApprId, okReason, new[] { expReqId })), f.Manager, okCtx));
+        Assert.Equal("Closed", closedRes.State);
+
+        // Monthly close now succeeds cleanly
+        await using (var db = f.Db())
+        {
+            var access = new BranchAccess(db);
+            var tx = new PlatformTransactions(db, access);
+            var erp = new PostgresErpTransactions();
+            var mgrScope = new BranchScope(f.Manager, f.ManagerSession, f.Branch, "erp", "approve_finance");
+            var closeId = Id();
+            await tx.ExecuteAsync(mgrScope, (w, t) => erp.CloseMonthlyPeriodAsync(w, new CloseMonthlyPeriod(closeId, closeId, periodId, 0, "Month end after shifts closed"), t), default);
+        }
+    }
+
+    [Fact]
+    public async Task V1_Pending_electronic_tender_obligation_handover_succeeds()
+    {
+        await using var f = await LifecycleFixture.CreateAsync();
+        var shiftId = Id();
+        var openRes = Read<ShiftView>(await f.Call("open", (s, a) => s.OpenAsync(a, Req(), new OpenDrawer(shiftId, f.Drawer, f.Terminal, 10000))));
+        var c = new Custody(shiftId, f.Terminal, openRes.Epoch, openRes.Version);
+        var saleId = Id();
+        var orderRes = Read<SaleView>(await f.Call("confirm", (s, a) => s.ConfirmAsync(a, new(saleId, Id().ToString("N")), new ConfirmOrder(c, saleId, f.Variant, f.Revision, 1))));
+        var tenderId = Id();
+        await f.Call("evidence-submit", (s, a) => s.SubmitEvidenceAsync(a, new(tenderId, Id().ToString("N")), new SubmitEvidence(c, saleId, orderRes.Version, tenderId, "GCASH", "GC-REF-991", 15000)));
+
+        var handoverId = Id();
+        var handoverRes = await f.Call("close", (s, a) => s.RecordShiftObligationHandoverAsync(a, new(handoverId, Id().ToString("N")), new RecordShiftObligationHandover(handoverId, handoverId, shiftId, "PendingEvidenceReview", tenderId, "Hand off pending GCash verification to next shift")));
+        Assert.Contains("PendingAssumption", handoverRes.Json);
     }
 }
 #endif

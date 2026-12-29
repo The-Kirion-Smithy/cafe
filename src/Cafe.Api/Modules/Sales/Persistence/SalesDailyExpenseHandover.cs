@@ -24,18 +24,18 @@ public sealed partial class SalesTransactions
     public Task<List<ClosingDailyExpenseRow>> ClosingDailyExpensesAsync(PlatformWork w,CancellationToken ct)
     {
         ExpenseRequestsEnabled();
-        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation"))throw new UnauthorizedAccessException();
+        if(w.Scope.Feature!="sales"||w.Scope.Action is not ("shift.read" or "approve-cash-operation" or "approve-close"))throw new UnauthorizedAccessException();
         return new Sql(w,ct).Read("""
             SELECT r.request_id,r.shift_id,r.category_id,r.description,r.amount_centavos,r.scheduled_business_date,r.requested_by
             FROM sales_expense_request r JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
-            WHERE r.branch_id=@b AND sh.state='Counted' AND (@manager OR sh.cashier_id=@actor)
+            WHERE r.branch_id=@b AND sh.state IN ('Counted','ClosingAuthorization') AND (@manager OR sh.cashier_id=@actor)
               AND r.schedule_revision_id IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM sales_drawer_operation o WHERE o.branch_id=r.branch_id AND o.operation_id=r.request_id)
               AND NOT EXISTS(SELECT 1 FROM sales_expense_decision d WHERE d.branch_id=r.branch_id AND d.request_id=r.request_id AND d.kind IN ('Rejected','Withdrawn'))
               AND NOT EXISTS(SELECT 1 FROM sales_expense_request n WHERE n.branch_id=r.branch_id AND n.carried_from_request_id=r.request_id)
             ORDER BY sh.opened_at,r.created_at,r.request_id
             """,x=>new ClosingDailyExpenseRow(x.GetGuid(0),x.GetGuid(1),x.GetGuid(2),x.GetString(3),x.GetInt64(4),DateOnly.FromDateTime(x.GetDateTime(5)),x.GetGuid(6)),
-            ("manager",w.Scope.Action=="approve-cash-operation"),("actor",w.Scope.ActorId));
+            ("manager",w.Scope.Action is "approve-cash-operation" or "approve-close"),("actor",w.Scope.ActorId));
     }
 
     private static async Task RecordDailyExpenseHandovers(Sql s,Shift sh,Count count,IReadOnlyList<Guid>? listed,Guid closeSource)

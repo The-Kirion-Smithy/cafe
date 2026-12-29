@@ -41,12 +41,13 @@ public sealed partial class SalesTransactions
         ExpenseRequestsEnabled();
         if(w.Scope.Feature!="sales"||w.Scope.Action!="approve-cash-operation")throw new UnauthorizedAccessException();
         return new Sql(w,ct).Read("""
-            SELECT sh.shift_id,sh.version,o.operation_id,sh.cashier_id,o.amount_centavos,a.ack_id IS NOT NULL
+            SELECT sh.shift_id,cnt.count_version,o.operation_id,sh.cashier_id,o.amount_centavos,a.ack_id IS NOT NULL
             FROM sales_shift sh JOIN sales_closing_disposition_policy p ON p.branch_id=sh.branch_id AND p.drawer_id=sh.drawer_id
               AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id)
+            JOIN LATERAL (SELECT c.count_version FROM sales_count c WHERE c.branch_id=sh.branch_id AND c.shift_id=sh.shift_id ORDER BY c.count_version DESC LIMIT 1) cnt ON true
             JOIN sales_drawer_operation o ON o.branch_id=sh.branch_id AND o.shift_id=sh.shift_id
             LEFT JOIN sales_drop_recipient_ack a ON a.branch_id=o.branch_id AND a.operation_id=o.operation_id
-            WHERE sh.branch_id=@b AND sh.state='Counted' AND o.kind='Drop' AND o.state='Applied'
+            WHERE sh.branch_id=@b AND sh.state IN ('Counted','ClosingAuthorization') AND o.kind='Drop' AND o.state='Applied'
             ORDER BY sh.opened_at,sh.shift_id,o.completed_at,o.operation_id
             """,x=>new ClosingDropRow(x.GetGuid(0),x.GetInt64(1),x.GetGuid(2),x.GetGuid(3),x.GetInt64(4),x.GetBoolean(5)));
     }
@@ -55,7 +56,8 @@ public sealed partial class SalesTransactions
         RunExpense(scope,r,"approve-cash-operation","drop-recipient-ack",c.AckId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.AckId,"Source-bound recipient acknowledgment required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
-            Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
+            var count=await LatestCountOrDefault(s,sh.Id);
+            Must(sh.State is "Counted" or "ClosingAuthorization"&&count is not null&&count.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
             Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.enabled AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer)),"Enabled closing disposition policy required");
             var drop=await s.One("""
                 SELECT o.amount_centavos FROM sales_drawer_operation o
@@ -75,10 +77,10 @@ public sealed partial class SalesTransactions
         RunExpense(scope,r,"approve-cash-operation","verify-next-shift-transfer",c.TransferId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.TransferId,"Source-bound next-shift transfer verification required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
-            Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
+            var count=await LatestCountOrDefault(s,sh.Id);
+            Must(sh.State is "Counted" or "ClosingAuthorization"&&count is not null&&count.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
             Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.enabled AND p.mode='NextShiftTransfer' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer)),"Enabled NextShiftTransfer closing policy required");
-            var count=await CountBy(s,sh);
-            Must(count.Actual>0,"Positive counted cash required for next-shift transfer");
+            Must(count!.Actual>0,"Positive counted cash required for next-shift transfer");
             await s.Change("INSERT INTO sales_shift_cash_transfer(branch_id,transfer_id,from_shift_id,from_count_version,drawer_id,amount_centavos,handed_over_by,verified_by,evidence_reference) VALUES(@b,@tid,@shift,@ver,@drawer,@amt,@cashier,@actor,@ref)",
                 ("tid",c.TransferId),("shift",sh.Id),("ver",count.Version),("drawer",sh.Drawer),("amt",count.Actual),("cashier",sh.Cashier),("actor",s.Actor),("ref",Bounded(c.EvidenceReference,160)));
             return new{c.TransferId,sh.Id,amountCentavos=count.Actual};
@@ -88,7 +90,8 @@ public sealed partial class SalesTransactions
         RunExpense(scope,r,"approve-cash-operation","closing-treasury-deposit",c.DepositId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.DepositId,"Source-bound treasury deposit verification required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
-            Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
+            var count=await LatestCountOrDefault(s,sh.Id);
+            Must(sh.State is "Counted" or "ClosingAuthorization"&&count is not null&&count.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
             Must(await s.One("SELECT EXISTS(SELECT 1 FROM sales_closing_disposition_policy p WHERE p.branch_id=@b AND p.drawer_id=@drawer AND p.enabled AND p.mode='TreasuryDeposit' AND NOT EXISTS(SELECT 1 FROM sales_closing_disposition_policy n WHERE n.branch_id=p.branch_id AND n.prior_revision_id=p.revision_id))",x=>x.GetBoolean(0),("drawer",sh.Drawer)),"Enabled TreasuryDeposit closing policy required");
             var dropTotal=await s.One("SELECT COALESCE(sum(o.amount_centavos),0)::bigint FROM sales_drawer_operation o WHERE o.branch_id=@b AND o.shift_id=@shift AND o.kind='Drop' AND o.state='Applied'",x=>x.GetInt64(0),("shift",sh.Id));
             Must(dropTotal>0,"Applied cash drops required for treasury deposit verification");
@@ -119,9 +122,9 @@ public sealed partial class SalesTransactions
         RunExpense(scope,r,"approve-cash-operation","discrepancy-investigation",c.InvestigationId,c,async(w,s,t)=>{
             Must(c.SourceId==r.SourceId&&c.SourceId==c.InvestigationId,"Source-bound discrepancy investigation required");
             var sh=await ShiftBy(s,Id(c.ShiftId));
-            Must(sh.State=="Counted"&&sh.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
-            var count=await CountBy(s,sh);
-            long variance=checked(count.Actual-count.Expected);
+            var count=await LatestCountOrDefault(s,sh.Id);
+            Must(sh.State is "Counted" or "ClosingAuthorization"&&count is not null&&count.Version==c.CountVersion&&sh.Cashier!=s.Actor,"Independent current counted shift required");
+            long variance=checked(count!.Actual-count.Expected);
             Must(variance!=0,"No discrepancy to investigate on balanced shift");
             await s.Change("INSERT INTO sales_discrepancy_investigation(branch_id,investigation_id,shift_id,count_version,variance_centavos,root_cause,findings,investigated_by) VALUES(@b,@id,@shift,@ver,@var,@root,@find,@actor)",
                 ("id",c.InvestigationId),("shift",sh.Id),("ver",count.Version),("var",variance),("root",Bounded(c.RootCause,160)),("find",Bounded(c.Findings,500)),("actor",s.Actor));

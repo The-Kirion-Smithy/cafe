@@ -32,7 +32,7 @@ public sealed partial class SalesTransactions
             var s = new Sql(w, t);
             var sh = await s.One("SELECT cashier_id, business_date, state FROM sales_shift WHERE branch_id=@b AND shift_id=@id FOR SHARE",
                 x => (Cashier: x.GetGuid(0), Day: x.GetFieldValue<DateOnly>(1), State: x.GetString(2)), ("id", Id(c.OriginShiftId)));
-            Must(sh.State is "Open" or "Counted", "Origin shift must be Open or Counted to hand over obligation");
+            Must(sh.State is "Open" or "Paused" or "ClosingBlindCount" or "Counted" or "ClosingAuthorization", "Origin shift must be active or closing to hand over obligation");
 
             // Verify the referenced obligation actually exists and is active in this branch
             if (c.ObligationKind == "ParkedDraft")
@@ -40,7 +40,7 @@ public sealed partial class SalesTransactions
             else if (c.ObligationKind == "TableOccupancy")
                 await s.One("SELECT table_id FROM sales_cafe_table WHERE branch_id=@b AND table_id=@ref AND status='Occupied' FOR SHARE", x => x.GetGuid(0), ("ref", Id(c.ObligationRefId)));
             else
-                await s.One("SELECT tender_id FROM sales_tender WHERE branch_id=@b AND tender_id=@ref AND state='EvidencePending' FOR SHARE", x => x.GetGuid(0), ("ref", Id(c.ObligationRefId)));
+                await s.One("SELECT tender_id FROM sales_tender WHERE branch_id=@b AND tender_id=@ref AND state='Pending' FOR SHARE", x => x.GetGuid(0), ("ref", Id(c.ObligationRefId)));
 
             await s.Change("""
                 INSERT INTO sales_shift_obligation_handover(

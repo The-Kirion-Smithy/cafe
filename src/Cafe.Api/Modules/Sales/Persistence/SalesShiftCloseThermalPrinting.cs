@@ -88,17 +88,24 @@ public sealed partial class SalesTransactions
         var orders=await s.One("""
             WITH shift_orders AS (
               SELECT o.sale_id,o.state,(o.bill_snapshot->>'total')::bigint total,
-                EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed') had_payment
-              FROM sales_order o WHERE o.branch_id=@b AND o.shift_id=@shift
+                EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed') had_payment,
+                COALESCE(sop.discount_total_centavos,0)::bigint discount_centavos,
+                COALESCE(cpe.authorized_amount_centavos,0)::bigint credit_ar_centavos
+              FROM sales_order o
+              LEFT JOIN sales_order_pricing sop ON sop.branch_id=o.branch_id AND sop.sale_id=o.sale_id
+              LEFT JOIN sales_credit_prep_entitlement cpe ON cpe.branch_id=o.branch_id AND cpe.sale_id=o.sale_id
+              WHERE o.branch_id=@b AND o.shift_id=@shift
             )
             SELECT
-              count(*) FILTER(WHERE had_payment)::int,
-              count(*) FILTER(WHERE had_payment AND state='Fulfilled')::int,
+              count(*) FILTER(WHERE had_payment OR credit_ar_centavos>0)::int,
+              count(*) FILTER(WHERE (had_payment OR credit_ar_centavos>0) AND state='Fulfilled')::int,
               count(*) FILTER(WHERE had_payment AND state='Voided')::int,
               count(*) FILTER(WHERE NOT had_payment AND state='Voided')::int,
-              COALESCE(sum(total) FILTER(WHERE state='Fulfilled'),0)::bigint
+              COALESCE(sum(total) FILTER(WHERE state='Fulfilled'),0)::bigint,
+              COALESCE(sum(discount_centavos) FILTER(WHERE state='Fulfilled'),0)::bigint,
+              COALESCE(sum(credit_ar_centavos) FILTER(WHERE state='Fulfilled'),0)::bigint
             FROM shift_orders
-            """,r=>(TxCount:r.GetInt32(0),PaidCount:r.GetInt32(1),VoidPaidCount:r.GetInt32(2),UnpaidVoidCount:r.GetInt32(3),FulfilledTotal:r.GetInt64(4)),("shift",sh.Id));
+            """,r=>(TxCount:r.GetInt32(0),PaidCount:r.GetInt32(1),VoidPaidCount:r.GetInt32(2),UnpaidVoidCount:r.GetInt32(3),FulfilledTotal:r.GetInt64(4),DiscountsTotal:r.GetInt64(5),CreditArTotal:r.GetInt64(6)),("shift",sh.Id));
 
         var tenders=await s.Read("""
             WITH t AS (
@@ -116,9 +123,9 @@ public sealed partial class SalesTransactions
         long totalNonCashTenders=tenders.Where(x=>!x.IsCash).Sum(x=>x.Confirmed);
         long cashRefunds=tenders.Where(x=>x.IsCash).Sum(x=>x.Refunded);
         long nonCashRefunds=tenders.Where(x=>!x.IsCash).Sum(x=>x.Refunded);
-        long grossSales=checked(totalCashTenders+totalNonCashTenders);
+        long discounts=orders.DiscountsTotal;
+        long grossSales=checked(totalCashTenders+totalNonCashTenders+orders.CreditArTotal+discounts);
         long totalRefunds=checked(cashRefunds+nonCashRefunds);
-        long discounts=0;
         long netSales=checked(grossSales-discounts-totalRefunds);
 
         // Authoritative applied drawer operations (distinct from sales revenue).

@@ -614,6 +614,10 @@
         {
           "feature": "sales",
           "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
         }
       ]
     },
@@ -2749,7 +2753,21 @@
       "admitted": true,
       "feature": "sales",
       "action": "confirm-cart",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "open"
+        },
+        {
+          "feature": "sales",
+          "action": "close"
+        },
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "POST",
@@ -2757,7 +2775,13 @@
       "admitted": true,
       "feature": "sales",
       "action": "close",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "approve-close"
+        }
+      ]
     },
     {
       "method": "GET",
@@ -3004,6 +3028,14 @@
         {
           "feature": "sales",
           "action": "close"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "report.read"
         }
       ]
     },

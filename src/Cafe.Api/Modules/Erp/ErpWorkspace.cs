@@ -516,7 +516,7 @@ public static class ErpWorkspace
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.DailyExpenseSchedulesAsync(w,t),ct));
         }));
         e.MapGet("/closing-daily-expenses",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
+            var scope=await Access(http,access,branchId,"approve-cash-operation",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales")??await Access(http,access,branchId,"shift.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ClosingDailyExpensesAsync(w,t),ct));
         }));
         e.MapGet("/daily-expense-carry",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
@@ -720,8 +720,18 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"shift.read",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.ShiftObligationHandoversAsync(w,state,limit??50,offset??0,t),ct));
         }));
-        ExpenseWrite<Cafe.Api.Modules.Sales.RecordShiftObligationHandover>(e,"shift-obligation-handover","close",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RecordShiftObligationHandoverAsync(a,r,c,t));
-        ExpenseWrite<Cafe.Api.Modules.Sales.AssumeShiftObligationHandover>(e,"shift-obligation-assume","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.AssumeShiftObligationHandoverAsync(a,r,c,t));
+        e.MapPost("/shift-obligation-handover",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RecordShiftObligationHandover> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"close",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.RecordShiftObligationHandoverAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
+        e.MapPost("/shift-obligation-assume",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.AssumeShiftObligationHandover> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales")??await Access(http,access,branchId,"open",ct,"sales")??await Access(http,access,branchId,"close",ct,"sales")??await Access(http,access,branchId,"approve-close",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.AssumeShiftObligationHandoverAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
 #endif
     }
     private static void ExpenseWrite<T>(RouteGroupBuilder e,string path,string permission,Func<T,Guid> source,Func<Cafe.Api.Modules.Sales.SalesTransactions,BranchScope,Cafe.Api.Modules.Sales.SalesRequest,T,ApprovalContext,CancellationToken,Task<MutationOutcome>> effect) where T:class
