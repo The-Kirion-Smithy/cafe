@@ -1564,7 +1564,13 @@
       "admitted": true,
       "feature": "sales",
       "action": "confirm-cart",
-      "scope": "named"
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "kitchen-ack"
+        }
+      ]
     },
     {
       "method": "GET",

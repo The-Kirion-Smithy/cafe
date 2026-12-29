@@ -144,7 +144,7 @@ export function ShiftCloseThermalPanel({
   }, [last]);
 
   useEffect(() => {
-    if (operationalBuild || loading || busy || nativeBusy || !nativeAvailable || !terminalId || !canWritePrint) return;
+    if (loading || busy || nativeBusy || !nativeAvailable || !terminalId || !canWritePrint) return;
     const job = jobs.find(j => j.terminalId === terminalId && j.status === 'Pending' && j.documentKind === 'ShiftClose' && j.isReprint === false &&
       !automaticAttempts.current.has(`${branch}/${String(j.jobId)}`) && configs.some(c => c.terminalId === terminalId && c.autoPrintShiftClose === true));
     if (job) {
@@ -773,7 +773,6 @@ export function ShiftCloseThermalPanel({
               <select value={transportKind} onChange={e => setTransportKind(e.target.value)}>
                 <option value="BluetoothClassic">Bluetooth Classic (SPP / Android)</option>
                 <option value="WindowsQueue">Windows RAW Queue</option>
-                <option value="BluetoothLe">Bluetooth LE</option>
                 <option value="None">Browser / PDF Only (No ESC/POS Hardware)</option>
               </select>
             </label>

@@ -722,7 +722,12 @@ public static class ErpWorkspace
         }));
         // CX-08 Vertical 5 (R02 residual): Native Customer Receipt & Kitchen Ticket thermal print jobs
         ExpenseWrite<Cafe.Api.Modules.Sales.RequestCustomerReceiptPrint>(e,"customer-receipt-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestCustomerReceiptThermalPrintAsync(a,r,c,t));
-        ExpenseWrite<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint>(e,"kitchen-ticket-print","confirm-cart",c=>c.SourceId,(s,a,r,c,approval,t)=>s.RequestKitchenTicketThermalPrintAsync(a,r,c,t));
+        e.MapPost("/kitchen-ticket-print",(Guid branchId,Envelope<Cafe.Api.Modules.Sales.RequestKitchenTicketPrint> body,HttpContext http,IBranchAccess access,Cafe.Api.Modules.Sales.SalesTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"confirm-cart",ct,"sales")??await Access(http,access,branchId,"kitchen-ack",ct,"sales");
+            if(scope is null)return Results.Forbid();if(body.Command is null)return Results.BadRequest();
+            var result=await service.RequestKitchenTicketThermalPrintAsync(scope,new(body.Command.SourceId,body.Key),body.Command,ct);
+            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(result.Json),result.Replayed});
+        }));
 
         // M01 Original #38: Onboarding CSV import (dry-run validation, duplicate detection/resolution & idempotent commit)
         e.MapPost("/onboarding-import-dry-run",(Guid branchId,Envelope<OnboardingImportDryRun> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
