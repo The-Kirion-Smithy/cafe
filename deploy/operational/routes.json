@@ -431,6 +431,14 @@
         {
           "feature": "erp",
           "action": "procurement_read"
+        },
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        },
+        {
+          "feature": "sales",
+          "action": "kitchen.read"
         }
       ]
     },

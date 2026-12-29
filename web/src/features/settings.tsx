@@ -121,16 +121,24 @@ export function SettingsWorkspace(c:Context){
   if(!selectedTerminalId||!canManagePrinter)return;
   const existing=selectedPrinter;
   const is80=nextMm==='80';
+  const rawTransport=typeof existing?.transportKind==='string'?existing.transportKind.trim():'';
+  const transportKind=['WindowsQueue','BluetoothClassic','None'].includes(rawTransport)?rawTransport:'WindowsQueue';
+  const rawEncoding=typeof existing?.encoding==='string'?existing.encoding.trim():'';
+  const encoding=['CP437','CP858','UTF8'].includes(rawEncoding)?rawEncoding:'UTF8';
+  const deviceName=typeof existing?.deviceName==='string'&&existing.deviceName.trim()?existing.deviceName.trim():'Front Counter Printer';
+  const deviceAddress=typeof existing?.deviceAddress==='string'&&existing.deviceAddress.trim()?existing.deviceAddress.trim():null;
   c.run(()=>erp('printer-config',{
+   revisionId:uid(),
+   expectedRevisionId:typeof existing?.revisionId==='string'?id(existing.revisionId):null,
    terminalId:id(selectedTerminalId),
-   transportKind:str(existing?.transportKind)||'EscPosTcp',
-   deviceName:str(existing?.deviceName)||'Front Counter Printer',
-   deviceAddress:str(existing?.deviceAddress)||'192.168.1.50:9100',
+   transportKind,
+   deviceName,
+   deviceAddress,
    paperWidthMm:is80?80:58,
    dotWidth:is80?576:384,
    charsPerLine:is80?48:32,
-   encoding:str(existing?.encoding)||'UTF-8',
-   autoPrintShiftClose:true,
+   encoding,
+   autoPrintShiftClose:typeof existing?.autoPrintShiftClose==='boolean'?existing.autoPrintShiftClose:true,
   }),{title:`Printer width set to ${nextMm}mm`});
  }
 

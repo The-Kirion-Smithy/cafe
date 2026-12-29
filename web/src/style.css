@@ -1020,12 +1020,14 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   .cart-line > span { grid-column: 1 / -1; }
   .panel, .metric, .pos-rail-panel { padding: 12px; }
   .brand-title { display: none; }
-  .top-status { gap: 6px; }
+  .top-status { gap: 6px; min-width: 0; }
   .top-status .pill { max-width: 110px; font-size: 11px; }
+  .top-status .secondary-link-btn { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .login-aside { display: none; }
 }
 @media (max-width: 390px) {
   .top-status .actor-pill { display: none; }
+  .top-status .secondary-link-btn { max-width: 84px; padding-inline: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1151,8 +1153,8 @@ button:active:not(:disabled) { transform: scale(0.98); }
   font-size: 12px;
   line-height: 1.45;
 }
-.thermal-preview-58 { width: 220px; }
-.thermal-preview-80 { width: 302px; }
+.thermal-preview-58 { width: 220px; max-width: 100%; }
+.thermal-preview-80 { width: 302px; max-width: 100%; }
 .thermal-center { text-align: center; }
 .thermal-line { display: flex; justify-content: space-between; gap: 8px; }
 .thermal-disclaimer { font-size: 10px; font-weight: 700; margin-top: 6px; }

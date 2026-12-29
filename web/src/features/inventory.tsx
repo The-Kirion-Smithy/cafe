@@ -375,8 +375,8 @@ export function Erp(c:Context){
  const stockBalancesScreen=<div className="thermal-stack">
   <StatStrip items={[
    {label:'Active stock balances',value:stocks.length},
-   {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending`:undefined,onClick:()=>setLocalDest('orders')},
-   {label:'Open payables',value:money(openApTotal),onClick:()=>setLocalDest('payables')}
+   {label:'Open purchase orders',value:openPoCount,hint:pendingPrCount>0?`${pendingPrCount} requests pending`:undefined,onClick:()=>{setLocalDest('orders');window.location.hash='#/erp/orders';}},
+   {label:'Open payables',value:money(openApTotal),onClick:()=>{setLocalDest('payables');window.location.hash='#/erp/payables';}}
   ]}/>
   <Panel title="Stock balances" subtitle="Current active ingredient and packaged stock inventory by storage location" action={
   <div className="action-row">

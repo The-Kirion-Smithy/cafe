@@ -185,7 +185,7 @@ export function Devices(c:Context){
 
   const registersContent=canRegisters&&(
     <Panel
-      title="Counter registers (DEV-01)"
+      title="Counter registers"
       subtitle="Create and manage branch cash drawers before issuing browser pairing codes."
       action={<Btn disabled={c.busy||!regs.data} onClick={()=>{setEditingReg(null);setRegLabel('');setRegDrawer(true);}}>+ Add register</Btn>}
     >

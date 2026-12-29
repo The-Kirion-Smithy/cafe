@@ -32,7 +32,7 @@ async function fixture(context:BrowserContext,mode:'people'|'sales'|'financial'|
    if(p===business+'/sales/orders')return json([{saleId:sale,description:'Fixture order',state:'Confirmed',quantity:1,totalCentavos:10000,paidCentavos:0,version:3,pendingExchange:{kind:'Cash',exchangeId:exchange,receivedCentavos:10000,changeCentavos:0,appliedCentavos:10000}}]);
    if(p===business+'/sales/delivery-status'||p===business+'/documents/prints'||p===business+'/erp/receiving-reports')return json([]);
    if(p===business+'/documents/registry')return json([{documentId:doc,sourceId:sale,kind:'RR',series:'INT-RR',number:1,state:'Issued',issuedAt:'2026-12-01T00:00:00Z'}]);
-   if(['closing-disposition-policies','closing-daily-expenses','opening-additional-fundings','shift-cash-transfers','shift-obligation-handovers'].some(path=>p===business+'/erp/'+path)||p===business+'/erp/printer-configs')return json([]);
+   if(['branch-policies','closing-disposition-policies','closing-daily-expenses','opening-additional-fundings','shift-cash-transfers','shift-obligation-handovers'].some(path=>p===business+'/erp/'+path)||p===business+'/erp/printer-configs')return json([]);
    if(p===business+'/erp/opening-float-policies')return json([{revisionId:doc,drawerId:drawer,amountCentavos:10000,enabled:true}]);
    if(p===business+'/sales/registers')return json([{drawerId:drawer,terminalId:terminal,label:'Actual terminal identity fixture',enabled:true}]);
    if((p===business+'/people/clock-in'||p===business+'/sales/open'||p===business+'/sales/cash-complete'||p===business+'/documents/reprint')&&req.method()==='POST'){

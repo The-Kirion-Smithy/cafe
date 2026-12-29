@@ -59,7 +59,7 @@ export function Cashier(c:Context){
  const closingPolicies=useRead<Row[]>(c,'erp',qualification?'closing-disposition-policies':'','shift.read',true,'sales');
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
  const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
- const branchPolicies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read');
+ const branchPolicies=useRead<Row[]>(c,'erp',qualification?'branch-policies':'','shift.read',false,'sales');
  const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const additionalFundings=useRead<Row[]>(c,'erp',qualification?'opening-additional-fundings':'','shift.read',false,'sales');
  const shiftCashTransfers=useRead<Row[]>(c,'erp',qualification?'shift-cash-transfers':'','shift.read',false,'sales');
@@ -144,6 +144,14 @@ export function Cashier(c:Context){
  },[c.last,orders.data,c.scope]);
 
  useEffect(()=>{if(!drawer&&registers.data?.length===1)setDrawer(id(registers.data[0].drawerId));},[drawer,registers.data]);
+
+ // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
+ useEffect(()=>{
+  const timer=window.setInterval(()=>{
+   if(!document.hidden&&!c.busy&&c.subRoute==='handoff')c.refresh();
+  },6000);
+  return()=>window.clearInterval(timer);
+ },[c.busy,c.refresh,c.subRoute]);
 
  // Auto-select pending cash/refund exchange for recovery, or trigger Receipt Wizard when actively paid order settles.
  useEffect(()=>{

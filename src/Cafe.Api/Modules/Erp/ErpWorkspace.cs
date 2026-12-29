@@ -346,7 +346,7 @@ public static class ErpWorkspace
         }));
         Write<PublishVariantStrategy>(e,"variant-strategy","catalog_write",c=>c.SourceId,c=>c.RevisionId,(s,w,c,t)=>s.PublishVariantStrategyAsync(w,c,t));
         e.MapGet("/branch-policies",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"stock_read",ct);
+            var scope=await Access(http,access,branchId,"stock_read",ct)??await Access(http,access,branchId,"procurement_read",ct)??await Access(http,access,branchId,"shift.read",ct,"sales")??await Access(http,access,branchId,"kitchen.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.BranchPoliciesAsync(w,t),ct));
         }));
         e.MapGet("/branch-policy-history",(Guid branchId,string? policyKey,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
