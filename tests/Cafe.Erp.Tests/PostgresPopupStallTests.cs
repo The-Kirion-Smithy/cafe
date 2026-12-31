@@ -50,6 +50,9 @@ public sealed partial class PostgresErpTests
         Assert.Equal("PopUp", await f.Scalar<string>("SELECT operating_mode FROM sales_register WHERE branch_id=@b AND drawer_id=@d", ("d", drawerId)));
         Assert.Equal("DirectCounter", await f.Scalar<string>("SELECT fulfillment_style FROM sales_register WHERE branch_id=@b AND drawer_id=@d", ("d", drawerId)));
         Assert.Equal(stallLocId, await f.Scalar<Guid>("SELECT stock_location_id FROM sales_register WHERE branch_id=@b AND drawer_id=@d", ("d", drawerId)));
+        // Opening float policy is provisioned; closing disposition policy is left unforced (owner opt-in, matching Store registers)
+        Assert.Equal(150000L, await f.Scalar<long>("SELECT amount_centavos FROM sales_opening_float_policy WHERE branch_id=@b AND drawer_id=@d", ("d", drawerId)));
+        Assert.Equal(0L, await f.Scalar<long>("SELECT count(*) FROM sales_closing_disposition_policy WHERE branch_id=@b AND drawer_id=@d", ("d", drawerId)));
 
         // Idempotent replay does not duplicate
         var replayedCreate = await f.Tx("erp", (w, t) => f.Service.CreatePopupStallAsync(w, createCmd, t), "stock_setup");

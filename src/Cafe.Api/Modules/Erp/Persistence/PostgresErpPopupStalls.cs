@@ -334,10 +334,6 @@ public sealed partial class PostgresErpTransactions
             await s.Changed(
                 "INSERT INTO sales_opening_float_policy(branch_id,revision_id,prior_revision_id,drawer_id,amount_centavos,enabled,reason,actor,funding_mode,allow_additional_funding) VALUES(@branch,@rev,NULL,@drawer,@amt,true,@reason,@actor,'FixedFloat',false)",
                 ("rev", floatRev), ("drawer", c.DrawerId), ("amt", c.OpeningFloatCentavos), ("reason", "Pop-up stall opening float"), ("actor", s.Actor));
-            var closeRev = Guid.NewGuid();
-            await s.Changed(
-                "INSERT INTO sales_closing_disposition_policy(branch_id,revision_id,prior_revision_id,drawer_id,mode,enabled,reason,actor,retained_float_centavos) VALUES(@branch,@rev,NULL,@drawer,'FullTurnover',true,@reason,@actor,0)",
-                ("rev", closeRev), ("drawer", c.DrawerId), ("reason", "Pop-up stall full turnover close"), ("actor", s.Actor));
 
             await s.Changed("""
                 INSERT INTO sales_popup_stall(branch_id,stall_id,name,venue,starts_on,ends_on,status,location_id,drawer_id,terminal_id,menu_variant_ids,notes,created_by,created_at,version)
