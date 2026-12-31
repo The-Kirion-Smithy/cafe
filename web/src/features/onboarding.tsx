@@ -144,8 +144,8 @@ export function OnboardingWorkspace(c:Context){
         if(operational&&(await iam.session()).actorId!==c.actor)throw Error('Named operator changed. Sign in again.');
         await iam.feature(c.branch,feature,enabled);
       });
-      setModMsg(`${MODULE_INFO[feature]?.title??feature} ${enabled?'enabled':'disabled'}. Reloading workspace access…`);
-      window.setTimeout(()=>window.location.reload(),600);
+      setModMsg(`${MODULE_INFO[feature]?.title??feature} ${enabled?'enabled':'disabled'}. Refreshing workspace access…`);
+      c.onRefreshAccess?.();
     }catch(e){
       setModErr(reason(e));
       c.onError(e);
@@ -645,7 +645,7 @@ export function OnboardingWorkspace(c:Context){
           <Panel title="Step 7 · Published menu items & launch checklist">
             <p className="muted">Your sellable drinks, pastries, and packaged items appear at Point of Sale once published. Live branch readiness checks confirm when you are ready for your first sale.</p>
             <Table
-              rows={(catalog.data??[]).map(r=>({...r,locationName:locLabel(r.locationId),trackingLabel:r.stockStrategy==='RecipeBom'?'Recipe (BOM)':r.stockStrategy==='DirectItem'?'Direct inventory':str(r.stockStrategy),liveLabel:r.enabled===true?'Published':'Hidden'}))}
+              rows={(catalog.data??[]).map(r=>({...r,locationName:locLabel(r.locationId),trackingLabel:r.stockStrategy==='recipe_driven'||r.stockStrategy==='RecipeBom'?'Recipe (BOM)':r.stockStrategy==='packaged_tracked'||r.stockStrategy==='DirectItem'?'Packaged inventory':r.stockStrategy==='non_stock_service'?'Non-stock / service':str(r.stockStrategy),liveLabel:r.enabled===true?'Published':'Hidden'}))}
               cols={[['description','Product'],['unitCentavos','Price',true],['trackingLabel','Tracking'],['locationName','Location'],['liveLabel','Status']]}
             />
             <div className="action-row" style={{marginTop:'12px'}}>

@@ -13,6 +13,7 @@ import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {closingDispositionGuidance} from '../closing-disposition-guidance';
 import {ReceiptPreviewModal} from '../ui/ReceiptPreviewModal';
 import {formatManilaTime as fmtTime,formatOrderShortRef,isOrderPaid,receiptReference,summarizeConfirmedTenders,summarizeOrderItems,tryParseCents as tryCents} from './pos-models';
+import {assertBlindBarrierRespected,buildFallbackLifecycleSnapshot,canPerformAction,deriveCounterViewModel,resolveCloseWorkflowStep,type CafeShiftLifecycleResponse} from './pos-lifecycle';
 import { movementLabel, Table, str, useRead, Panel, Freshness, Input, Btn, Loading, useErpPages, rowId, useModifierSelection, registerName, Pick, MoreRecords, ModifierFields, CashierExpenseRequests, EmptyState } from '../qualification-shared';
 import type { ModifierPick, Context } from '../qualification-shared';
 
@@ -50,14 +51,18 @@ function OrderDraftsPanel({c,cart,menu}:{c:Context;cart:CartSelection[];menu:Row
 
 export function Cashier(c:Context){
  const shift=useRead<Row|null>(c,'sales','current-shift','shift.read',true);
- const registers=useRead<Row[]>(c,'sales','registers','shift.read');
+ const isPairingError=shift.errorStatus===403||/pair|custody|terminal|device|unpaired|revoked/i.test(shift.error);
+ const unpaired=!!shift.error&&isPairingError;
+ const shiftReady=shift.data!==undefined&&!shift.error;
+ const lifecycle=useRead<CafeShiftLifecycleResponse>(c,'sales',shiftReady?'shift-lifecycle':'','shift.read',true);
+ const registers=useRead<Row[]>(c,'sales',shiftReady?'registers':'','shift.read');
  const menu=useRead<Row[]>(c,'sales','menu','menu.read');
- const orders=useRead<Row[]>(c,'sales','orders','orders.read',true);
+ const orders=useRead<Row[]>(c,'sales',shiftReady?'orders':'','orders.read',true);
  const openingPolicies=useRead<Row[]>(c,'erp',qualification?'opening-float-policies':'','shift.read',true,'sales');
  const closingPolicies=useRead<Row[]>(c,'erp',qualification?'closing-disposition-policies':'','shift.read',true,'sales');
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
  const parkedDrafts=useRead<Row[]>(c,'erp',qualification?'order-drafts?state=Parked&limit=50&offset=0':'','menu.read',true,'sales');
- const branchPolicies=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policies':'','stock_read');
+ const branchPolicies=useRead<Row[]>(c,'erp',qualification?'branch-policies':'','shift.read',false,'sales');
  const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const additionalFundings=useRead<Row[]>(c,'erp',qualification?'opening-additional-fundings':'','shift.read',false,'sales');
  const shiftCashTransfers=useRead<Row[]>(c,'erp',qualification?'shift-cash-transfers':'','shift.read',false,'sales');
@@ -89,13 +94,13 @@ export function Cashier(c:Context){
  const canElectronicPay=c.grant('sales','electronic-confirm');
  const canLegacyEvidence=c.grant('sales','evidence-submit');
  const canVoidUnpaid=c.grant('sales','void-unpaid');
- const tenders=useRead<Row[]>(c,'sales',canCart?'tenders':'','orders.read',true);
- const drawerOps=useRead<Row[]>(c,'sales',c.grant('sales','drawer-operation-complete')?'drawer-operations':'','shift.read',true);
- const approvals=useRead<Row[]>(c,'sales',canCart?'approvals':'','shift.read',true);
- const refundApprovals=useRead<Row[]>(c,'sales','mixed-reversal-approvals','mixed-reversal-intent',true);
- const refundPending=useRead<Row[]>(c,'sales','mixed-reversal-pending','mixed-reversal-complete',true);
+ const tenders=useRead<Row[]>(c,'sales',canCart&&shiftReady?'tenders':'','orders.read',true);
+ const drawerOps=useRead<Row[]>(c,'sales',shiftReady&&c.grant('sales','drawer-operation-complete')?'drawer-operations':'','shift.read',true);
+ const approvals=useRead<Row[]>(c,'sales',canCart&&shiftReady?'approvals':'','shift.read',true);
+ const refundApprovals=useRead<Row[]>(c,'sales',shiftReady?'mixed-reversal-approvals':'','mixed-reversal-intent',true);
+ const refundPending=useRead<Row[]>(c,'sales',shiftReady?'mixed-reversal-pending':'','mixed-reversal-complete',true);
  const deliveryRates=useRead<Row[]>(c,'sales','delivery-rates','delivery-rates.read',true);
- const deliveryStatus=useRead<Row[]>(c,'sales','delivery-status','orders.read',true);
+ const deliveryStatus=useRead<Row[]>(c,'sales',shiftReady?'delivery-status':'','orders.read',true);
 
  const [deliveryRate,setDeliveryRate]=useState(''),[recipient,setRecipient]=useState(''),[contact,setContact]=useState(''),[address,setAddress]=useState('');
  const [channel,setChannel]=useState('GCASH'),[evidence,setEvidence]=useState(''),[tenderAmount,setTenderAmount]=useState(''),[electronicVerified,setElectronicVerified]=useState(false);
@@ -107,6 +112,10 @@ export function Cashier(c:Context){
  const [openingTransfer,setOpeningTransfer]=useState(''),[openingAdditional,setOpeningAdditional]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
  const [saleId,setSaleId]=useState(''),[received,setReceived]=useState(''),[count,setCount]=useState(''),[approval,setApproval]=useState(''),[why,setWhy]=useState('');
+ const [pauseDialogOpen,setPauseDialogOpen]=useState(false),[pauseReason,setPauseReason]=useState('Lunch break');
+ const [initiateCloseOpen,setInitiateCloseOpen]=useState(false),[closeReason,setCloseReason]=useState('End of shift'),[isEmergencyOutage,setIsEmergencyOutage]=useState(false);
+ const [varianceNote,setVarianceNote]=useState('');
+ const [blindReviewStep,setBlindReviewStep]=useState<'enter'|'confirm'>('enter');
  const [receiptWizardSaleId,setReceiptWizardSaleId]=useState<string>(()=>{const v=restore(c.scope+'/receipt-wizard');return typeof v==='string'?v:'';});
  const [wizardPreviewOpen,setWizardPreviewOpen]=useState(false);
  const [historyPreview,setHistoryPreview]=useState<{order:Row;reprintCopy:number}|null>(null);
@@ -188,6 +197,15 @@ export function Cashier(c:Context){
  },[orders.data,deliveryStatus.data]);
 
  const s=shift.data;
+ const lifecycleSnapshot=useMemo(
+  ()=>lifecycle.data?.snapshot??buildFallbackLifecycleSnapshot(s,c.grant('sales','open'),c.grant('sales','count'),c.grant('sales','close')),
+  [lifecycle.data,s,c],
+ );
+ const blindBarrier=useMemo(()=>assertBlindBarrierRespected(lifecycleSnapshot),[lifecycleSnapshot]);
+ const viewModel=useMemo(()=>deriveCounterViewModel(lifecycleSnapshot),[lifecycleSnapshot]);
+ const closeStep=useMemo(()=>resolveCloseWorkflowStep(lifecycleSnapshot),[lifecycleSnapshot]);
+ const lifecycleCustody=lifecycle.data?.custody??null;
+ const isCounterUnlocked=viewModel.isOperationalUnlocked&&blindBarrier.ok&&s?.state==='Open';
  const discountRules=useRead<Row[]>(c,'erp',qualification?'discount-rules?limit=50&offset=0':'','menu.read',false,'sales');
  const [selectedDiscount,setSelectedDiscount]=useState('');
  const confirmedPricingRef=useRef<Map<string,{lines:{description:string;quantity:number;unitCentavos:number;lineTotalCentavos:number}[];subtotalCentavos:number;discountLabel?:string}>>(new Map());
@@ -218,14 +236,13 @@ export function Cashier(c:Context){
  const wizardOrder=receiptWizardSaleId?orders.data?.find(r=>r.saleId===receiptWizardSaleId&&isOrderPaid(r)):undefined;
  const pending=order?.pendingExchange as Row|null|undefined;
  const dailyHandovers=(closingDailyExpenses.data??[]).filter(r=>r.shiftId===s?.shiftId);
- const closeApprovals=(approvals.data??[]).filter(r=>r.action==='close'&&r.shiftId===s?.shiftId&&r.shiftVersion===s?.version);
+ const closeApprovals=(approvals.data??[]).filter(r=>r.action==='close'&&r.shiftId===s?.shiftId);
  const movementApprovals=(approvals.data??[]).filter(r=>r.action==='cash-operation'&&r.shiftId===s?.shiftId&&r.shiftVersion===s?.version);
  const closeApproval=closeApprovals.find(r=>r.approvalId===approval);
- useEffect(()=>{if(approvals.data&&s?.state==='Counted'){const eligible=approvals.data.filter(r=>r.action==='close'&&r.shiftId===s.shiftId&&r.shiftVersion===s.version);if(!eligible.some(r=>r.approvalId===approval))setApproval(eligible.length===1?id(eligible[0].approvalId):'');}},[approvals.data,s,approval]);
+ useEffect(()=>{if(approvals.data&&(s?.state==='Counted'||s?.state==='ClosingAuthorization')){const eligible=approvals.data.filter(r=>r.action==='close'&&r.shiftId===s.shiftId);if(!eligible.some(r=>r.approvalId===approval))setApproval(eligible.length===1?id(eligible[0].approvalId):'');}},[approvals.data,s,approval]);
 
  const custody=()=>{if(!s)throw new Error('Refresh shift first.');return{shiftId:id(s.shiftId),terminalId:id(s.terminalId),epoch:version(s.epoch),version:version(s.version)};};
  const command=(name:string,body:()=>unknown,meta?:Parameters<Context['run']>[1])=>c.run(()=>sales(name,body()),meta);
- const closeBody=()=>({custody:custody(),approvalId:closeApproval?id(closeApproval.approvalId):null,reason:closeApproval?str(closeApproval.reason):why.trim(),...(qualification?{dailyExpenseHandovers:dailyHandovers.map(r=>id(r.requestId))}:{})});
  const pendingMixed=(refundPending.data??[]).length>0;
   function refundCommand(row:Row,complete:boolean,meta?:Parameters<Context['run']>[1]){command(complete?'mixed-reversal-complete':'mixed-reversal-intent',()=>{const reversal=row.command as Row;refundTotals(reversal);if(reversal.approvalId!==row.approvalId||reversal.saleId!==row.saleId)throw Error('Refund identity mismatch. Refresh first.');if(complete&&row.shiftVersion!==s?.version)throw Error('Custody changed. Refresh before recovery.');return{custody:custody(),reversal};},meta);}
 
@@ -380,7 +397,6 @@ export function Cashier(c:Context){
 
  const [posTabOverride,setPosTabOverride]=useState<string|null>(null);
  const [openWizardStep,setOpenWizardStep]=useState<'register'|'float'|'review'>('register');
- const [closeWizardStep,setCloseWizardStep]=useState<'readiness'|'count'|'submit-count'|'close-drawer'>('readiness');
  const [justClosedShift,setJustClosedShift]=useState(false);
  const settledShiftRef=useRef<string|null>(null);
  const settledShift=s===undefined?null:s===null?'none':str(s.state);
@@ -393,26 +409,35 @@ export function Cashier(c:Context){
   if(settledShift===null)return;
   const prev=settledShiftRef.current;
   settledShiftRef.current=settledShift;
-  if(settledShift==='Counted'){
-   setCloseWizardStep('close-drawer');
-  }else if(settledShift==='Open'&&prev!=='Open'){
-   setCloseWizardStep('readiness');
+  if(settledShift==='ClosingBlindCount'){
+   setBlindReviewStep('enter');
   }else if(settledShift==='none'){
    setOpenWizardStep('register');
+   setCount('');
+   setWhy('');
+   setVarianceNote('');
+   setBlindReviewStep('enter');
   }
   if(prev!==null&&prev!==settledShift){
    if(prev==='none'&&settledShift==='Open'){
     setJustClosedShift(false);
     setPosTabOverride('sell');
-   }else if(settledShift==='Counted'||settledShift==='none'){
-    if(prev==='Counted'&&settledShift==='none')setJustClosedShift(true);
-    setPosTabOverride('shift');
+   }else if((prev==='Counted'||prev==='ClosingAuthorization')&&settledShift==='none'){
+    setJustClosedShift(true);
+    setPosTabOverride('sell');
    }
   }
  },[settledShift]);
- const defaultPosTab=settledShift==='none'||settledShift==='Counted'?'shift':'sell';
+ const defaultPosTab='sell';
  const posTab=posTabOverride??defaultPosTab;
  const setPosTab=(next:string)=>setPosTabOverride(next);
+ // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
+ useEffect(()=>{
+  const timer=window.setInterval(()=>{
+   if(!document.hidden&&!c.busy&&(posTab==='handoff'||c.subRoute==='handoff'))c.refresh();
+  },6000);
+  return()=>window.clearInterval(timer);
+ },[c.busy,c.refresh,c.subRoute,posTab]);
  // Recovery has already persisted the cart. A receipt only refreshes this view.
  useEffect(()=>{
   if(c.last?.result.state!=='Resumed')return;
@@ -473,8 +498,14 @@ export function Cashier(c:Context){
   !c.grant('sales','fulfill')?'Order is Ready, but your role lacks permission to hand off prepared orders. Ask an administrator to update role permissions in Users & roles.':
   '';
  const activeRegister=s?registers.data?.find(r=>r.drawerId===s.drawerId):undefined;
- const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):'Register '+str(s.drawerId).slice(0,8)):'';
- const shiftGuidance=!s?'Open a shift with your verified opening float to begin taking orders.':s.state==='Open'?'Active shift — take orders or submit your blind cash count when closing.':s.state==='Counted'?'Blind count recorded — close the drawer now (manager approval is required if the server detects a variance).':'Shift state: '+str(s.state);
+ const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):lifecycleCustody?.registerLabel??'Register '+str(s.drawerId).slice(0,8)):'';
+ const shiftGuidance=
+  lifecycleSnapshot.currentState==='CLOSED'?'Register is locked. Complete the Open Shift workflow with your verified opening float to unlock counter sales.':
+  lifecycleSnapshot.currentState==='ACTIVE'?'Counter unlocked. Take orders, pause the drawer for breaks, or start guided closeout when ending your shift.':
+  lifecycleSnapshot.currentState==='PAUSED'?`Counter locked while paused (${lifecycleSnapshot.data.pauseReason??'Break'}). Resume your shift to take orders or initiate closeout.`:
+  lifecycleSnapshot.currentState==='CLOSING_BLIND_COUNT'?'Counter locked for blind cash count. Expected cash is withheld by the server until your count is submitted.':
+  lifecycleSnapshot.currentState==='CLOSING_RECONCILIATION'?(lifecycleSnapshot.data.requiresVarianceAuthorization?'Cash variance detected. Submit a variance explanation to request independent supervisor authorization.':'Count balanced against server expected cash. Finalize closeout to persist the shift summary and lock the counter.'):
+  'Awaiting independent supervisor authorization before final closure and counter re-lock.';
 
  const [denoms,setDenoms]=useState<Record<number,number>>({1000:0,500:0,200:0,100:0,50:0,20:0,10:0,5:0,1:0});
  function updateDenom(bill:number,qtyVal:string){
@@ -577,115 +608,14 @@ export function Cashier(c:Context){
   </div>
  );
 
- const effectiveCloseStep=s?.state==='Counted'?'close-drawer':closeWizardStep;
- const closeShiftStepMeta:WizardStep[]=[
-  {id:'readiness',title:'Pre-close check',summary:'Clear unpaid orders, scheduled handovers, and review disposition rules.',done:s?.state==='Counted'||closeWizardStep!=='readiness'},
-  {id:'count',title:'Blind cash count',summary:'Count physical bills and coins. Expected cash stays private.',done:s?.state==='Counted'||closeWizardStep==='submit-count',disabled:s?.state==='Counted'},
-  {id:'submit-count',title:'Submit blind count',summary:'Lock physical cash count and let the server check for variance.',done:s?.state==='Counted',disabled:s?.state==='Counted'||(s?.state==='Open'&&countCents===null)},
-  {id:'close-drawer',title:'Approval & close drawer',summary:'Confirm exact match or attach manager approval to close and reveal variance.',done:false,disabled:s?.state!=='Counted',blockedReason:'Submit blind count first'},
- ];
-
- const closeStepContent=effectiveCloseStep==='readiness'?(
-  <div className="form-stack">
-   {unpaidOrders.length>0&&(
-    <div className="notice compact-notice" role="alert" style={{marginBottom:0}}>
-     <strong>{unpaidOrders.length} unpaid order{unpaidOrders.length===1?'':'s'} still open</strong>
-     <span>Collect payment or cancel unpaid orders before submitting your blind cash count.</span>
-     <button type="button" className="secondary compact-btn" onClick={()=>setPosTab('open-orders')}>Review Open &amp; Parked</button>
-    </div>
-   )}
-   {qualification&&closingPolicy?.enabled===true&&(
-    <div className="notice compact-notice" style={{marginBottom:0}}>
-     <strong>Closing disposition rule</strong>
-     <span>{closingDispositionGuidance(str(closingPolicy.mode),money(closingPolicy.retainedFloatCentavos))} Every applied drop requires independent recipient acknowledgment.</span>
-    </div>
-   )}
-   {qualification&&<ShiftObligationHandoverPanel c={c} shift={s}/>}
-  </div>
- ):effectiveCloseStep==='count'?(
-  <div className="form-stack">
-   <div className="notice compact-notice" style={{marginBottom:0}}>
-    <strong>Blind count confidentiality active</strong>
-    <span>Expected drawer cash remains hidden until the drawer is closed so counts remain independent.</span>
-   </div>
-   <details className="details-disclosure">
-    <summary><strong>Philippine Peso bill &amp; coin counter (optional)</strong></summary>
-    <div className="denom-grid" style={{marginTop:'10px'}}>
-     {[1000,500,200,100,50,20,10,5,1].map(bill=>(
-      <label className="denom-cell" key={bill}><span>₱{bill}</span><input aria-label={`Count of PHP ${bill}`} type="number" min={0} max={10000} value={denoms[bill]||0} onChange={e=>updateDenom(bill,e.target.value)}/></label>
-     ))}
-    </div>
-   </details>
-   <Input label="Actual counted cash (PHP)" value={count} set={setCount} inputMode="decimal" placeholder="0.00"/>
-   {count.trim()&&(
-    countCents===null
-     ?<small className="field-error" role="alert">Enter a valid counted PHP amount (for example 5420.50).</small>
-     :<small className="muted">Count ready to review: <strong className="mono-num">{money(countCents)}</strong></small>
-   )}
-  </div>
- ):effectiveCloseStep==='submit-count'?(
-  <div className="form-stack">
-   <div className="wizard-review-grid">
-    <div className="wizard-review-item"><span>Register</span><strong>{activeRegisterLabel}</strong></div>
-    <div className="wizard-review-item"><span>Counted cash</span><strong className="mono-num">{countCents!==null?money(countCents):'—'}</strong></div>
-    <div className="wizard-review-item"><span>Expected cash</span><strong>Hidden until close</strong></div>
-   </div>
-   <p className="muted" style={{margin:0}}>Submitting locks sales on this shift. If your physical count differs from expected drawer cash, Step 4 will ask for an independent manager variance approval.</p>
-  </div>
- ):(
-  <div className="form-stack">
-   <p className="muted" style={{margin:0}}>Blind count is recorded{countCents!==null?` (${money(countCents)})`:''}. Select an approved manager variance authorization if there is a difference, or enter a close note if exact.</p>
-   {qualification&&(
-    <>
-     <Freshness q={closingDailyExpenses}/>
-     {dailyHandovers.length>0&&(
-      <>
-       <p style={{margin:0}}><strong>Carried daily obligations:</strong> These scheduled expenses transfer automatically to the next shift.</p>
-       <Table
-        rows={dailyHandovers.map(r=>({...r,reqRef:shortCode(r.requestId)}))}
-        cols={[['description','Daily obligation'],['amountCentavos','Amount',true],['reqRef','Reference']]}
-       />
-      </>
-     )}
-    </>
-   )}
-   {canCart?(
-    approvals.data?(
-     <>
-      <label>Manager approval
-       <select aria-label="Manager approval" value={closeApproval?id(closeApproval.approvalId):''} onChange={e=>setApproval(e.target.value)}>
-        <option value="">No approval selected (exact count only)</option>
-        {closeApprovals.map(r=><option key={id(r.approvalId)} value={id(r.approvalId)}>{str(r.reason)} · {fmtTime(r.expiresAt)}</option>)}
-       </select>
-      </label>
-      {closeApproval
-       ?<div className="notice compact-notice" style={{marginBottom:0}}><strong>Approved variance authorization attached</strong><span>{str(closeApproval.reason)}</span></div>
-       :<Input label="Close note (exact count)" value={why} set={setWhy} placeholder="e.g. Exact end-of-shift close"/>}
-     </>
-    ):<Loading q={approvals}/>
-   ):<Input label="Close note" value={why} set={setWhy} placeholder="e.g. Exact end-of-shift close"/>}
-  </div>
- );
-
- const closeStepFooter=effectiveCloseStep==='readiness'&&s?.state==='Open'?(
-  <div className="action-row" style={{justifyContent:'flex-end',width:'100%'}}>
-   <button type="button" className="primary" onClick={()=>setCloseWizardStep('count')}>Next: Blind cash count →</button>
-  </div>
- ):effectiveCloseStep==='count'&&s?.state==='Open'?(
-  <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
-   <button type="button" className="secondary" onClick={()=>setCloseWizardStep('readiness')}>← Back</button>
-   <button type="button" className="primary" disabled={c.busy||pendingMixed||countCents===null||!c.grant('sales','count')} onClick={()=>setCloseWizardStep('submit-count')}>Next: Review blind count →</button>
-  </div>
- ):effectiveCloseStep==='submit-count'&&s?.state==='Open'?(
-  <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
-   <button type="button" className="secondary" disabled={c.busy} onClick={()=>setCloseWizardStep('count')}>← Adjust count</button>
-   <Btn className="primary" disabled={c.busy||pendingMixed||countCents===null||!c.grant('sales','count')} onClick={()=>command('count',()=>({custody:custody(),actualCentavos:cents(count)}))}>Submit blind count</Btn>
-  </div>
- ):s?.state==='Counted'?(
-  <div className="action-row" style={{justifyContent:'flex-end',width:'100%'}}>
-   <Btn className="primary" disabled={c.busy||(canCart&&!approvals.data)||(!closeApproval&&!why.trim())||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)} onClick={()=>command('close',closeBody)}>Close drawer</Btn>
-  </div>
- ):undefined;
+ const effectiveApprovalId=closeApproval?id(closeApproval.approvalId):(lifecycleCustody?.hasVarianceApproval&&lifecycleCustody.approvalId?lifecycleCustody.approvalId:null);
+ const effectiveApprovalReason=closeApproval?str(closeApproval.reason):(lifecycleCustody?.approvalReason??'');
+ const closeBodyForLifecycle=()=>({
+  custody:custody(),
+  approvalId:effectiveApprovalId,
+  reason:effectiveApprovalId?effectiveApprovalReason:(why.trim()||'Balanced shift close'),
+  ...(qualification?{dailyExpenseHandovers:dailyHandovers.map(r=>id(r.requestId))}:{}),
+ });
 
  const shiftPanel=(
   <Panel title="Counter shift & cash drawer">
@@ -696,8 +626,21 @@ export function Cashier(c:Context){
       <strong>{activeRegisterLabel} · {humanStatus(s.state)}</strong>
       <span className="pill">{str(s.businessDate)}</span>
      </div>
-     <p className="muted" style={{margin:'0 0 4px'}}>{shiftGuidance}</p>
-     <small className="muted">Blind count confidentiality active: expected drawer cash stays hidden until the drawer is closed.</small>
+     <p className="muted" style={{margin:'0 0 10px'}}>{shiftGuidance}</p>
+     {lifecycleSnapshot.currentState==='ACTIVE'&&(
+      <div className="action-row">
+       {canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
+        <button type="button" className="secondary" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>
+         Pause shift…
+        </button>
+       )}
+       {canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
+        <button type="button" className="primary" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>
+         Close shift…
+        </button>
+       )}
+      </div>
+     )}
     </div>
    ):registers.data&&registers.data.length===0?(
     <div className="notice" style={{marginBottom:0}}>
@@ -718,19 +661,291 @@ export function Cashier(c:Context){
   </Panel>
  );
 
- const blindCountPanel=s?(
-  <Panel title="Close shift & blind count workflow">
+ const lastClosedSummary=lifecycleSnapshot.data.lastClosedSummary;
+ const lastClosedSummaryCard=(justClosedShift&&lastClosedSummary)?(
+  <Panel title="Shift closed — persisted summary">
+   <div className={'variance-banner '+(lastClosedSummary.cashVarianceCentavos===0?'balanced':lastClosedSummary.cashVarianceCentavos<0?'shortage':'overage')} role="status">
+    <strong>
+     {lastClosedSummary.cashVarianceCentavos===0
+      ?'Shift balanced and closed'
+      :lastClosedSummary.cashVarianceCentavos<0
+       ?`Closed with approved shortage (${money(lastClosedSummary.cashVarianceCentavos)})`
+       :`Closed with approved overage (+${money(lastClosedSummary.cashVarianceCentavos)})`}
+    </strong>
+    <span className="pill">{lifecycle.data?.lastClosingReference??'Register locked'}</span>
+   </div>
+   <div className="wizard-review-grid">
+    <div className="wizard-review-item"><span>Register</span><strong>{lastClosedSummary.workstationName}</strong></div>
+    <div className="wizard-review-item"><span>Opening float</span><strong className="mono-num">{money(lastClosedSummary.openingFloatCentavos)}</strong></div>
+    <div className="wizard-review-item"><span>Expected cash</span><strong className="mono-num">{money(lastClosedSummary.expectedCashCentavos)}</strong></div>
+    <div className="wizard-review-item"><span>Counted cash</span><strong className="mono-num">{money(lastClosedSummary.countedCashCentavos)}</strong></div>
+    <div className="wizard-review-item"><span>Variance</span><strong className="mono-num">{money(lastClosedSummary.cashVarianceCentavos)}</strong></div>
+    <div className="wizard-review-item"><span>Close reason</span><strong>{lastClosedSummary.closeReason}</strong></div>
+   </div>
+   <div className="action-row" style={{marginTop:'12px',justifyContent:'space-between'}}>
+    <span className="muted" style={{fontSize:'13px'}}>The counter is now locked. Open a new shift when ready for the next register session.</span>
+    <div className="action-row">
+     <button type="button" className="secondary compact-btn" onClick={()=>setPosTab('shift-records')}>Print / View Receipt</button>
+     <button type="button" className="secondary compact-btn" onClick={()=>setJustClosedShift(false)}>Dismiss summary</button>
+    </div>
+   </div>
+  </Panel>
+ ):null;
+
+ const pausedLockPanel=lifecycleSnapshot.currentState==='PAUSED'?(
+  <Panel title="Shift paused — counter locked">
+   <div className="lifecycle-lock-banner paused" role="status">
+    <div>
+     <strong>{viewModel.lockBannerTitle??'Shift Paused'}</strong>
+     <p className="muted" style={{margin:'4px 0 0'}}>{viewModel.lockBannerGuidance??'Resume your active shift to continue taking counter orders.'}</p>
+    </div>
+    <span className="row-pill row-pill-warn">Paused</span>
+   </div>
+   <div className="wizard-review-grid" style={{margin:'12px 0'}}>
+    <div className="wizard-review-item"><span>Register</span><strong>{activeRegisterLabel}</strong></div>
+    <div className="wizard-review-item"><span>Pause reason</span><strong>{(lifecycleSnapshot.data.pauseReason??str(s?.pauseReason))||'Break'}</strong></div>
+    <div className="wizard-review-item"><span>Paused at</span><strong>{fmtTime(lifecycleSnapshot.data.pausedAtUtc??s?.pausedAt)}</strong></div>
+   </div>
+   <div className="action-row">
+    {canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
+     <Btn className="primary" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>
+      Resume shift
+     </Btn>
+    )}
+    {canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
+     <button type="button" className="secondary" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>
+      Close shift…
+     </button>
+    )}
+   </div>
+  </Panel>
+ ):null;
+
+ const progressiveCloseSteps:WizardStep[]=[
+  {id:'BLIND_COUNT',title:'Blind cash count',summary:'Count physical bills and coins blind. Server withholds expected cash.',done:closeStep!=='BLIND_COUNT',disabled:closeStep!=='BLIND_COUNT'},
+  {id:'RECONCILIATION',title:'Reconciliation',summary:'Review server expected cash, counted cash, and variance.',done:closeStep==='AUTHORIZATION',disabled:closeStep!=='RECONCILIATION'},
+  {id:'AUTHORIZATION',title:'Supervisor authorization',summary:'Independent manager authorization when variance exceeds tolerance.',done:false,disabled:closeStep!=='AUTHORIZATION'},
+ ];
+
+ const reconExpected=lifecycleSnapshot.data.expectedCashCentavos;
+ const reconCounted=lifecycleSnapshot.data.countedCashCentavos;
+ const reconVariance=lifecycleSnapshot.data.cashVarianceCentavos;
+ const needsSupervisorAuth=lifecycleSnapshot.data.requiresVarianceAuthorization;
+
+ const progressiveClosePanel=closeStep!=='NONE'?(
+  <Panel title="Guided shift closeout">
+   <div className="lifecycle-lock-banner closing" role="status" style={{marginBottom:'12px'}}>
+    <div>
+     <strong>{viewModel.lockBannerTitle??lifecycleSnapshot.stateLabel}</strong>
+     <p className="muted" style={{margin:'4px 0 0'}}>{viewModel.lockBannerGuidance}</p>
+    </div>
+    <span className="row-pill row-pill-warn">Counter locked</span>
+   </div>
    <Wizard
-    ariaLabel="Close counter shift wizard"
-    steps={closeShiftStepMeta}
-    activeStepId={effectiveCloseStep}
-    onSelectStep={sid=>{if(s.state!=='Counted')setCloseWizardStep(sid as 'readiness'|'count'|'submit-count'|'close-drawer');}}
-    footer={closeStepFooter}
+    ariaLabel="Progressive shift closeout wizard"
+    steps={progressiveCloseSteps}
+    activeStepId={closeStep}
+    onSelectStep={()=>{/* Server lifecycle state owns step progression */}}
+    footer={
+     closeStep==='BLIND_COUNT'?(
+      blindReviewStep==='enter'?(
+       <div className="action-row" style={{justifyContent:'flex-end',width:'100%'}}>
+        <button type="button" className="primary" disabled={c.busy||pendingMixed||countCents===null||!canPerformAction(lifecycleSnapshot,'SUBMIT_BLIND_COUNT')} onClick={()=>setBlindReviewStep('confirm')}>
+         Review blind count →
+        </button>
+       </div>
+      ):(
+       <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
+        <button type="button" className="secondary" disabled={c.busy} onClick={()=>setBlindReviewStep('enter')}>← Adjust count</button>
+        <Btn className="primary" disabled={c.busy||pendingMixed||countCents===null||!canPerformAction(lifecycleSnapshot,'SUBMIT_BLIND_COUNT')} onClick={()=>command('count',()=>({custody:custody(),actualCentavos:cents(count),requireInitiated:true}),{title:'Submit blind cash count'})}>
+         Submit blind count
+        </Btn>
+       </div>
+      )
+     ):closeStep==='RECONCILIATION'?(
+      <div className="action-row" style={{justifyContent:'flex-end',width:'100%'}}>
+       {needsSupervisorAuth&&!effectiveApprovalId?(
+        <Btn
+         className="primary"
+         disabled={c.busy||!varianceNote.trim()||!canPerformAction(lifecycleSnapshot,'REQUEST_VARIANCE_AUTHORIZATION')}
+         onClick={()=>command('request-variance-authorization',()=>({custody:custody(),varianceNote:varianceNote.trim()}),{title:'Request supervisor authorization'})}
+        >
+         Request supervisor authorization
+        </Btn>
+       ):(
+        <Btn
+         className="primary"
+         disabled={c.busy||(canCart&&!approvals.data&&needsSupervisorAuth)||(!effectiveApprovalId&&!why.trim())||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)}
+         onClick={()=>command('close',closeBodyForLifecycle,{title:'Finalize & close shift'})}
+        >
+         Finalize &amp; close shift
+        </Btn>
+       )}
+      </div>
+     ):(
+      <div className="action-row" style={{justifyContent:'space-between',width:'100%'}}>
+       <button type="button" className="secondary" disabled={c.busy} onClick={()=>c.refresh()}>Check approval status</button>
+       {effectiveApprovalId&&(
+        <Btn
+         className="primary"
+         disabled={c.busy||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)}
+         onClick={()=>command('close',closeBodyForLifecycle,{title:'Finalize approved shift close'})}
+        >
+         Finalize approved close
+        </Btn>
+       )}
+      </div>
+     )
+    }
    >
-    {closeStepContent}
+    {closeStep==='BLIND_COUNT'&&(
+     blindReviewStep==='enter'?(
+      <div className="form-stack">
+       <div className="notice compact-notice" style={{marginBottom:0}}>
+        <strong>Blind count confidentiality active</strong>
+        <span>Expected system cash is withheld by the server until your physical count is submitted.</span>
+       </div>
+       <div className="wizard-review-grid">
+        <div className="wizard-review-item"><span>Register</span><strong>{activeRegisterLabel}</strong></div>
+        <div className="wizard-review-item"><span>Close reason</span><strong>{(lifecycleSnapshot.data.closeReason??str(s?.closeReason))||'End of shift'}</strong></div>
+        <div className="wizard-review-item"><span>Expected cash</span><strong>Hidden until count submitted</strong></div>
+       </div>
+       <details className="details-disclosure">
+        <summary><strong>Philippine Peso bill &amp; coin counter (optional)</strong></summary>
+        <div className="denom-grid" style={{marginTop:'10px'}}>
+         {[1000,500,200,100,50,20,10,5,1].map(bill=>(
+          <label className="denom-cell" key={bill}><span>₱{bill}</span><input aria-label={`Count of PHP ${bill}`} type="number" min={0} max={10000} value={denoms[bill]||0} onChange={e=>updateDenom(bill,e.target.value)}/></label>
+         ))}
+        </div>
+       </details>
+       <Input label="Actual counted cash (PHP)" value={count} set={setCount} inputMode="decimal" placeholder="0.00"/>
+       {count.trim()&&(
+        countCents===null
+         ?<small className="field-error" role="alert">Enter a valid counted PHP amount (for example 5420.50).</small>
+         :<small className="muted">Count ready to review: <strong className="mono-num">{money(countCents)}</strong></small>
+       )}
+      </div>
+     ):(
+      <div className="form-stack">
+       <div className="wizard-review-grid">
+        <div className="wizard-review-item"><span>Register</span><strong>{activeRegisterLabel}</strong></div>
+        <div className="wizard-review-item"><span>Close reason</span><strong>{lifecycleSnapshot.data.closeReason??'End of shift'}</strong></div>
+        <div className="wizard-review-item"><span>Physical count</span><strong className="mono-num">{countCents!==null?money(countCents):'—'}</strong></div>
+        <div className="wizard-review-item"><span>Expected cash</span><strong>Hidden until count submitted</strong></div>
+       </div>
+       <p className="muted" style={{margin:0}}>Submitting locks this physical cash count permanently and advances to server reconciliation.</p>
+      </div>
+     )
+    )}
+
+    {closeStep==='RECONCILIATION'&&viewModel.showExpectedCash&&(
+     <div className="form-stack">
+      <div className={'variance-banner '+(reconVariance===0?'balanced':(reconVariance??0)<0?'shortage':'overage')} role="status">
+       <strong>
+        {reconVariance===0
+         ?'Exact match — ready to finalize close'
+         :(reconVariance??0)<0
+          ?`Cash shortage detected: ${money(reconVariance)}`
+          :`Cash overage detected: +${money(reconVariance)}`}
+       </strong>
+       <span>{needsSupervisorAuth?'Supervisor authorization required':'Direct close permitted'}</span>
+      </div>
+      <div className="wizard-review-grid">
+       <div className="wizard-review-item"><span>Opening float</span><strong className="mono-num">{money(lifecycleSnapshot.data.openingFloatCentavos)}</strong></div>
+       <div className="wizard-review-item"><span>Expected cash</span><strong className="mono-num">{money(reconExpected)}</strong></div>
+       <div className="wizard-review-item"><span>Counted cash</span><strong className="mono-num">{money(reconCounted)}</strong></div>
+       <div className="wizard-review-item"><span>Cash variance</span><strong className="mono-num">{money(reconVariance)}</strong></div>
+      </div>
+      {qualification&&(
+       <>
+        <Freshness q={closingDailyExpenses}/>
+        {dailyHandovers.length>0&&(
+         <>
+          <p style={{margin:0}}><strong>Carried daily obligations:</strong> These scheduled expenses transfer automatically to the next shift.</p>
+          <Table rows={dailyHandovers.map(r=>({...r,reqRef:shortCode(r.requestId)}))} cols={[['description','Daily obligation'],['amountCentavos','Amount',true],['reqRef','Reference']]}/>
+         </>
+        )}
+       </>
+      )}
+      {needsSupervisorAuth?(
+       effectiveApprovalId?(
+        <div className="notice compact-notice" style={{marginBottom:0}}>
+         <strong>Independent supervisor approval attached</strong>
+         <span>{effectiveApprovalReason}. Click Finalize &amp; close shift to complete closeout.</span>
+        </div>
+       ):(
+        <>
+         <p className="muted" style={{margin:0}}>Under branch zero-tolerance variance policy, direct closeout is blocked when cash differs from expected drawer balance. Explain the difference below and request independent supervisor authorization.</p>
+         <Input label="Variance explanation note" value={varianceNote} set={setVarianceNote} placeholder="e.g. Recounted bills twice; ₱10 short on coins"/>
+        </>
+       )
+      ):(
+       <Input label="Close note (balanced count)" value={why} set={setWhy} placeholder="e.g. Exact end-of-shift close"/>
+      )}
+     </div>
+    )}
+
+    {closeStep==='AUTHORIZATION'&&viewModel.showExpectedCash&&(
+     <div className="form-stack">
+      <div className={'variance-banner '+((reconVariance??0)<0?'shortage':'overage')} role="status">
+       <strong>Awaiting independent supervisor authorization</strong>
+       <span className="mono-num">Variance: {money(reconVariance)}</span>
+      </div>
+      <div className="wizard-review-grid">
+       <div className="wizard-review-item"><span>Expected cash</span><strong className="mono-num">{money(reconExpected)}</strong></div>
+       <div className="wizard-review-item"><span>Counted cash</span><strong className="mono-num">{money(reconCounted)}</strong></div>
+       <div className="wizard-review-item"><span>Variance</span><strong className="mono-num">{money(reconVariance)}</strong></div>
+       <div className="wizard-review-item"><span>Cashier explanation</span><strong>{(lifecycleCustody?.varianceNote??str(s?.varianceNote))||'Submitted'}</strong></div>
+      </div>
+      {effectiveApprovalId?(
+       <div className="notice compact-notice" style={{marginBottom:0}}>
+        <strong>Supervisor approval ready</strong>
+        <span>{effectiveApprovalReason}. Click Finalize approved close below.</span>
+       </div>
+      ):(
+       <div className="notice compact-notice" style={{marginBottom:0}}>
+        <strong>Next step for Supervisor / Manager</strong>
+        <span>An independent manager (different account from the shift cashier) can authorize and close this shift directly from <strong>Dashboard &amp; approvals → Shift count reviews</strong>.</span>
+       </div>
+      )}
+     </div>
+    )}
    </Wizard>
   </Panel>
  ):null;
+
+ const lockedCounterView=(
+  <div className="thermal-stack">
+   {!blindBarrier.ok&&(
+    <div className="notice" role="alert" style={{borderLeft:'4px solid var(--danger-ink)',background:'var(--danger-bg)'}}>
+     <strong>Blind-count confidentiality guard triggered</strong>
+     <span>Counter locked fail-closed because server shift figures did not pass blind-phase confidentiality checks. Refresh shift state before continuing.</span>
+     <details className="audit-disclosure"><summary>Technical details</summary><p className="muted" style={{margin:'6px 0 0'}}>{blindBarrier.violations.join(', ')}</p></details>
+    </div>
+   )}
+   {lifecycleSnapshot.currentState==='CLOSED'&&(
+    <>
+     {lastClosedSummaryCard}
+     <div className="lifecycle-lock-banner closed" role="status">
+      <div>
+       <strong>{viewModel.lockBannerTitle??'Register Closed'}</strong>
+       <p className="muted" style={{margin:'4px 0 0'}}>{viewModel.lockBannerGuidance??'Start a validated shift to unlock counter orders and payments.'}</p>
+      </div>
+      <span className="row-pill row-pill-inactive">Counter locked</span>
+     </div>
+     {shiftPanel}
+     <div className="action-row" style={{justifyContent:'space-between'}}>
+      <span className="muted" style={{fontSize:'13px'}}>Need past shift close receipts or the thermal print queue?</span>
+      <button type="button" className="secondary compact-btn" onClick={()=>setPosTab('shift-records')}>
+       Open Shift Receipts &amp; Queue →
+      </button>
+     </div>
+    </>
+   )}
+   {lifecycleSnapshot.currentState==='PAUSED'&&pausedLockPanel}
+   {closeStep!=='NONE'&&progressiveClosePanel}
+  </div>
+ );
 
  const visibleMenu=(menu.data??[]).filter(menuMatches);
  const hasActiveModifiers=qualification&&!!variant&&!!modifierChoices.data?.revisionId;
@@ -856,7 +1071,7 @@ export function Cashier(c:Context){
     defaultWidthMm={printerPaperWidth}
     isReprint={false}
     busy={c.busy}
-    onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(wizardOrder.saleId),reason:'Customer receipt print'})):undefined}
+    onQueueThermal={c.grant('sales','confirm-cart')&&typeof s?.terminalId==='string'&&s.terminalId.trim()?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',kind==='CustomerReceipt'?{jobId:uid(),saleId:id(wizardOrder.saleId),terminalId:id(s.terminalId),reason:'Customer receipt print'}:{jobId:uid(),saleId:id(wizardOrder.saleId),terminalId:id(s.terminalId),station:null,reason:'Kitchen ticket print'})):undefined}
    />
   </div>
  );
@@ -1362,7 +1577,7 @@ export function Cashier(c:Context){
      isReprint={true}
      reprintCopy={historyPreview.reprintCopy}
      busy={c.busy}
-     onQueueThermal={c.grant('sales','confirm-cart')?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',{jobId:uid(),saleId:id(historyPreview.order.saleId),reason:'History reprint copy'})):undefined}
+     onQueueThermal={c.grant('sales','confirm-cart')&&typeof s?.terminalId==='string'&&s.terminalId.trim()?(kind)=>c.run(()=>erp(kind==='CustomerReceipt'?'customer-receipt-print':'kitchen-ticket-print',kind==='CustomerReceipt'?{jobId:uid(),saleId:id(historyPreview.order.saleId),terminalId:id(s.terminalId),reason:'History reprint copy'}:{jobId:uid(),saleId:id(historyPreview.order.saleId),terminalId:id(s.terminalId),station:null,reason:'History kitchen ticket reprint'})):undefined}
     />
    )}
   </div>
@@ -1372,14 +1587,19 @@ export function Cashier(c:Context){
 
  const shiftTabContent=(
   <div className="thermal-stack">
-   {s?(
+   {lifecycleSnapshot.currentState==='ACTIVE'?(
     <>
      {shiftPanel}
-     {blindCountPanel}
+     {qualification&&<ShiftObligationHandoverPanel c={c} shift={s}/>}
     </>
+   ):lifecycleSnapshot.currentState==='PAUSED'?(
+    pausedLockPanel
+   ):closeStep!=='NONE'?(
+    progressiveClosePanel
    ):(
     <>
-     {justClosedShift&&(
+     {lastClosedSummaryCard}
+     {justClosedShift&&!lastClosedSummary&&(
       <ShiftCloseThermalPanel
        branch={c.branch}
        effective={c.effective}
@@ -1426,6 +1646,14 @@ export function Cashier(c:Context){
  const ordersGroupBadge=(readyCounterOrders.length+unpaidOrders.length+(parkedDrafts.data?.length??0))||undefined;
  const moreGroupBadge=(movementApprovals.length+(refundPending.data?.length??0))||undefined;
 
+ const shiftTabBadge=
+  lifecycleSnapshot.currentState==='ACTIVE'?'Open':
+  lifecycleSnapshot.currentState==='PAUSED'?'Paused':
+  lifecycleSnapshot.currentState==='CLOSING_BLIND_COUNT'?'Blind count':
+  lifecycleSnapshot.currentState==='CLOSING_RECONCILIATION'?'Reconcile':
+  lifecycleSnapshot.currentState==='CLOSING_AUTHORIZATION'?'Auth needed':
+  'Closed';
+
  const posCategories:SubnavCategory[]=[
   {
    id:'counter',
@@ -1446,8 +1674,8 @@ export function Cashier(c:Context){
   {
    id:'my-shift',
    label:'My shift',
-   badge:s?humanStatus(s.state):'Closed',
-   items:[{id:'shift',label:'Shift & Close',badge:s?humanStatus(s.state):'Closed'}],
+   badge:shiftTabBadge,
+   items:[{id:'shift',label:'Shift & Close',badge:shiftTabBadge}],
   },
   {
    id:'more',
@@ -1460,9 +1688,20 @@ export function Cashier(c:Context){
   },
  ];
 
- const isPairingError=shift.errorStatus===403||/pair|custody|terminal|device|unpaired|revoked/i.test(shift.error);
-
  function renderPosDest(){
+  if(unpaired&&posTab!=='shift-records'){
+   return (
+    <Panel title="Counter terminal pairing required">
+     <EmptyState
+      title="This browser is not paired to a counter register"
+      message="Paste an owner-issued 5-minute pairing code in the banner above, or open Terminals & pairing to bind this browser to a cash register before opening shifts or viewing live counter orders."
+     />
+     <div className="action-row" style={{marginTop:'12px'}}>
+      <a href="#/devices" className="primary-link-btn">Open Terminals &amp; pairing →</a>
+     </div>
+    </Panel>
+   );
+  }
   switch(posTab){
    case 'handoff':return handoffPanel;
    case 'open-orders':return openAndParkedPanel;
@@ -1470,22 +1709,24 @@ export function Cashier(c:Context){
    case 'shift':return shiftTabContent;
    case 'shift-records':return shiftRecordsPanel;
    case 'exceptions':return exceptionsPanel;
-   default:return (
-    <>
-     <div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>
-     {!mobileCartOpen&&(cart.length>0||!!order||!!wizardOrder)&&(
-      <div className="pos-mobile-cart-bar" role="region" aria-label="Mobile order summary">
-       <div>
-        <small>{wizardOrder?'Payment confirmed':order?`Order #${str(order.saleId).slice(0,6).toUpperCase()}`:`${totalCartQty} ${totalCartQty===1?'item':'items'} in cart`}</small>
-        <strong>{wizardOrder?money(wizardOrder.totalCentavos):order?money(remaining??order.totalCentavos):money(estimate)}</strong>
+   default:
+    if(!isCounterUnlocked)return lockedCounterView;
+    return (
+     <>
+      <div className="pos-workspace-grid">{catalogPanel}{rightRail}</div>
+      {!mobileCartOpen&&(cart.length>0||!!order||!!wizardOrder)&&(
+       <div className="pos-mobile-cart-bar" role="region" aria-label="Mobile order summary">
+        <div>
+         <small>{wizardOrder?'Payment confirmed':order?`Order #${str(order.saleId).slice(0,6).toUpperCase()}`:`${totalCartQty} ${totalCartQty===1?'item':'items'} in cart`}</small>
+         <strong>{wizardOrder?money(wizardOrder.totalCentavos):order?money(remaining??order.totalCentavos):money(estimate)}</strong>
+        </div>
+        <button type="button" onClick={()=>setMobileCartOpen(true)}>
+         {wizardOrder?'View receipt':order?'Continue payment':'View order & pay'}
+        </button>
        </div>
-       <button type="button" onClick={()=>setMobileCartOpen(true)}>
-        {wizardOrder?'View receipt':order?'Continue payment':'View order & pay'}
-       </button>
-      </div>
-     )}
-    </>
-   );
+      )}
+     </>
+    );
   }
  }
 
@@ -1538,21 +1779,112 @@ export function Cashier(c:Context){
        <div className="muted" style={{fontSize:'13px'}}>{readyAlerts.map(a=>`${a.description} (${fmtTime(a.readyAt)})`).join(' · ')}</div>
       </div>
       <div className="action-row">
-       <button type="button" className="primary compact-btn" onClick={()=>setPosTab('handoff')}>Go to Handoff</button>
+       <button type="button" className="primary compact-btn" onClick={()=>{setPosTab('handoff');window.location.hash='#/pos/handoff';}}>Go to Handoff</button>
        <button type="button" className="secondary compact-btn" onClick={()=>setReadyAlerts([])}>Dismiss</button>
       </div>
      </div>
     </div>
    )}
-   <div className={'pos-shift-bar'+(!s?' closed':'')}>
+   <div className={'pos-shift-bar'+(unpaired||lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
     <div>
-     <strong>Shift: {s?`${activeRegisterLabel} · ${humanStatus(s.state)} (${str(s.businessDate)})`:'No open shift'}</strong>
-     <span className="muted"> · Blind count confidentiality active</span>
+     <strong>{unpaired?'Counter pairing required':s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
+     <span className="muted">{unpaired?' · Pair this browser to unlock shifts & counter sales':lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
     </div>
-    {!s&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('shift')}>Open Shift</button>}
+    <div className="lifecycle-shift-actions">
+     {unpaired?(
+      <a href="#/devices" className="primary-link-btn compact-btn">Pair terminal →</a>
+     ):(
+      <>
+       {lifecycleSnapshot.currentState==='CLOSED'&&posTab!=='sell'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
+       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
+        <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>
+       )}
+       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
+        <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>Close Shift…</button>
+       )}
+       {lifecycleSnapshot.currentState==='PAUSED'&&canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
+        <Btn className="primary compact-btn" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>Resume Shift</Btn>
+       )}
+       {closeStep!=='NONE'&&posTab!=='sell'&&posTab!=='shift'&&(
+        <button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Continue Closeout</button>
+       )}
+      </>
+     )}
+    </div>
    </div>
    <Subnav categories={posCategories} activeId={posTab} baseRoute="pos" onSelect={setPosTab} ariaLabel="Point of sale sections"/>
    {renderPosDest()}
+
+   <Dialog
+    open={pauseDialogOpen&&lifecycleSnapshot.currentState==='ACTIVE'}
+    onClose={()=>setPauseDialogOpen(false)}
+    title="Pause active shift"
+    subtitle="Locks counter orders and payments until you resume this shift"
+    size="sm"
+   >
+    <div className="form-stack" style={{marginTop:0}}>
+     <div className="action-row">
+      {['Lunch break','Short break','Shift check'].map(preset=>(
+       <button key={preset} type="button" className={pauseReason===preset?'primary compact-btn':'secondary compact-btn'} onClick={()=>setPauseReason(preset)}>{preset}</button>
+      ))}
+     </div>
+     <Input label="Pause reason" value={pauseReason} set={setPauseReason} placeholder="e.g. Lunch break"/>
+     <div className="action-row" style={{justifyContent:'flex-end'}}>
+      <button type="button" className="secondary" onClick={()=>setPauseDialogOpen(false)}>Cancel</button>
+      <Btn
+       className="primary"
+       disabled={c.busy||!pauseReason.trim()}
+       onClick={()=>command('pause',()=>({custody:custody(),reason:pauseReason.trim()}),{title:'Pause shift',onSuccess:()=>setPauseDialogOpen(false)})}
+      >
+       Confirm pause
+      </Btn>
+     </div>
+    </div>
+   </Dialog>
+
+   <Dialog
+    open={initiateCloseOpen&&(lifecycleSnapshot.currentState==='ACTIVE'||lifecycleSnapshot.currentState==='PAUSED')}
+    onClose={()=>setInitiateCloseOpen(false)}
+    title="Start guided shift closeout"
+    subtitle="Locks the counter immediately and opens the blind cash count step"
+    size="md"
+   >
+    <div className="form-stack" style={{marginTop:0}}>
+     {unpaidOrders.length>0&&(
+      <div className="notice compact-notice" role="alert" style={{marginBottom:0}}>
+       <strong>{unpaidOrders.length} unpaid order{unpaidOrders.length===1?'':'s'} still open</strong>
+       <span>Collect payment or cancel unpaid orders before starting shift closeout.</span>
+       <button type="button" className="secondary compact-btn" onClick={()=>{setInitiateCloseOpen(false);setPosTab('open-orders');}}>Review Open &amp; Parked</button>
+      </div>
+     )}
+     {qualification&&closingPolicy?.enabled===true&&(
+      <div className="notice compact-notice" style={{marginBottom:0}}>
+       <strong>Closing disposition rule</strong>
+       <span>{closingDispositionGuidance(str(closingPolicy.mode),money(closingPolicy.retainedFloatCentavos))} Every applied drop requires independent recipient acknowledgment.</span>
+      </div>
+     )}
+     <div className="action-row">
+      {['End of shift','Shift handover','Lunch handover','Emergency outage'].map(preset=>(
+       <button key={preset} type="button" className={closeReason===preset?'primary compact-btn':'secondary compact-btn'} onClick={()=>{setCloseReason(preset);setIsEmergencyOutage(preset==='Emergency outage');}}>{preset}</button>
+      ))}
+     </div>
+     <Input label="Close reason" value={closeReason} set={setCloseReason} placeholder="e.g. End of shift"/>
+     <label className={'check-card'+(isEmergencyOutage?' checked':'')}>
+      <input type="checkbox" checked={isEmergencyOutage} onChange={e=>setIsEmergencyOutage(e.target.checked)}/>
+      <span className="check-card-copy"><span className="check-card-label">Emergency outage closeout</span></span>
+     </label>
+     <div className="action-row" style={{justifyContent:'flex-end'}}>
+      <button type="button" className="secondary" onClick={()=>setInitiateCloseOpen(false)}>Cancel</button>
+      <Btn
+       className="primary"
+       disabled={c.busy||unpaidOrders.length>0||pendingMixed||!closeReason.trim()}
+       onClick={()=>command('initiate-close',()=>({custody:custody(),reason:closeReason.trim(),isEmergencyOutage}),{title:'Start guided shift closeout',onSuccess:()=>{setInitiateCloseOpen(false);setPosTab('sell');}})}
+      >
+       Lock counter &amp; start blind count
+      </Btn>
+     </div>
+    </div>
+   </Dialog>
   </div>
  );
 }

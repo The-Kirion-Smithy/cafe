@@ -77,8 +77,12 @@ export function Devices(c:Context){
             <strong>Create a counter register first</strong>
             <span>No active counter register exists for this branch yet. Create one in Guided setup, then return here to issue a pairing code.</span>
             <div className="action-row" style={{marginTop:'8px'}}>
-              <a className="primary-link-btn" href="#/setup">Open Guided setup →</a>
-              <a className="secondary-link-btn" href="#/owner">Open Registers</a>
+              {canRegisters&&(
+                <button type="button" className="primary compact-btn" onClick={()=>{setTab('registers');location.hash='/devices/registers';}}>
+                  Open Counter registers
+                </button>
+              )}
+              <a className="secondary-link-btn" href="#/setup">Open Guided setup →</a>
             </div>
           </div>
         ):(
@@ -185,7 +189,7 @@ export function Devices(c:Context){
 
   const registersContent=canRegisters&&(
     <Panel
-      title="Counter registers (DEV-01)"
+      title="Counter registers"
       subtitle="Create and manage branch cash drawers before issuing browser pairing codes."
       action={<Btn disabled={c.busy||!regs.data} onClick={()=>{setEditingReg(null);setRegLabel('');setRegDrawer(true);}}>+ Add register</Btn>}
     >

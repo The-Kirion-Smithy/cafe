@@ -32,15 +32,25 @@ function normalizeStationLines(rows:Row[]|undefined):StationLine[]{
 export function Kitchen(c:Context){
   const q=useRead<Row[]>(c,'sales','kitchen-queue','kitchen.read',true);
   const allStationLines=useRead<Row[]>(c,'erp',qualification?'kitchen-stations?limit=100&offset=0':'','kitchen.read',true,'sales');
+  const branchPolicies=useRead<Row[]>(c,'erp',qualification?'branch-policies':'','kitchen.read',false,'sales');
   const [station,setStation]=useState<string>('');
   const [mobileLane,setMobileLane]=useState<'waiting'|'preparing'|'ready'>('waiting');
   const filteredStationLines=useRead<Row[]>(c,'erp',qualification&&station?'kitchen-stations?station='+encodeURIComponent(station)+'&limit=100&offset=0':'','kitchen.read',true,'sales');
   const [,setTick]=useState(0);
 
   useEffect(()=>{
-    const timer=window.setInterval(()=>setTick(t=>t+1),15000);
-    return()=>window.clearInterval(timer);
-  },[]);
+    const tickTimer=window.setInterval(()=>setTick(t=>t+1),15000);
+    const syncTimer=window.setInterval(()=>{
+      if(!document.hidden&&!c.busy)c.refresh();
+    },5000);
+    return()=>{window.clearInterval(tickTimer);window.clearInterval(syncTimer);};
+  },[c.busy,c.refresh]);
+
+  const prepWarnMinutes=useMemo(()=>{
+    const row=(branchPolicies.data??[]).find(r=>r.policyKey==='kitchen_prep_warning_minutes');
+    if(!row||typeof row.effectiveValueJson!=='string')return 10;
+    try{const n=Number(JSON.parse(row.effectiveValueJson));return Number.isFinite(n)&&n>0?n:10;}catch{return 10;}
+  },[branchPolicies.data]);
 
   const stationBySale=useMemo(()=>{
     const map=new Map<string,StationLine[]>();
@@ -95,7 +105,7 @@ export function Kitchen(c:Context){
     const ts=typeof r.confirmedAt==='string'?r.confirmedAt:typeof r.deliveredAt==='string'?r.deliveredAt:typeof r.createdAt==='string'?r.createdAt:'';
     if(!ts||!Number.isFinite(Date.parse(ts)))return {label:'Active',delayed:false};
     const mins=Math.max(0,Math.floor((Date.now()-Date.parse(ts))/60000));
-    return {label:mins<1?'Just now':`${mins}m ago`,delayed:mins>=10};
+    return {label:mins<1?'Just now':`${mins}m ago`,delayed:mins>=prepWarnMinutes};
   };
 
   const columns:[ 'waiting'|'preparing'|'ready', string ][]=[
@@ -221,7 +231,7 @@ export function Kitchen(c:Context){
                             ):(
                               <p className="kds-handoff-note">Awaiting cashier handoff</p>
                             )}
-                            {qualification&&c.grant('sales','confirm-cart')&&(
+                            {qualification&&(c.grant('sales','kitchen-ack')||c.grant('sales','confirm-cart'))&&(
                               <button
                                 type="button"
                                 className="secondary compact-btn"

@@ -175,6 +175,7 @@ function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh
 
 export function App(){
   const [securityConfirm,setSecurityConfirm]=useState(false),[securityNotice,setSecurityNotice]=useState('');
+  const [curPw,setCurPw]=useState(''),[newPw,setNewPw]=useState(''),[confirmPw,setConfirmPw]=useState(''),[pwBusy,setPwBusy]=useState(false),[pwMsg,setPwMsg]=useState(''),[pwErr,setPwErr]=useState('');
   const [hashState,setHashState]=useState(readHash),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const route=hashState.route,subRoute=hashState.subRoute;
   const generation=useRef(0),selected=useRef(''),authBusy=useRef(false),lastRoute=useRef<Route|'unknown'|undefined>(undefined);
@@ -286,7 +287,32 @@ export function App(){
   if(route==='status')view=<Status value={value} refresh={refreshHealth} session={session}/>;
   else if(loading)view=<section className="panel" aria-busy="true">Checking session…</section>;
   else if(!session)view=<Login onLogin={login} busy={busy} error={error}/>;
-  else if(route==='account')view=<section className="panel"><h2>Sign out all sessions</h2><p>Signed in as {session.displayName}. This ends every session for your named account, including this browser.</p><p>Pending transaction recovery stays saved. Sign in as the same operator to recheck the original request. Do not repeat any cash, payout or physical effect.</p><button type="button" className="danger" disabled={busy} onClick={()=>setSecurityConfirm(true)}>Sign out all sessions</button></section>;
+  else if(route==='account')view=(
+    <div className="thermal-stack">
+      <section className="panel">
+        <h2>Change password</h2>
+        <p className="muted">Update your password for @{session.username}. Use 14 to 128 characters. Other active sessions on other browsers are signed out automatically.</p>
+        {pwErr&&<div className="notice" role="alert">{pwErr}</div>}
+        {pwMsg&&<div className="notice" role="status">{pwMsg}</div>}
+        <form className="form-stack" style={{maxWidth:'420px'}} onSubmit={async e=>{
+          e.preventDefault();setPwErr('');setPwMsg('');
+          if(newPw.length<14||newPw.length>128){setPwErr('New password must be 14 to 128 characters.');return;}
+          if(newPw!==confirmPw){setPwErr('New password and confirmation do not match.');return;}
+          if(newPw===curPw){setPwErr('New password must differ from current password.');return;}
+          setPwBusy(true);
+          try{await iam.changePassword(curPw,newPw);setCurPw('');setNewPw('');setConfirmPw('');setPwMsg('Password updated. Other active sessions were signed out.');}
+          catch(err){setPwErr(reason(err));}
+          finally{setPwBusy(false);}
+        }}>
+          <label>Current password<input type="password" autoComplete="current-password" value={curPw} onChange={e=>setCurPw(e.target.value)} required/></label>
+          <label>New password (14+ characters)<input type="password" autoComplete="new-password" minLength={14} maxLength={128} value={newPw} onChange={e=>setNewPw(e.target.value)} required/></label>
+          <label>Confirm new password<input type="password" autoComplete="new-password" minLength={14} maxLength={128} value={confirmPw} onChange={e=>setConfirmPw(e.target.value)} required/></label>
+          <div className="action-row"><button type="submit" className="primary" disabled={pwBusy||!curPw||!newPw||!confirmPw}>{pwBusy?'Updating…':'Update password'}</button></div>
+        </form>
+      </section>
+      <section className="panel"><h2>Sign out all sessions</h2><p>Signed in as {session.displayName}. This ends every session for your named account, including this browser.</p><p>Pending transaction recovery stays saved. Sign in as the same operator to recheck the original request. Do not repeat any cash, payout or physical effect.</p><button type="button" className="danger" disabled={busy} onClick={()=>setSecurityConfirm(true)}>Sign out all sessions</button></section>
+    </div>
+  );
   else if(route==='admin'&&branch&&effective&&!admin)view=<div role="alert"><Note title="Access denied">Administration requires an effective IAM admin grant.</Note></div>;
   else if(!branch||!effective)view=(
     <section className="panel">
@@ -391,22 +417,24 @@ export function App(){
       </aside>
       <main id="main" ref={mainRef} tabIndex={-1}>
         {(()=>{
-          const meta=screenMeta(route,subRoute,active?.name);
-          const showParentTag=!!active?.name&&meta.title!==active.name;
+          const effectiveRoute=(!session&&route!=='status')?'login':route;
+          const displayActive=routes.find(x=>x.id===effectiveRoute);
+          const meta=screenMeta(effectiveRoute,effectiveRoute===route?subRoute:'',displayActive?.name);
+          const showParentTag=!!displayActive?.name&&meta.title!==displayActive.name;
           return <>
             <nav className="breadcrumb" aria-label="Breadcrumb">
               <span>Cafe ERP</span>
               <span aria-hidden="true">/</span>
-              <span>{active?.group??'Workspace'}</span>
-              {active?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${route}`}>{active.name}</a>:<span className="breadcrumb-current">{active.name}</span>}</>}
+              <span>{displayActive?.group??'Workspace'}</span>
+              {displayActive?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${effectiveRoute}`}>{displayActive.name}</a>:<span className="breadcrumb-current">{displayActive.name}</span>}</>}
               {showParentTag&&<><span aria-hidden="true">/</span><span className="breadcrumb-current">{meta.title}</span></>}
             </nav>
-            {route!=='login'&&(
+            {effectiveRoute!=='login'&&!restricted&&(
               <div className="page-title">
                 <div className="page-title-main">
                   <div className="page-title-row">
                     <h1>{meta.title}</h1>
-                    {showParentTag&&<span className="page-module-tag">{active?.name}</span>}
+                    {showParentTag&&<span className="page-module-tag">{displayActive?.name}</span>}
                   </div>
                   {meta.summary&&<p className="page-subtitle">{meta.summary}</p>}
                 </div>

@@ -175,12 +175,16 @@ export function TrendBarChart({
   title,
   subtitle,
   points,
+  primaryLabel='Counted cash',
+  secondaryLabel='Expected cash',
   reconciliationNote,
   emptyMessage='No dated trend records available for this period.',
 }:{
   title:string;
   subtitle?:string;
   points:{label:string;primaryValue:number;secondaryValue?:number;tooltip?:string}[];
+  primaryLabel?:string;
+  secondaryLabel?:string;
   reconciliationNote?:string;
   emptyMessage?:string;
 }){
@@ -221,8 +225,8 @@ export function TrendBarChart({
           </div>
           {points.some(p=>typeof p.secondaryValue==='number')&&(
             <div className="chart-trend-key">
-              <span><span className="chart-swatch" style={{background:'#1e4d3b'}} aria-hidden="true"/> Electronic / Non-cash</span>
-              <span><span className="chart-swatch" style={{background:'#4b8a6f'}} aria-hidden="true"/> Cash tenders</span>
+              <span><span className="chart-swatch" style={{background:'#1e4d3b'}} aria-hidden="true"/> {primaryLabel}</span>
+              <span><span className="chart-swatch" style={{background:'#4b8a6f'}} aria-hidden="true"/> {secondaryLabel}</span>
             </div>
           )}
         </div>

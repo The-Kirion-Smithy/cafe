@@ -113,7 +113,10 @@ public sealed partial class PostgresErpTransactions
 
     public async Task<List<BranchPolicyEffectiveRow>> BranchPoliciesAsync(PlatformWork w,CancellationToken ct)
     {
-        NonStockAndPoliciesEnabled();Scope(w,"stock_read");
+        NonStockAndPoliciesEnabled();
+        var allowed=(w.Scope.Feature=="erp"&&w.Scope.Action is "stock_read" or "procurement_read")
+            ||(w.Scope.Feature=="sales"&&w.Scope.Action is "shift.read" or "kitchen.read");
+        if(!allowed)throw new UnauthorizedAccessException();
         var s=new Sql(w,ct);
         var current=await s.Read("""
             SELECT p.policy_key,p.revision_id,p.value_json::text,p.reason,p.created_at

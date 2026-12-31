@@ -19,13 +19,21 @@ public sealed class ApprovalContext
     WHERE a.branch_id={w.Scope.BranchId} AND a.approval_id={d.ApprovalId} AND a.sale_id={d.ShiftId} AND a.action='void'
     AND a.approved_by={w.Scope.ActorId} AND a.approved_session_id={w.Scope.SessionId} AND o.version={d.ShiftVersion}
     """,ct)
-   : await w.Db.Database.ExecuteSqlInterpolatedAsync($"""
-    INSERT INTO sales_approval_context(branch_id,approval_id,shift_version,reason,operation_id,kind,amount_centavos)
-    SELECT a.branch_id,a.approval_id,{d.ShiftVersion},{d.Reason.Trim()},{d.OperationId},{d.Kind},{d.Amount}
-    FROM sales_approval a JOIN sales_shift s USING(branch_id,shift_id)
-    WHERE a.branch_id={w.Scope.BranchId} AND a.approval_id={d.ApprovalId} AND a.shift_id={d.ShiftId} AND a.action={action}
-    AND a.approved_by={w.Scope.ActorId} AND a.approved_session_id={w.Scope.SessionId} AND s.version={d.ShiftVersion}
-    """,ct);
+   : action=="close"
+    ? await w.Db.Database.ExecuteSqlInterpolatedAsync($"""
+     INSERT INTO sales_approval_context(branch_id,approval_id,shift_version,reason,operation_id,kind,amount_centavos)
+     SELECT a.branch_id,a.approval_id,{d.ShiftVersion},{d.Reason.Trim()},{d.OperationId},{d.Kind},{d.Amount}
+     FROM sales_approval a JOIN sales_count sc ON sc.branch_id=a.branch_id AND sc.shift_id=a.shift_id AND sc.count_version={d.ShiftVersion}
+     WHERE a.branch_id={w.Scope.BranchId} AND a.approval_id={d.ApprovalId} AND a.shift_id={d.ShiftId} AND a.action='close'
+     AND a.approved_by={w.Scope.ActorId} AND a.approved_session_id={w.Scope.SessionId}
+     """,ct)
+    : await w.Db.Database.ExecuteSqlInterpolatedAsync($"""
+     INSERT INTO sales_approval_context(branch_id,approval_id,shift_version,reason,operation_id,kind,amount_centavos)
+     SELECT a.branch_id,a.approval_id,{d.ShiftVersion},{d.Reason.Trim()},{d.OperationId},{d.Kind},{d.Amount}
+     FROM sales_approval a JOIN sales_shift s USING(branch_id,shift_id)
+     WHERE a.branch_id={w.Scope.BranchId} AND a.approval_id={d.ApprovalId} AND a.shift_id={d.ShiftId} AND a.action={action}
+     AND a.approved_by={w.Scope.ActorId} AND a.approved_session_id={w.Scope.SessionId} AND s.version={d.ShiftVersion}
+     """,ct);
   if(n!=1)throw new InvalidOperationException("Approval context does not match persisted approval");
  }
 }

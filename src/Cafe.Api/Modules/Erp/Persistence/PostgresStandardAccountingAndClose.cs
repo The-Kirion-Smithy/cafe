@@ -219,10 +219,10 @@ public sealed partial class PostgresErpTransactions
 
             var openShifts = await s.One("""
                 SELECT count(*)::int FROM sales_shift
-                WHERE branch_id=@branch AND state IN ('Open', 'Counted') AND business_date BETWEEN @start AND @end
+                WHERE branch_id=@branch AND state <> 'Closed' AND business_date BETWEEN @start AND @end
                 """, r => r.GetInt32(0), ("start", period.Start), ("end", period.End));
             if (openShifts > 0)
-                throw new InvalidOperationException($"Cannot close accounting month while {openShifts} unresolved (open or counted) cashier shift(s) remain in the period");
+                throw new InvalidOperationException($"Cannot close accounting month while {openShifts} unresolved cashier shift(s) remain in the period");
 
             var totals = await s.One("""
                 SELECT count(DISTINCT j.journal_id), COALESCE(sum(l.debit_centavos),0), COALESCE(sum(l.credit_centavos),0)

@@ -366,6 +366,7 @@ export function Owner(c:Context){
  const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),voidCandidates=useRead<Row[]>(c,'sales','void-candidates','approve_void',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
  const discrepancyPolicies=useRead<Row[]>(c,'erp',qualification?'discrepancy-policies':'','approve-close',false,'sales');
  const discrepancyInvestigations=useRead<Row[]>(c,'erp',qualification?'discrepancy-investigations?limit=30&offset=0':'','approve-close',false,'sales');
+ const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','approve-close',false,'sales');
  async function verifyMovement(row:Row,action:'approve'|'cancel'){if(movementLock.current||c.busy)return;movementLock.current=true;setMovementChecking(true);setMovementError('');try{const snapshot=await read<Row[]>(c.branch,'sales','drawer-review');const latest=snapshot.find(x=>x.shiftId===row.shiftId);if(!latest||latest.shiftVersion!==row.shiftVersion||JSON.stringify(latest.pendingOperation)!==JSON.stringify(row.pendingOperation)){setMovementError('Drawer custody changed. Review the refreshed shift version and submit again. No approval or cancellation was sent.');c.refresh();return;}if(action==='approve'){if(movementKind==='Expense'&&!financeCustody)throw Error('Expense accounting unavailable. Refresh finance authority.');void c.run(()=>sales('approve-cash-operation',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:uid(),kind:movementKind,amountCentavos:cents(movementAmount),approvalId:uid(),reason:drawerReason.trim()}),{title:'Approve drawer movement',critical:true,confirmTitle:`Approve ${movementLabel(movementKind)} of ${movementAmount} PHP?`,confirmBody:`Applies to ${str(row.cashierName)}'s open drawer.`,confirmLabel:'Approve movement',onSuccess:()=>{setMovementAmount('');setDrawerReason('');}});}else{const pending=row.pendingOperation as Row;void c.run(()=>sales('drawer-operation-cancel',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:id(pending.operationId),reason:drawerReason.trim()}),{title:'Cancel pending drawer movement',critical:true,confirmTitle:'Cancel pending drawer movement?',confirmBody:'Cancel only after independently verifying no cash was moved.',confirmLabel:'Cancel movement',confirmTone:'danger',onSuccess:()=>setDrawerReason('')});}}catch(e){setMovementError(reason(e));c.onError(e);}finally{movementLock.current=false;setMovementChecking(false);}}
  const readiness=useRead<Row>(c,'erp',qualification&&c.grant('erp','stock_read')?'setup-readiness':'','stock_read');
  const readinessChecks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
@@ -684,31 +685,67 @@ export function Owner(c:Context){
        <div className="form-stack" style={{marginTop:0}}>
         <dl className="report-detail">
          <div><dt>Shift</dt><dd>Shift {shortCode(inboxItem.row.shiftId)}</dd></div>
+         <div><dt>Lifecycle stage</dt><dd>{humanStatus(inboxItem.row.state??'Counted')}</dd></div>
          <div><dt>Cashier</dt><dd>{typeof inboxItem.row.cashierName==='string'&&inboxItem.row.cashierName.trim()?inboxItem.row.cashierName:'Counted shift'}</dd></div>
+         {typeof inboxItem.row.closeReason==='string'&&inboxItem.row.closeReason.trim()&&<div><dt>Close reason</dt><dd>{inboxItem.row.closeReason}</dd></div>}
          <div><dt>Expected cash</dt><dd className="mono-num">{money(inboxItem.row.expectedCentavos)}</dd></div>
          <div><dt>Counted cash</dt><dd className="mono-num">{money(inboxItem.row.actualCentavos)}</dd></div>
          <div><dt>Variance</dt><dd className="mono-num"><strong>{money(inboxItem.row.varianceCentavos)}</strong></dd></div>
+         {typeof inboxItem.row.varianceNote==='string'&&inboxItem.row.varianceNote.trim()&&<div><dt>Cashier explanation</dt><dd>{inboxItem.row.varianceNote}</dd></div>}
         </dl>
         <Input label="Approval reason" value={why} set={setWhy} placeholder="e.g. Verified shortage and logged count note"/>
-        <div className="action-row">
-         <Btn
-          disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
-          onClick={()=>{
-           const target=inboxItem.row;
-           void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
-            title:'Approve shift count & close shift',
-            critical:true,
-            confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift ${shortCode(target.shiftId)}?`,
-            confirmBody:'Authorizes the cashier to close the shift and posts any cash over/short variance.',
-            confirmLabel:'Approve variance',
-            onSuccess:()=>{setInboxItem(null);setWhy('');},
-           });
-          }}
-         >
-          Approve difference ({money(inboxItem.row.varianceCentavos)})
-         </Btn>
-         <button type="button" className="secondary" onClick={()=>setInboxItem(null)}>Cancel</button>
-        </div>
+        {(()=>{
+         const shiftDailyExpenses=(closingDailyExpenses.data??[]).filter(e=>e.shiftId===inboxItem.row.shiftId);
+         return <>
+          {shiftDailyExpenses.length>0&&(
+           <div className="banner-info">
+            <strong>Scheduled daily expenses carried forward ({shiftDailyExpenses.length}):</strong>{' '}
+            {shiftDailyExpenses.map(e=>`${str(e.description)} (${money(e.amountCentavos)})`).join(', ')}
+           </div>
+          )}
+          <div className="action-row">
+           {inboxItem.row.state==='ClosingAuthorization'&&typeof inboxItem.row.shiftVersion==='number'&&(
+            <Btn
+             className="primary"
+             disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+             onClick={()=>{
+              const target=inboxItem.row;
+              void c.run(()=>sales('authorize-close',{shiftId:id(target.shiftId),shiftVersion:version(target.shiftVersion),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim(),dailyExpenseHandovers:shiftDailyExpenses.length>0?shiftDailyExpenses.map(e=>id(e.requestId)):undefined}),{
+               title:'Authorize variance and close shift',
+               critical:true,
+               confirmTitle:`Authorize variance (${money(target.varianceCentavos)}) and close shift ${shortCode(target.shiftId)}?`,
+               confirmBody:shiftDailyExpenses.length>0
+                ?`Finalizes shift closeout, carries forward ${shiftDailyExpenses.length} outstanding daily expense(s), persists the immutable shift summary, and locks the counter register.`
+                :'Finalizes shift closeout, persists the immutable shift summary, and locks the counter register.',
+               confirmLabel:'Authorize & close shift',
+               onSuccess:()=>{setInboxItem(null);setWhy('');},
+              });
+             }}
+            >
+             Authorize &amp; close shift ({money(inboxItem.row.varianceCentavos)})
+            </Btn>
+           )}
+           <Btn
+            className={inboxItem.row.state==='ClosingAuthorization'?'secondary':'primary'}
+            disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+            onClick={()=>{
+             const target=inboxItem.row;
+             void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
+              title:'Approve shift count & close shift',
+              critical:true,
+              confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift ${shortCode(target.shiftId)}?`,
+              confirmBody:'Authorizes the cashier to close the shift and posts any cash over/short variance.',
+              confirmLabel:'Approve variance',
+              onSuccess:()=>{setInboxItem(null);setWhy('');},
+             });
+            }}
+           >
+            Approve difference ({money(inboxItem.row.varianceCentavos)})
+           </Btn>
+           <button type="button" className="secondary" onClick={()=>setInboxItem(null)}>Cancel</button>
+          </div>
+         </>;
+        })()}
        </div>
       )}
 

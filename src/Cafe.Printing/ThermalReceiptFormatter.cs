@@ -50,6 +50,17 @@ public sealed record CustomerReceiptPrintPayload(
     bool IsReprint = false,
     int CopyNumber = 0);
 
+public sealed record KitchenTicketLine(string Station, string Description, int Quantity);
+
+public sealed record KitchenTicketPrintPayload(
+    string BranchName,
+    string OrderReference,
+    string Station,
+    DateTimeOffset RecordedAt,
+    IReadOnlyList<KitchenTicketLine> Items,
+    bool IsReprint = false,
+    int CopyNumber = 0);
+
 public sealed record ThermalTestPrintPayload(
     string BranchName,
     string TerminalCode,
@@ -205,6 +216,36 @@ public static class ThermalReceiptFormatter
          .Rule()
          .Align(ThermalAlign.Center)
          .Line("ESC/POS Transport OK")
+         .Feed(4)
+         .Cut();
+        return b.ToBytes();
+    }
+
+    public static byte[] FormatKitchenTicket(KitchenTicketPrintPayload p, ThermalPaperWidth width = ThermalPaperWidth.Width80mm, ThermalCodePage codePage = ThermalCodePage.Cp437)
+    {
+        var b = new EscPosBuilder(width, codePage).Initialize();
+        b.Align(ThermalAlign.Center)
+         .Bold(true).DoubleSize(false, true).Line("KITCHEN ORDER TICKET")
+         .DoubleSize(false, false).Line(p.BranchName)
+         .Line(p.IsReprint ? $"*** REPRINT #{Math.Max(1, p.CopyNumber)} ***" : $"STATION: {p.Station}")
+         .Bold(false)
+         .Rule('=');
+
+        b.Align(ThermalAlign.Left)
+         .Pair("Ticket:", p.OrderReference)
+         .Pair("Time:", p.RecordedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))
+         .Rule();
+
+        foreach (var item in p.Items)
+        {
+            b.Bold(true).Line($"{item.Quantity}x {item.Description}").Bold(false);
+            if (!string.IsNullOrWhiteSpace(item.Station) && !string.Equals(item.Station, p.Station, StringComparison.OrdinalIgnoreCase))
+                b.Line($"   [{item.Station}]");
+        }
+
+        b.Rule()
+         .Align(ThermalAlign.Center)
+         .Line("INTERNAL KITCHEN TICKET")
          .Feed(4)
          .Cut();
         return b.ToBytes();

@@ -1129,7 +1129,7 @@ export function MenuWorkspace(c:Context){
               ))}
             </div>
           )}
-          <Btn disabled={c.busy||!recDesc.trim()||!recYield.trim()||!recLines.length} onClick={()=>void c.run(()=>erp('recipe-version',{versionId:uid(),description:bounded(recDesc,200),yield:quantity(recYield),ingredients:recLines.map(x=>({locationId:id(x.locationId),itemId:id(x.itemId),quantity:quantity(x.quantity)}))}),{title:'Publish recipe version',onSuccess:()=>{setRecLines([]);setRecDesc('');setRecipeDrawer(false);}})}>Publish recipe version</Btn>
+          <Btn disabled={c.busy||!recDesc.trim()||!recYield.trim()||!recLines.length} onClick={()=>void c.run(()=>erp('recipe-version',{recipeId:uid(),versionId:uid(),description:bounded(recDesc,200),minimumSaleIncrement:1,yield:quantity(recYield),ingredients:recLines.map(x=>({itemId:id(x.itemId),quantity:quantity(x.quantity)}))}),{title:'Publish recipe version',onSuccess:()=>{setRecLines([]);setRecDesc('');setRecipeDrawer(false);}})}>Publish recipe version</Btn>
         </div>
       </Dialog>
 

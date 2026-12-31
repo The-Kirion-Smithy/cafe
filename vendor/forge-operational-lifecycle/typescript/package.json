@@ -1,0 +1,16 @@
+{
+  "name": "@forge/operational-lifecycle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency TypeScript client binding for server-owned FORGE Operational Lifecycle snapshots.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "exports": {
+    ".": "./src/operationalLifecycle.ts"
+  },
+  "scripts": {
+    "test": "node --test tests/operationalLifecycle.test.ts"
+  }
+}

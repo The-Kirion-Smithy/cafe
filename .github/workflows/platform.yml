@@ -1,9 +1,9 @@
 name: Platform qualification
 on:
   push:
-    branches: ['forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration','forge/cafe-r1-rehearsal-*']
+    branches: ['main','forge/cafe-r1-w04-platform','forge/cafe-erp-r1-integration','forge/cafe-r1-rehearsal-*']
   pull_request:
-    branches: ['forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-erp-r1-integration']
 permissions:
   contents: read
 concurrency:
@@ -45,9 +45,10 @@ jobs:
           dotnet list src/Cafe.Api/Cafe.Api.csproj package --include-transitive --vulnerable --format json > evidence/dependency-audit.json
           dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           test -f tests/Cafe.Platform.Tests/Cafe.Platform.Tests.csproj
-          if [[ "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' || "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" != forge/cafe-r1-w04-platform ]]; then
+          if [[ "$GITHUB_REF" == 'refs/heads/main' || "$GITHUB_REF" == 'refs/heads/forge/cafe-erp-r1-integration' || "$GITHUB_REF" == refs/heads/forge/cafe-r1-rehearsal-* || "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_HEAD_REF" != forge/cafe-r1-w04-platform ]]; then
             test -f tests/Cafe.Sales.Tests/Cafe.Sales.Tests.csproj
             test -f tests/Cafe.Erp.Tests/Cafe.Erp.Tests.csproj
+            test -f tests/Cafe.Printing.Tests/Cafe.Printing.Tests.csproj
           fi
           failures=0
           while IFS= read -r p; do
@@ -57,8 +58,9 @@ jobs:
               Cafe.Platform.Tests) minimum=5 ;;
               Cafe.Sales.Tests) minimum=31 ;;
               Cafe.Erp.Tests) minimum=43 ;;
+              Cafe.Printing.Tests) minimum=12 ;;
             esac
-            if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
+            if ! dotnet restore "$p" -p:NuGetAudit=true -p:NuGetAuditMode=all || ! dotnet test "$p" -c Release --no-restore -p:CafeQualificationHost=true -p:CafeQualificationBusiness=true -p:CafeQualificationCart=true -p:CafeQualificationFinanceCustody=true -p:CafeQualificationRecovery=true --logger "trx;LogFileName=$name.trx" --results-directory "$PWD/evidence"; then
               echo "$name failed restore or test" | tee -a evidence/suite-status.txt
               failures=1
               continue
@@ -72,6 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           dotnet run --no-build -c Release --project src/Cafe.Api -- --migrate
           ASPNETCORE_URLS=http://127.0.0.1:5080 dotnet run --no-build -c Release --project src/Cafe.Api > evidence/host.log 2>&1 &
           trap 'kill $! || true' EXIT
@@ -93,6 +96,14 @@ jobs:
           trap 'kill $! || true' EXIT
           curl -k --retry 20 --retry-connrefused --retry-delay 1 --fail https://localhost:5443/health/ready
           python3 deploy/iam-smoke.py | tee evidence/iam-smoke.txt
+      - name: Operational profile build, route contract and grant check
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release -p:CafeOperational=true --no-restore
+          ASPNETCORE_ENVIRONMENT=Operational CAFE_HOST_MODE=operational CAFE_PUBLIC_ORIGIN=https://ci.local dotnet run --no-build -c Release -p:CafeOperational=true --project src/Cafe.Api -- --inspect-contract | tee evidence/operational-contract.txt
+          python3 deploy/operational/render-grants.py > evidence/rendered-grants.sql
+          test -s evidence/rendered-grants.sql
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

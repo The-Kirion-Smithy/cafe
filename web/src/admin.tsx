@@ -104,23 +104,38 @@ function humanAction(action:string):string{
   return action.replace(/[._-]+/g,' ').replace(/^\w/,ch=>ch.toUpperCase());
 }
 
-export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
+export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
 
-const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager',{label:string;desc:string;match:(p:Permission)=>boolean}>={
+const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager'|'Buyer'|'Driver'|'Accountant',{label:string;desc:string;match:(p:Permission)=>boolean}>={
   Cashier:{
     label:'Cashier',
-    desc:'Point of Sale, shift open/close, cash & split payments, order handoff, and terminal pairing',
-    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='sales'&&CASHIER_SALES_ACTIONS.includes(p.action)),
+    desc:'Point of Sale, shift open/close, cash & split payments, approved drawer movements, order handoff, time clock, and terminal pairing',
+    match:(p)=>(p.feature==='platform'&&p.action==='device.pair')||(p.feature==='people'&&p.action==='attendance.self')||(p.feature==='sales'&&CASHIER_SALES_ACTIONS.includes(p.action)),
   },
   Kitchen:{
     label:'Barista / Kitchen',
-    desc:'Kitchen Board — view station tickets, accept, start preparation, and mark orders ready',
-    match:(p)=>p.feature==='sales'&&['kitchen.read','kitchen-ack','prepare','ready'].includes(p.action),
+    desc:'Kitchen Board — view station tickets, accept, start preparation, mark orders ready, and time clock',
+    match:(p)=>(p.feature==='people'&&p.action==='attendance.self')||(p.feature==='sales'&&['kitchen.read','kitchen-ack','prepare','ready'].includes(p.action)),
   },
   Manager:{
     label:'Shift Manager',
     desc:'Approvals queue, inventory & receiving, menu updates, and reports',
     match:(p)=>p.feature!=='iam'&&p.action!=='outbox.read',
+  },
+  Buyer:{
+    label:'Inventory / Buyer',
+    desc:'Stock balances, purchase requests, purchase orders, receiving, suppliers, and time clock',
+    match:(p)=>(p.feature==='people'&&p.action==='attendance.self')||(p.feature==='erp'&&['stock_read','stock_manage','procurement_read','purchase_request','purchase_order','purchase_receive','party_read','party_write','catalog_read'].includes(p.action)),
+  },
+  Driver:{
+    label:'Delivery Driver',
+    desc:'View assigned deliveries, dispatch, confirm delivery, record failed delivery, and time clock',
+    match:(p)=>(p.feature==='people'&&p.action==='attendance.self')||(p.feature==='sales'&&['delivery.read','delivery-dispatch','delivery-deliver','delivery-fail'].includes(p.action)),
+  },
+  Accountant:{
+    label:'Accountant / Finance',
+    desc:'Financial statements, general ledger, AP/AR settlements, invoices, and period reports',
+    match:(p)=>(p.feature==='people'&&p.action==='attendance.self')||(p.feature==='sales'&&['report.read','shift.read'].includes(p.action))||(p.feature==='erp'&&['finance_read','journal_read','ap_invoice','settle_document','party_read','procurement_read','stock_read'].includes(p.action)),
   },
 };
 
@@ -134,6 +149,8 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
   const [tab,setTab]=useState(subRoute&&['staff','modules','roles'].includes(subRoute)?subRoute:'staff');
   useEffect(()=>{if(subRoute&&['staff','modules','roles'].includes(subRoute))setTab(subRoute);},[subRoute]);
   const [addUserOpen,setAddUserOpen]=useState(false);
+  const [resetTarget,setResetTarget]=useState<{actorId:string;username:string;displayName:string}|null>(null);
+  const [resetPasswordVal,setResetPasswordVal]=useState('');
   const [pendingConfirm,setPendingConfirm]=useState<{title:string;subtitle?:string;body:string;confirmLabel:string;tone?:'primary'|'danger';run:()=>Promise<void>}|null>(null);
   const [role,setRole]=useState<Role|null>(null);
   const [name,setName]=useState('');
@@ -152,7 +169,7 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
 
   function edit(r:Role|null){setRole(r);setName(r?.name??'');setGrants(r?.permissions??[]);setMessage('');}
 
-  function applyPreset(presetKey:'Cashier'|'Kitchen'|'Manager'){
+  function applyPreset(presetKey:'Cashier'|'Kitchen'|'Manager'|'Buyer'|'Driver'|'Accountant'){
     if(!data)return;
     const catalog=(data.permissionCatalog??[platformGrant]).filter(p=>p.feature==='platform'||businessEnabled);
     const preset=ROLE_PRESETS[presetKey];
@@ -269,35 +286,41 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
                         {data.members.map(m=>(
                           <div key={m.actorId}>
                             <span>
-                              <strong>{m.displayName}</strong>
+                              <strong>{m.displayName}</strong>{' '}
+                              {m.enabled===false&&<span className="pill status-pending">Disabled</span>}
                               <small className="muted">@{m.username}</small>
                             </span>
                             {m.isOwner?(
                               <span className="pill status-delivered">Owner · protected</span>
                             ):(
-                              <label className="assignment">
-                                Role for {m.displayName}
-                                <select
-                                  aria-label={'Role for '+m.username}
-                                  disabled={busy}
-                                  value={m.roleId??''}
-                                  onChange={e=>{
-                                    const id=e.target.value;
-                                    const targetRole=data.roles.find(r=>r.roleId===id);
-                                    if(!id)return;
-                                    setPendingConfirm({
-                                      title:`Change role for ${m.displayName}?`,
-                                      subtitle:`@${m.username}`,
-                                      body:`Assign the ${targetRole?.name??'selected'} role to ${m.displayName}. Their active branch permissions will update on confirmation.`,
-                                      confirmLabel:'Assign role',
-                                      run:()=>mutate(()=>iam.assign(branch,m.actorId,id)),
-                                    });
-                                  }}
-                                >
-                                  <option value="" disabled>Select role</option>
-                                  {data.roles.map(r=><option key={r.roleId} value={r.roleId}>{r.name}</option>)}
-                                </select>
-                              </label>
+                              <div className="action-row" style={{alignItems:'center'}}>
+                                <label className="assignment">
+                                  Role for {m.displayName}
+                                  <select
+                                    aria-label={'Role for '+m.username}
+                                    disabled={busy||m.enabled===false}
+                                    value={m.roleId??''}
+                                    onChange={e=>{
+                                      const id=e.target.value;
+                                      const targetRole=data.roles.find(r=>r.roleId===id);
+                                      if(!id)return;
+                                      setPendingConfirm({
+                                        title:`Change role for ${m.displayName}?`,
+                                        subtitle:`@${m.username}`,
+                                        body:`Assign the ${targetRole?.name??'selected'} role to ${m.displayName}. Their active branch permissions will update on confirmation.`,
+                                        confirmLabel:'Assign role',
+                                        run:()=>mutate(()=>iam.assign(branch,m.actorId,id)),
+                                      });
+                                    }}
+                                  >
+                                    <option value="" disabled>Select role</option>
+                                    {data.roles.map(r=><option key={r.roleId} value={r.roleId}>{r.name}</option>)}
+                                  </select>
+                                </label>
+                                <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{setResetTarget({actorId:m.actorId,username:m.username,displayName:m.displayName});setResetPasswordVal('');}}>Reset password</button>
+                                <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>setPendingConfirm({title:`Revoke sessions for ${m.displayName}?`,subtitle:`@${m.username}`,body:'Signs this staff member out of all browsers immediately.',confirmLabel:'Revoke sessions',tone:'danger',run:()=>mutate(()=>iam.revokeUserSessions(branch,m.actorId))})}>Revoke sessions</button>
+                                <button type="button" className={m.enabled===false?'secondary compact-btn':'danger compact-btn'} disabled={busy} onClick={()=>setPendingConfirm({title:`${m.enabled===false?'Enable':'Disable'} ${m.displayName}?`,subtitle:`@${m.username}`,body:m.enabled===false?'Re-enables branch access for this staff member.':'Disables branch access immediately and revokes active sessions and paired devices.',confirmLabel:m.enabled===false?'Enable staff':'Disable staff',tone:m.enabled===false?'primary':'danger',run:()=>mutate(()=>iam.setMemberStatus(branch,m.actorId,m.enabled===false))})}>{m.enabled===false?'Enable':'Disable'}</button>
+                              </div>
                             )}
                           </div>
                         ))}
@@ -493,6 +516,24 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
               <div className="action-row">
                 <button type="submit" className="primary" disabled={busy||!data.roles.length}>Create staff account</button>
                 <button type="button" className="secondary" onClick={()=>setAddUserOpen(false)}>Cancel</button>
+              </div>
+            </form>
+          </Dialog>
+
+          <Dialog open={!!resetTarget} onClose={()=>setResetTarget(null)} title={resetTarget?`Reset password · ${resetTarget.displayName}`:'Reset password'} subtitle={resetTarget?`@${resetTarget.username} · Signs out all active sessions immediately`:''} variant="drawer-right">
+            <form className="form-stack" onSubmit={e=>{
+              e.preventDefault();
+              if(!resetTarget)return;
+              const secret=resetPasswordVal;
+              const target=resetTarget;
+              setResetPasswordVal('');
+              void mutate(async()=>{await iam.resetPassword(branch,target.actorId,secret);setResetTarget(null);});
+            }}>
+              <label>New password (14 to 128 characters)<input required type="password" minLength={14} maxLength={128} autoComplete="new-password" value={resetPasswordVal} onChange={e=>setResetPasswordVal(e.target.value)} disabled={busy}/></label>
+              <small className="muted">Share this new password privately with the staff member. They can change it afterwards under Account &amp; security.</small>
+              <div className="action-row">
+                <button type="submit" className="primary" disabled={busy||resetPasswordVal.length<14}>Reset password</button>
+                <button type="button" className="secondary" onClick={()=>setResetTarget(null)}>Cancel</button>
               </div>
             </form>
           </Dialog>

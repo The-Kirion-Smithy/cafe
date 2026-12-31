@@ -121,16 +121,24 @@ export function SettingsWorkspace(c:Context){
   if(!selectedTerminalId||!canManagePrinter)return;
   const existing=selectedPrinter;
   const is80=nextMm==='80';
+  const deviceAddress=typeof existing?.deviceAddress==='string'&&existing.deviceAddress.trim()?existing.deviceAddress.trim():null;
+  const rawTransport=typeof existing?.transportKind==='string'?existing.transportKind.trim():'';
+  const transportKind=deviceAddress?(['WindowsQueue','BluetoothClassic'].includes(rawTransport)?rawTransport:'WindowsQueue'):'None';
+  const rawEncoding=typeof existing?.encoding==='string'?existing.encoding.trim():'';
+  const encoding=['CP437','CP858','UTF8'].includes(rawEncoding)?rawEncoding:'UTF8';
+  const deviceName=transportKind==='None'?null:(typeof existing?.deviceName==='string'&&existing.deviceName.trim()?existing.deviceName.trim():'Front Counter Printer');
   c.run(()=>erp('printer-config',{
+   revisionId:uid(),
+   expectedRevisionId:typeof existing?.revisionId==='string'?id(existing.revisionId):null,
    terminalId:id(selectedTerminalId),
-   transportKind:str(existing?.transportKind)||'EscPosTcp',
-   deviceName:str(existing?.deviceName)||'Front Counter Printer',
-   deviceAddress:str(existing?.deviceAddress)||'192.168.1.50:9100',
+   transportKind,
+   deviceName,
+   deviceAddress,
    paperWidthMm:is80?80:58,
    dotWidth:is80?576:384,
    charsPerLine:is80?48:32,
-   encoding:str(existing?.encoding)||'UTF-8',
-   autoPrintShiftClose:true,
+   encoding,
+   autoPrintShiftClose:typeof existing?.autoPrintShiftClose==='boolean'?existing.autoPrintShiftClose:true,
   }),{title:`Printer width set to ${nextMm}mm`});
  }
 
@@ -221,7 +229,7 @@ export function SettingsWorkspace(c:Context){
             <Btn className="secondary" disabled={c.busy||!selectedTerminalId||!c.grant('sales','register.manage')} onClick={()=>c.run(()=>erp('thermal-test-print',{jobId:uid(),terminalId:id(selectedTerminalId),reason:'Settings layout test print'}),{title:'Test print queued'})}>Queue test print</Btn>
            </div>
           </div>
-         ):<EmptyState title="No terminals found yet" message="Create a counter register in Guided Setup first to bind thermal paper widths."/>}
+         ):<EmptyState title="No terminals found yet" message="Create a counter register in Terminals & pairing → Counter registers to bind thermal paper widths. You can still preview 58mm and 80mm layouts on the right."/>}
         </div>
 
         <details className="audit-disclosure">
@@ -241,12 +249,17 @@ export function SettingsWorkspace(c:Context){
        </div>
 
        <div className="form-stack" style={{marginTop:0,alignItems:'center'}}>
-        <div className="panel-head" style={{width:'100%',marginBottom:0}}>
+        <div className="panel-head" style={{width:'100%',marginBottom:0,gap:'8px',flexWrap:'wrap'}}>
          <strong>Live {widthDraft}mm sample preview</strong>
-         <button
-          type="button"
-          className="secondary compact-btn"
-          onClick={()=>{
+         <div className="action-row">
+          <div className="segmented-switch" role="group" aria-label="Preview roll width" style={{width:'auto'}}>
+           <button type="button" aria-pressed={widthDraft==='58'} className={widthDraft==='58'?'active':''} onClick={()=>setWidthDraft('58')}>58mm</button>
+           <button type="button" aria-pressed={widthDraft==='80'} className={widthDraft==='80'?'active':''} onClick={()=>setWidthDraft('80')}>80mm</button>
+          </div>
+          <button
+           type="button"
+           className="secondary compact-btn"
+           onClick={()=>{
            const branchTitle=c.branchName||'Café Branch';
            const html=previewTemplate==='customer'
             ? buildCustomerReceiptInnerHtml({
@@ -307,6 +320,7 @@ export function SettingsWorkspace(c:Context){
          >
           Print / Save PDF
          </button>
+         </div>
         </div>
         <div className={`receipt-paper w${widthDraft}`} aria-label="Sample receipt preview">
          <header className="rp-header">
