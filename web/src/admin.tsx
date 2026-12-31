@@ -169,6 +169,12 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
 
   function edit(r:Role|null){setRole(r);setName(r?.name??'');setGrants(r?.permissions??[]);setMessage('');}
 
+  function switchTab(next:string){
+    setTab(next);
+    const target='#/admin/'+next;
+    if(window.location.hash!==target)window.location.hash=target;
+  }
+
   function applyPreset(presetKey:'Cashier'|'Kitchen'|'Manager'|'Buyer'|'Driver'|'Accountant'){
     if(!data)return;
     const catalog=(data.permissionCatalog??[platformGrant]).filter(p=>p.feature==='platform'||businessEnabled);
@@ -176,7 +182,7 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
     setRole(null);
     setName(preset.label);
     setGrants(catalog.filter(preset.match));
-    setTab('roles');
+    switchTab('roles');
   }
 
   async function mutate(operation:()=>Promise<void>){
@@ -227,9 +233,23 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
   }));
   const availableFeatures=(data?.features??[]).filter(f=>f.available);
   const unavailableFeatures=(data?.features??[]).filter(f=>!f.available);
+  const needsCoreModules=businessEnabled&&availableFeatures.some(f=>(f.feature==='sales'||f.feature==='erp')&&!f.enabled);
+  const fromSetup=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('cafe.fromSetup')==='1';
 
   return (
     <div className="thermal-stack">
+      {fromSetup&&(
+        <div className="notice" role="status" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:'8px'}}>
+          <span><strong>Guided setup in progress</strong> — finished adding roles or staff? Return to continue setting up your café.</span>
+          <a className="primary-link-btn compact-btn" href="#/setup" onClick={()=>{try{sessionStorage.removeItem('cafe.fromSetup');}catch{}}}>← Back to Guided setup</a>
+        </div>
+      )}
+      {needsCoreModules&&!fromSetup&&(
+        <div className="notice" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:'8px'}}>
+          <div><strong>Setting up a new café?</strong> <span>Use the step-by-step Guided setup wizard to enable POS &amp; Inventory, add staff, and launch your menu.</span></div>
+          <a className="primary-link-btn compact-btn" href="#/setup">Open Guided setup →</a>
+        </div>
+      )}
       {error&&<div className="notice" role="alert">{error}<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>setEpoch(x=>x+1)}>Reload</button></div>}
       {message&&<div className="notice" role="status">{message}</div>}
       {!data?(
@@ -264,7 +284,7 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
                           <span>Cashiers assigned to a role with order creation need <strong>Start cash payment</strong>, <strong>Confirm cash received</strong>, <strong>Verify &amp; complete GCash / Maya / Card / Bank payments</strong>, and <strong>Hand off prepared orders</strong> to collect payment.</span>
                           <div className="action-row" style={{marginTop:'6px'}}>
                             {rolesMissingPayment.map(r=>(
-                              <button key={r.roleId} type="button" className="primary compact-btn" onClick={()=>{edit(r);setTab('roles');}}>
+                              <button key={r.roleId} type="button" className="primary compact-btn" onClick={()=>{edit(r);switchTab('roles');}}>
                                 Fix {r.name} permissions →
                               </button>
                             ))}
@@ -355,15 +375,17 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
                               compact
                               badge={<span className={'pill '+(f.enabled?'status-delivered':'status-pending')}>{f.enabled?'Active':'Disabled'}</span>}
                               onChange={enabled=>{
+                                if(enabled){
+                                  void mutate(()=>iam.feature(branch,f.feature,true));
+                                  return;
+                                }
                                 setPendingConfirm({
-                                  title:`${enabled?'Enable':'Disable'} ${info.title}?`,
+                                  title:`Disable ${info.title}?`,
                                   subtitle:'Branch module access',
-                                  body:enabled
-                                    ?`Enable ${info.title} for this branch so staff with matching role grants can open its workspace.`
-                                    :`Disable ${info.title} for this branch? Active data remains intact, but its workspace will be hidden from operators.`,
-                                  confirmLabel:enabled?'Enable module':'Disable module',
-                                  tone:enabled?'primary':'danger',
-                                  run:()=>mutate(()=>iam.feature(branch,f.feature,enabled)),
+                                  body:`Disable ${info.title} for this branch? Active data remains intact, but its workspace will be hidden from operators.`,
+                                  confirmLabel:'Disable module',
+                                  tone:'danger',
+                                  run:()=>mutate(()=>iam.feature(branch,f.feature,false)),
                                 });
                               }}
                             />
@@ -394,15 +416,15 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
                         </div>
                         <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>edit(null)}>New blank</button>
                       </div>
-                      <div className="action-row" style={{marginBottom:'12px'}}>
-                        {(['Cashier','Kitchen','Manager'] as const).map(k=>(
+                      <div className="action-row" style={{marginBottom:'12px',flexWrap:'wrap'}}>
+                        {(['Cashier','Kitchen','Manager','Buyer','Driver','Accountant'] as const).map(k=>(
                           <button key={k} type="button" className="secondary compact-btn" disabled={busy} onClick={()=>applyPreset(k)} title={ROLE_PRESETS[k].desc}>
                             + {ROLE_PRESETS[k].label}
                           </button>
                         ))}
                       </div>
                       <ul className="muted" style={{margin:'0 0 12px',paddingLeft:'18px',fontSize:'12.5px',lineHeight:'1.45'}}>
-                        {(['Cashier','Kitchen','Manager'] as const).map(k=>(
+                        {(['Cashier','Kitchen','Manager','Buyer','Driver','Accountant'] as const).map(k=>(
                           <li key={k}><strong>{ROLE_PRESETS[k].label}:</strong> {ROLE_PRESETS[k].desc}</li>
                         ))}
                       </ul>

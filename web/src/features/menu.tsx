@@ -4,6 +4,7 @@ import {reason} from '../iam';
 import {execute,erp,read,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {CheckCard} from '../ui/FormControls';
 import {humanActionName} from '../ui/Humanize';
 import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,EmptyState,StatStrip,Table,str,baseUnit,stockAmount,projectionLabel,bounded} from '../qualification-shared';
@@ -179,6 +180,20 @@ export function AddProductWizard({
     setProgress(null);
     setErr('');
     setStatusMsg('');
+    setProdName('');
+    setSize('');
+    setPricePhp('');
+    setSku('');
+    setBarcode('');
+    setStockSel('');
+    setUnitsPer('1');
+    setInlineRecipeName('');
+    setInlineYield('1');
+    setInlineInc('1');
+    setIngPick('');
+    setIngQty('');
+    setInlineLines([]);
+    setExistingRecipeVer('');
     onClearResume?.();
   }
 
@@ -430,14 +445,8 @@ export function AddProductWizard({
         }
       }
 
-      // Success: clear draft state and refresh live data
-      setProgress(null);
-      onClearResume?.();
-      setProdName('');
-      setSku('');
-      setBarcode('');
-      setInlineLines([]);
-      setInlineRecipeName('');
+      // Success: clear all draft state cleanly (prevents leaking prior size/price into next product)
+      resetDraft();
       setOpen(false);
       c.refresh();
     }catch(e){
@@ -462,7 +471,7 @@ export function AddProductWizard({
       open={open}
       onClose={()=>{if(!busy)setOpen(false);}}
       title="Add sellable menu product"
-      subtitle="Creates a disabled draft first, binds label, kitchen station & recipe, then enables atomically on POS"
+      subtitle="Creates a draft first, links kitchen station & recipe, then publishes live to Point of Sale"
       variant="drawer-right"
       size="lg"
     >
@@ -516,17 +525,21 @@ export function AddProductWizard({
           </label>
         </div>
 
-        <div className="form-stack form-grid-2" style={{marginTop:0}}>
-          <Input label="SKU (optional)" value={sku} set={setSku} placeholder="SL-16OZ"/>
-          <Input label="Barcode (optional)" value={barcode} set={setBarcode} placeholder="4800016501"/>
-        </div>
-
-        <div className="action-row" role="group" aria-label="Allowed order channels">
-          <CheckCard compact label="Counter" checked={chCounter} onChange={setChCounter}/>
-          <CheckCard compact label="Dine-in" checked={chDineIn} onChange={setChDineIn}/>
-          <CheckCard compact label="Takeout" checked={chTakeout} onChange={setChTakeout}/>
-          <CheckCard compact label="Delivery" checked={chDelivery} onChange={setChDelivery}/>
-        </div>
+        <details className="details-disclosure">
+          <summary>Advanced options (SKU, barcode, sales channels)</summary>
+          <div className="form-stack" style={{marginTop:'10px'}}>
+            <div className="form-stack form-grid-2" style={{marginTop:0}}>
+              <Input label="SKU (optional)" value={sku} set={setSku} placeholder="SL-16OZ"/>
+              <Input label="Barcode (optional)" value={barcode} set={setBarcode} placeholder="4800016501"/>
+            </div>
+            <div className="action-row" role="group" aria-label="Allowed order channels">
+              <CheckCard compact label="Counter" checked={chCounter} onChange={setChCounter}/>
+              <CheckCard compact label="Dine-in" checked={chDineIn} onChange={setChDineIn}/>
+              <CheckCard compact label="Takeout" checked={chTakeout} onChange={setChTakeout}/>
+              <CheckCard compact label="Delivery" checked={chDelivery} onChange={setChDelivery}/>
+            </div>
+          </div>
+        </details>
 
         {strategy==='recipe_driven'&&(
           <div className="review-confirm-box" style={{marginTop:'4px'}}>
@@ -555,11 +568,6 @@ export function AddProductWizard({
                 </label>
               ):(
                 <div className="form-stack" style={{marginTop:0}}>
-                  <Input label="Recipe name (optional)" value={inlineRecipeName} set={setInlineRecipeName} placeholder="Spanish Latte 16oz Recipe"/>
-                  <div className="form-stack form-grid-2" style={{marginTop:0}}>
-                    <Input label="Recipe yield" value={inlineYield} set={setInlineYield} inputMode="decimal"/>
-                    <Input label="Min sale increment" value={inlineInc} set={setInlineInc} inputMode="decimal"/>
-                  </div>
                   <div className="form-stack form-grid-2" style={{marginTop:0}}>
                     <Pick label="Add ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={ingPick} set={setIngPick}/>
                     <Input label={`Qty (${baseUnit(items,ingPick)??'base unit'})`} value={ingQty} set={setIngQty} inputMode="decimal" placeholder="18"/>
@@ -575,6 +583,16 @@ export function AddProductWizard({
                       ))}
                     </div>
                   )}
+                  <details className="details-disclosure">
+                    <summary>Batch recipe options (custom name, yield, min increment)</summary>
+                    <div className="form-stack" style={{marginTop:'10px'}}>
+                      <Input label="Recipe name (optional)" value={inlineRecipeName} set={setInlineRecipeName} placeholder="Spanish Latte 16oz Recipe"/>
+                      <div className="form-stack form-grid-2" style={{marginTop:0}}>
+                        <Input label="Recipe yield" value={inlineYield} set={setInlineYield} inputMode="decimal"/>
+                        <Input label="Min sale increment" value={inlineInc} set={setInlineInc} inputMode="decimal"/>
+                      </div>
+                    </div>
+                  </details>
                 </div>
               )}
 
@@ -850,6 +868,18 @@ export function MenuWorkspace(c:Context){
       />
       {activeDest==='products'&&(
         <div className="thermal-stack">
+          <InlineGuide
+            title="How menu products connect to stock and kitchen"
+            steps={[
+              'Click + Add menu product to add a made-to-order drink (uses a recipe), packaged item (1-for-1 stock), or service.',
+              'Pick the Kitchen station (Bar, Hot Kitchen, Pastry) so paid orders route to the right barista screen.',
+              'Products stay safely hidden as drafts until all steps finish, then appear live at Point of Sale.',
+            ]}
+            nextLinks={[
+              {label:'Check ingredient stock',href:'#/erp/balances'},
+              {label:'Open Point of Sale',href:'#/pos/sell'},
+            ]}
+          />
           <StatStrip items={[
             {label:'Menu products',value:catalog.data?.length??'—',hint:`${liveCount} live on POS`},
             {label:'Published recipes',value:recipes.data?.length??'—'},

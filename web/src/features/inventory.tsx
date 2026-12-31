@@ -7,6 +7,7 @@ import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Wizard,type WizardStep} from '../ui/Wizard';
 import type {TransactionMeta} from '../ui/TransactionOutcome';
 import {ConfirmDialog,Dialog} from '../ui/Dialog';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {CheckCard} from '../ui/FormControls';
 import {humanPosting,humanStatus,shortCode} from '../ui/Humanize';
 import {InvoiceMatch} from './invoice-match';
@@ -16,7 +17,7 @@ import type { Context } from '../qualification-shared';
 
 function UnitSelect({label,base,value,set,disabled=false}:{label:string;base:unknown;value:string;set:(v:string)=>void;disabled?:boolean}){
  const options=alternateUnits(base);
- return <label>{label}<select aria-label={label} value={value} disabled={disabled||!standardUnitSubmissionQualified||!options.length} onChange={e=>set(e.target.value)}><option value="">Base unit · {unitText(base)}</option>{options.map(x=><option key={x} value={x}>{x}</option>)}</select><small className="muted">{standardUnitSubmissionQualified?'Server normalizes the submitted quantity.':'Alternate units pending independent qualification; use the base unit.'}</small></label>;
+ return <label>{label}<select aria-label={label} value={value} disabled={disabled||!standardUnitSubmissionQualified||!options.length} onChange={e=>set(e.target.value)}><option value="">Base unit · {unitText(base)}</option>{options.map(x=><option key={x} value={x}>{x}</option>)}</select><small className="muted">{standardUnitSubmissionQualified?'Server normalizes the submitted quantity.':'Using base unit.'}</small></label>;
 }
 
 const key=(r:Row)=>({locationId:id(r.locationId),itemId:id(r.itemId)});
@@ -528,7 +529,24 @@ export function Erp(c:Context){
    );
    case 'adjustments':return <StockOperations c={c} mode="movement"/>;
    case 'lots':return <InventoryLots {...c}/>;
-   case 'orders':return ordersScreen;
+   case 'orders':return (
+    <div className="thermal-stack">
+     <InlineGuide
+      title="How purchasing works (4 simple steps)"
+      steps={[
+       '1. Request: Buyer submits a Purchase Request with supplier, quantity, and max budget.',
+       '2. Approve & PO: Manager approves the request (dual control) and issues an official Purchase Order.',
+       '3. Receive: When supplies arrive, record the physical delivery quantity and date to add stock.',
+       '4. Match invoice: Match the supplier’s paper/PDF bill against the receipt before paying it in Bills & payables.',
+      ]}
+      nextLinks={[
+       {label:'Stock balances',href:'#/erp/balances'},
+       {label:'Bills & payables',href:'#/erp/payables'},
+      ]}
+     />
+     {ordersScreen}
+    </div>
+   );
    case 'batches':return <PurchaseBatches {...c}/>;
    case 'replenishment':return (
     <div className="thermal-stack">

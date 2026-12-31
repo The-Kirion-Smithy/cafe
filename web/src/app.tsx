@@ -3,6 +3,7 @@ import {health,label,type ProbeResult} from './api.mjs';
 import {iam,has,ApiError,reason,type Session,type Branch,type Effective} from './iam';
 import {Administration} from './admin';
 import {ConfirmDialog} from './ui/Dialog';
+import {GuideDrawer} from './ui/GuideDrawer';
 import {PRIMARY_ROUTES,landingRouteFrom,screenMeta,settingsAccessFrom,type RouteId} from './routes';
 import {businessEnabled,operationalBuild,operational} from './qualification-mode';
 const Qualification = (import.meta.env.MODE === 'operational' || import.meta.env.VITE_CAFE_QUALIFICATION_BUSINESS === '1') ? lazy(()=>import('./qualification')) : null;
@@ -176,7 +177,7 @@ function Status({value,refresh,session}:{value:[ProbeResult,ProbeResult];refresh
 export function App(){
   const [securityConfirm,setSecurityConfirm]=useState(false),[securityNotice,setSecurityNotice]=useState('');
   const [curPw,setCurPw]=useState(''),[newPw,setNewPw]=useState(''),[confirmPw,setConfirmPw]=useState(''),[pwBusy,setPwBusy]=useState(false),[pwMsg,setPwMsg]=useState(''),[pwErr,setPwErr]=useState('');
-  const [hashState,setHashState]=useState(readHash),[nav,setNav]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [hashState,setHashState]=useState(readHash),[nav,setNav]=useState(false),[guideOpen,setGuideOpen]=useState(false),[session,setSession]=useState<Session|null>(null),[branches,setBranches]=useState<Branch[]>([]),[branchId,setBranchId]=useState(''),[effective,setEffective]=useState<Effective|null>(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const route=hashState.route,subRoute=hashState.subRoute;
   const generation=useRef(0),selected=useRef(''),authBusy=useRef(false),lastRoute=useRef<Route|'unknown'|undefined>(undefined);
   const menuBtnRef=useRef<HTMLButtonElement>(null),closeNavBtnRef=useRef<HTMLButtonElement>(null),mainRef=useRef<HTMLElement>(null),headerRef=useRef<HTMLElement>(null),asideRef=useRef<HTMLElement>(null);
@@ -372,6 +373,7 @@ export function App(){
           <span className={'pill '+(value[1].state==='ok'?'status-delivered':value[1].state==='checking'?'':'status-pending')} title="Server & database connectivity">
             {value[1].state==='ok'?'Online':value[1].state==='checking'?'Checking…':'Degraded'}
           </span>
+          {session&&<button type="button" className="secondary compact-btn" aria-label="Open workspace guide" onClick={()=>setGuideOpen(true)}>? Guide</button>}
           {session?<a className="secondary-link-btn" href="#/account/security" aria-label={'Account security for '+session.displayName}>{session.displayName}</a>:<span className="pill actor-pill">Unauthenticated</span>}
           {session&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>void logout()}>Sign out</button>}
         </div>
@@ -448,6 +450,7 @@ export function App(){
         {session&&error&&<div className="notice" role="alert">{error}</div>}
         {view}
       </main>
+      {session&&<GuideDrawer open={guideOpen} onClose={()=>setGuideOpen(false)} route={route}/>}
       {session&&route!=='login'&&visible.length>0&&(
         <nav className="mobile-footnav" aria-label="Mobile quick navigation">
           {(()=>{

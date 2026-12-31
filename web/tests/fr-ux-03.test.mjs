@@ -119,3 +119,24 @@ test('G2 role-first landing routes finance-only, cashier, kitchen, buyer, admin,
     assert.ok(SUBROUTE_META[key]?.title, `Missing SUBROUTE_META for ${key}`);
   }
 });
+
+test('UX simplification invariants: all routes have guides, 6 role presets exist, and basis-points jargon is eliminated', async () => {
+  const {PRIMARY_ROUTES} = await loadModule('src/routes.ts');
+  const guideSource = fs.readFileSync('src/ui/GuideDrawer.tsx', 'utf8');
+  for (const r of PRIMARY_ROUTES) {
+    assert.match(guideSource, new RegExp(`\\b${r.id}\\s*:\\s*\\{`), `GuideDrawer missing screen guide for route ${r.id}`);
+  }
+
+  const adminSource = fs.readFileSync('src/admin.tsx', 'utf8');
+  for (const preset of ['Cashier', 'Barista / Kitchen', 'Shift Manager', 'Inventory / Buyer', 'Delivery Driver', 'Accountant / Finance']) {
+    assert.ok(adminSource.includes(preset), `admin.tsx missing role preset ${preset}`);
+  }
+
+  const govSource = fs.readFileSync('src/features/governance-editors.tsx', 'utf8');
+  assert.ok(!/basis points/i.test(govSource), 'governance-editors.tsx must display percentages instead of basis points');
+
+  for (const file of ['src/qualification.tsx', 'src/people-documents.tsx']) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.ok(!src.includes('Qualification workspace'), `${file} should not surface internal "Qualification workspace" banner`);
+  }
+});

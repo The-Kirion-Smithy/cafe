@@ -133,7 +133,7 @@ export default function Qualification(p:Props){
  return (
   <div className="qualification">
    <div className="workspace-utility-bar">
-    <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
+    <span className="muted">{operational?'Server-verified · Online':'Preview environment'}</span>
     <div className="action-row">
      {c.submitting&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
      <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{refresh();p.onRefreshAccess?.();}}>Refresh data</button>

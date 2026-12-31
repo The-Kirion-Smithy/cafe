@@ -7,6 +7,7 @@ import {change,reason} from '../iam';
 import {sales,erp,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Wizard,type WizardStep} from '../ui/Wizard';
 import {Dialog} from '../ui/Dialog';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {humanStatus,humanActionName,parsePolicyValue,shortCode} from '../ui/Humanize';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
@@ -108,7 +109,7 @@ export function Cashier(c:Context){
  const [mobileCartOpen,setMobileCartOpen]=useState(false);
  const [modifierDrawerOpen,setModifierDrawerOpen]=useState(false);
 
- const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('');
+ const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('Opening count verified');
  const [openingTransfer,setOpeningTransfer]=useState(''),[openingAdditional,setOpeningAdditional]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
  const [saleId,setSaleId]=useState(''),[received,setReceived]=useState(''),[count,setCount]=useState(''),[approval,setApproval]=useState(''),[why,setWhy]=useState('');
@@ -280,9 +281,10 @@ export function Cashier(c:Context){
   }
  },[order?.saleId,remaining]);
 
- // Quick tap-to-add for touch POS tiles
+ // Quick tap-to-add for touch POS tiles; auto-dismisses already-paid receipt banner so the next customer starts in 1 tap.
  function tapProduct(r:Row){
-  if(wizardOrder||order){setCartError('Complete or pause the current checkout before starting a new cart.');return;}
+  if(order){setCartError('Complete or pause the current unpaid order before starting a new cart.');return;}
+  if(wizardOrder){setReceiptWizardSaleId('');setWizardPreviewOpen(false);}
   const vid=id(r.variantId);
   setVariant(vid);
   setQty('1');
@@ -430,7 +432,11 @@ export function Cashier(c:Context){
  },[settledShift]);
  const defaultPosTab='sell';
  const posTab=posTabOverride??defaultPosTab;
- const setPosTab=(next:string)=>setPosTabOverride(next);
+ const setPosTab=(next:string)=>{
+  setPosTabOverride(next);
+  const target=`#/pos/${next}`;
+  if(window.location.hash!==target)window.location.hash=target;
+ };
  // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
  useEffect(()=>{
   const timer=window.setInterval(()=>{
@@ -613,7 +619,7 @@ export function Cashier(c:Context){
  const closeBodyForLifecycle=()=>({
   custody:custody(),
   approvalId:effectiveApprovalId,
-  reason:effectiveApprovalId?effectiveApprovalReason:(why.trim()||'Balanced shift close'),
+  reason:effectiveApprovalId?effectiveApprovalReason:(why.trim()||(typeof s?.closeReason==='string'&&s.closeReason.trim()?s.closeReason.trim():'Balanced shift close')),
   ...(qualification?{dailyExpenseHandovers:dailyHandovers.map(r=>id(r.requestId))}:{}),
  });
 
@@ -775,7 +781,7 @@ export function Cashier(c:Context){
        ):(
         <Btn
          className="primary"
-         disabled={c.busy||(canCart&&!approvals.data&&needsSupervisorAuth)||(!effectiveApprovalId&&!why.trim())||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)}
+         disabled={c.busy||(canCart&&!approvals.data&&needsSupervisorAuth)||!c.grant('sales','close')||(qualification&&!closingDailyExpenses.data)}
          onClick={()=>command('close',closeBodyForLifecycle,{title:'Finalize & close shift'})}
         >
          Finalize &amp; close shift
@@ -880,7 +886,7 @@ export function Cashier(c:Context){
         </>
        )
       ):(
-       <Input label="Close note (balanced count)" value={why} set={setWhy} placeholder="e.g. Exact end-of-shift close"/>
+       <Input label="Close note (balanced count)" value={why} set={setWhy} placeholder={typeof s?.closeReason==='string'&&s.closeReason.trim()?`Optional — defaults to "${s.closeReason.trim()}"`:'Optional — defaults to Balanced shift close'}/>
       )}
      </div>
     )}
@@ -933,6 +939,18 @@ export function Cashier(c:Context){
       </div>
       <span className="row-pill row-pill-inactive">Counter locked</span>
      </div>
+     <InlineGuide
+      title="How a cashier shift works"
+      steps={[
+       '1. Open shift: Pick your paired register, count your starting cash float, and unlock the counter.',
+       '2. Serve guests: Tap drinks/pastries, take cash or verified GCash/Maya/Card payment, and hand off ready orders.',
+       '3. Blind close: Click Close Shift… at shift end and count physical cash before seeing expected cash.',
+      ]}
+      nextLinks={[
+       {label:'Need to pair this browser?',href:'#/devices/pair'},
+       {label:'Kitchen board',href:'#/kitchen'},
+      ]}
+     />
      {shiftPanel}
      <div className="action-row" style={{justifyContent:'space-between'}}>
       <span className="muted" style={{fontSize:'13px'}}>Need past shift close receipts or the thermal print queue?</span>

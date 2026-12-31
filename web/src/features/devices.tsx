@@ -68,8 +68,15 @@ export function Devices(c:Context){
     }catch{/* ignore clipboard permission errors */}
   }
 
+  const fromSetup=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('cafe.fromSetup')==='1';
   const issueContent=(
     <div className="thermal-stack">
+      {fromSetup&&(
+        <div className="notice" role="status" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:'8px'}}>
+          <span><strong>Guided setup in progress</strong> — finished setting up registers or pairing?</span>
+          <a className="primary-link-btn compact-btn" href="#/setup" onClick={()=>{try{sessionStorage.removeItem('cafe.fromSetup');}catch{}}}>← Back to Guided setup</a>
+        </div>
+      )}
       <Panel title="Issue a 5-minute pairing code (Branch Owner)">
         <p className="muted">Only a <strong>Branch Owner</strong> can issue a pairing code. Share the one-time code privately with your cashier so they can pair the counter browser inside Point of Sale. Owners viewing reports do not need to pair.</p>
         {terminals.length===0?(
@@ -89,7 +96,7 @@ export function Devices(c:Context){
           <div className="form-stack">
             <div className="form-stack form-grid-2" style={{marginTop:0}}>
               <Pick label="Staff member (cashier)" rows={members} field="actorId" display={r=>str(r.displayName)+' (@'+str(r.username)+')'} value={actor} set={setActor}/>
-              <Pick label="Counter register" rows={terminals} field="terminalId" display={r=>registerName(r)} value={terminal} set={setTerminal}/>
+              <Pick label="Counter register" rows={terminals} field="terminalId" display={r=>registerName(r)} value={terminal} set={v=>{setTerminal(v);const found=terminals.find(t=>str(t.terminalId)===v);if(found&&!label.trim())setLabel(`${registerName(found)} Browser`);}}/>
             </div>
             <Input label="Device name (e.g. Front Counter iPad)" value={label} set={setLabel} placeholder="Front Counter iPad" autoComplete="off"/>
             <div className="action-row">

@@ -1,12 +1,13 @@
 import {GovernanceEditors} from './governance-editors';
 import {useEffect,useMemo,useState} from 'react';
 import {businessEnabled as qualification} from '../qualification-mode';
-import {erp,uid,id,money,type Row} from '../qualification-api';
+import {erp,uid,id,cents,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {buildCustomerReceiptInnerHtml,buildShiftCloseInnerHtml,printIsolatedReceiptDocument} from '../ui/ReceiptPrint';
 import {humanActionName,humanStatus,parsePolicyValue,shortCode} from '../ui/Humanize';
-import {Btn,EmptyState,Freshness,Input,Loading,Panel,Table,registerName,str,useRead,type Context} from '../qualification-shared';
+import {Btn,EmptyState,Freshness,Input,Loading,Panel,Pick,Table,bounded,registerName,str,useRead,type Context} from '../qualification-shared';
 
 const DEFAULT_FOOTER='Internal Non-Fiscal Acknowledgment · Thank you for visiting';
 
@@ -32,6 +33,9 @@ export function SettingsWorkspace(c:Context){
  const policyHistory=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policy-history?limit=25&offset=0':'','stock_read',true);
  const stockAdjPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'&&c.grant('erp','stock_read')?'stock-adjustment-policies':'','stock_read',false);
  const creditPrepPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'credit-prep-policies':'','shift.read',false,'sales');
+ const openingFloatPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'opening-float-policies':'','approve-cash-operation',false,'sales');
+ const closingDispPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'closing-disposition-policies':'','approve-cash-operation',false,'sales');
+ const openingRegisters=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'opening-registers':'','approve-cash-operation',false,'sales');
  const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const registerAdmin=useRead<{registers:Row[]}>(c,'sales',c.grant('sales','register.manage')?'register-admin':'','register.manage');
  const ownRegisters=useRead<Row[]>(c,'sales',c.grant('sales','register.manage')?'':'registers','shift.read',false);
@@ -59,6 +63,20 @@ export function SettingsWorkspace(c:Context){
  const [policyVal,setPolicyVal]=useState('15');
  const [policyEnabled,setPolicyEnabled]=useState(true);
  const [policyReason,setPolicyReason]=useState('Branch operational adjustment');
+
+ // Cash & Shift Float Policy editors (canonical Settings home)
+ const [floatDrawer,setFloatDrawer]=useState('');
+ const [floatMode,setFloatMode]=useState('FixedFloat');
+ const [floatAmount,setFloatAmount]=useState('2000.00');
+ const [floatExtra,setFloatExtra]=useState(false);
+ const [floatEnabled,setFloatEnabled]=useState(true);
+ const [floatReason,setFloatReason]=useState('Update register opening float policy');
+
+ const [closeDrawer,setCloseDrawer]=useState('');
+ const [closeMode,setCloseMode]=useState('FullTurnover');
+ const [closeRetained,setCloseRetained]=useState('0.00');
+ const [closeEnabled,setCloseEnabled]=useState(true);
+ const [closeReason,setCloseReason]=useState('Update register closing cash policy');
 
  useEffect(()=>{
   setFooterDraft(savedFooter);
@@ -103,7 +121,8 @@ export function SettingsWorkspace(c:Context){
  ];
 
  const selectDest=(dest:string)=>{
-  window.location.hash=dest==='receipts'?'#/settings':'#/settings/'+dest;
+  const target=`#/settings/${dest}`;
+  if(window.location.hash!==target)window.location.hash=target;
  };
 
  function saveFooter(nextFooter:string,reasonText:string){
@@ -416,7 +435,20 @@ export function SettingsWorkspace(c:Context){
    )}
 
    {activeDest==='policies'&&(
-    <Panel title="Branch operational policies" subtitle="Manage kitchen prep warnings, inventory expiry windows, dining draft rules, and default booking deposits.">
+    <div className="thermal-stack">
+     <InlineGuide
+      title="How branch policies work"
+      steps={[
+       'Operational policies control day-to-day reminders like kitchen prep warnings, dining tables, and stock expiry alerts.',
+       'Cash & shift policies control each register’s required opening float and how cash is turned over at shift close.',
+       'Governance policies below control discount limits, shift variance thresholds, stock tolerances, and credit caps.',
+      ]}
+      nextLinks={[
+       {label:'Manage registers & pairing',href:'#/devices/registers'},
+       {label:'Cashier expense categories',href:'#/owner/expenses'},
+      ]}
+     />
+     <Panel title="Branch operational policies" subtitle="Manage kitchen prep warnings, inventory expiry windows, dining draft rules, and default booking deposits.">
      <Freshness q={policies}/>
      {!qualification?(
       <EmptyState title="Policies require operational mode" message="Branch policies are active in qualification and operational workspaces."/>
@@ -500,8 +532,131 @@ export function SettingsWorkspace(c:Context){
       </div>
      )}
     </Panel>
+
+     {qualification&&c.grant('sales','approve-cash-operation')&&(
+      <Panel title="Cash & shift policies" subtitle="Configure each register’s required opening float and closing cash handover rules.">
+       <div className="operational-grid">
+        <div className="form-stack">
+         <h3>Opening cash float</h3>
+         <Pick
+          label="Register (opening float)"
+          rows={(openingRegisters.data??[]).filter(r=>r.enabled===true)}
+          field="drawerId"
+          display={registerName}
+          value={floatDrawer}
+          set={v=>{
+           setFloatDrawer(v);
+           const prior=openingFloatPolicies.data?.find(x=>x.drawerId===v);
+           setFloatMode(str(prior?.fundingMode??'FixedFloat'));
+           setFloatAmount(typeof prior?.amountCentavos==='number'?(prior.amountCentavos/100).toFixed(2):'2000.00');
+           setFloatExtra(prior?.allowAdditionalFunding===true);
+           setFloatEnabled(prior?prior.enabled===true:true);
+          }}
+         />
+         <label>Opening funding mode
+          <select value={floatMode} onChange={e=>setFloatMode(e.target.value)}>
+           <option value="FixedFloat">Fixed float</option>
+           <option value="PriorShiftTransfer">Prior shift transfer</option>
+           <option value="Hybrid">Fixed float or prior transfer</option>
+          </select>
+         </label>
+         <Input label="Fixed opening float (PHP)" value={floatAmount} set={setFloatAmount} inputMode="decimal"/>
+         <label className="check-card compact"><input type="checkbox" checked={floatExtra} onChange={e=>setFloatExtra(e.target.checked)}/><span>Allow approved mid-shift top-up</span></label>
+         <label className="check-card compact"><input type="checkbox" checked={floatEnabled} onChange={e=>setFloatEnabled(e.target.checked)}/><span>Policy enabled</span></label>
+         <Input label="Opening float note" value={floatReason} set={setFloatReason}/>
+         <Btn
+          disabled={c.busy||!floatDrawer||!floatAmount.trim()||!floatReason.trim()}
+          onClick={()=>{
+           const prior=openingFloatPolicies.data?.find(x=>x.drawerId===floatDrawer);
+           void c.run(()=>erp('opening-float-policy',{
+            revisionId:uid(),
+            drawerId:id(floatDrawer),
+            expectedRevisionId:prior?id(prior.revisionId):null,
+            amountCentavos:cents(floatAmount),
+            fundingMode:floatMode,
+            allowAdditionalFunding:floatExtra,
+            enabled:floatEnabled,
+            reason:bounded(floatReason,160),
+           }),{title:'Opening cash float policy saved'});
+          }}
+         >
+          Save opening float policy
+         </Btn>
+        </div>
+
+        <div className="form-stack">
+         <h3>Closing cash handover</h3>
+         <Pick
+          label="Register (closing rule)"
+          rows={(openingRegisters.data??[]).filter(r=>r.enabled===true)}
+          field="drawerId"
+          display={registerName}
+          value={closeDrawer}
+          set={v=>{
+           setCloseDrawer(v);
+           const prior=closingDispPolicies.data?.find(x=>x.drawerId===v);
+           setCloseMode(str(prior?.mode??'FullTurnover'));
+           setCloseRetained(typeof prior?.retainedFloatCentavos==='number'?(prior.retainedFloatCentavos/100).toFixed(2):'0.00');
+           setCloseEnabled(prior?prior.enabled===true:true);
+          }}
+         />
+         <label>Closing cash mode
+          <select value={closeMode} onChange={e=>setCloseMode(e.target.value)}>
+           <option value="FullTurnover">Full turnover (empty drawer)</option>
+           <option value="RetainedFloat">Retained float (keep float for next shift)</option>
+           <option value="NextShiftTransfer">Verified next-shift handover</option>
+           <option value="TreasuryDeposit">Treasury / bank deposit</option>
+          </select>
+         </label>
+         {closeMode==='RetainedFloat'&&<Input label="Retained float (PHP)" value={closeRetained} set={setCloseRetained} inputMode="decimal"/>}
+         <label className="check-card compact"><input type="checkbox" checked={closeEnabled} onChange={e=>setCloseEnabled(e.target.checked)}/><span>Policy enabled</span></label>
+         <Input label="Closing policy note" value={closeReason} set={setCloseReason}/>
+         <Btn
+          disabled={c.busy||!closeDrawer||!closeReason.trim()||(closeMode==='RetainedFloat'&&!closeRetained.trim())}
+          onClick={()=>{
+           const prior=closingDispPolicies.data?.find(x=>x.drawerId===closeDrawer);
+           void c.run(()=>erp('closing-disposition-policy',{
+            revisionId:uid(),
+            drawerId:id(closeDrawer),
+            expectedRevisionId:prior?id(prior.revisionId):null,
+            mode:closeMode,
+            retainedFloatCentavos:closeMode==='RetainedFloat'?cents(closeRetained):0,
+            enabled:closeEnabled,
+            reason:bounded(closeReason,160),
+           }),{title:'Closing cash policy saved'});
+          }}
+         >
+          Save closing cash policy
+         </Btn>
+        </div>
+       </div>
+       {((openingFloatPolicies.data?.length??0)>0||(closingDispPolicies.data?.length??0)>0)&&(
+        <div className="operational-grid" style={{marginTop:'12px'}}>
+         {(openingFloatPolicies.data?.length??0)>0&&(
+          <div>
+           <h3>Active opening float policies</h3>
+           <Table
+            rows={(openingFloatPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId})}))}
+            cols={[['reg','Register'],['fundingMode','Mode'],['amountCentavos','Float',true],['enabled','Active']]}
+           />
+          </div>
+         )}
+         {(closingDispPolicies.data?.length??0)>0&&(
+          <div>
+           <h3>Active closing cash policies</h3>
+           <Table
+            rows={(closingDispPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId})}))}
+            cols={[['reg','Register'],['mode','Mode'],['retainedFloatCentavos','Retained',true],['enabled','Active']]}
+           />
+          </div>
+         )}
+        </div>
+       )}
+      </Panel>
+     )}
+     <GovernanceEditors {...c}/>
+    </div>
    )}
-  {activeDest==='policies'&&<GovernanceEditors {...c}/>}
   </div>
  );
 }
