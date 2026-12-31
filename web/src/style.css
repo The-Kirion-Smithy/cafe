@@ -1917,3 +1917,12 @@ h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
   border-top: 1px solid var(--border);
   background: var(--surface-subtle, #f8faf9);
 }
+@media (max-width: 600px) {
+  .notif-popover {
+    position: fixed;
+    top: 68px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+}

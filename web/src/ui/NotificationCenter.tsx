@@ -15,9 +15,14 @@ export type NotificationItem={
  urgent:boolean;
 };
 
+function textOf(value:unknown,fallback:string):string{
+ return typeof value==='string'&&value.trim()?value.trim():fallback;
+}
+
 export function NotificationCenter(c:Context){
  const [open,setOpen]=useState(false);
  const wrapRef=useRef<HTMLDivElement|null>(null);
+ const toggleRef=useRef<HTMLButtonElement|null>(null);
 
  const closeQueue=useRead<Row[]>(c,'sales','close-queue','close-review',true);
  const voidCandidates=useRead<Row[]>(c,'sales','void-candidates','approve_void',true);
@@ -25,18 +30,26 @@ export function NotificationCenter(c:Context){
  const drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true);
  const expenseReqs=useRead<Row[]>(c,'erp',qualification?'expense-requests?limit=50&offset=0':'','approve-cash-operation',true,'sales');
  const mixedReversals=useRead<Row[]>(c,'erp','mixed-reversal-candidates','approve_finance',true);
- const stockOps=useRead<Row[]>(c,'erp','stock-operations?limit=50&offset=0&pendingOnly=true','approve_finance',true);
- const purchaseReqs=useRead<Row[]>(c,'erp','purchase-requests?limit=50&offset=0','approve_purchase',true);
+ const stockOps=useRead<Row[]>(c,'erp','stock-approval-queue?limit=50&offset=0','approve_finance',true);
+ const purchaseReqs=useRead<Row[]>(c,'erp',c.grant('erp','approve_purchase')?'purchase-requests?limit=50&offset=0':'','procurement_read',true);
  const hasStockRead=c.grant('erp','stock_read');
- const popupStalls=useRead<Row[]>(c,'erp',open&&qualification?'popup-stalls?limit=50&offset=0':'',hasStockRead?'stock_read':'shift.read',true,hasStockRead?'erp':'sales');
- const hasApprovalGrant=closeQueue.allowed||voidCandidates.allowed||evidenceQueue.allowed||drawerReview.allowed||expenseReqs.allowed||mixedReversals.allowed||stockOps.allowed||purchaseReqs.allowed;
- const hasAnyQueue=hasApprovalGrant||hasStockRead||c.grant('sales','shift.read');
+ const canOpenFulfillment=['delivery-rates.read','delivery.read','booking-resources.read','booking.read'].some(a=>c.grant('sales',a));
+ const popupStalls=useRead<Row[]>(c,'erp',open&&qualification&&canOpenFulfillment?'popup-stalls?limit=50&offset=0':'',hasStockRead?'stock_read':'shift.read',true,hasStockRead?'erp':'sales');
+
+ const hasSalesApprovals=closeQueue.allowed||voidCandidates.allowed||evidenceQueue.allowed||drawerReview.allowed||expenseReqs.allowed;
+ const hasApprovalGrant=hasSalesApprovals||mixedReversals.allowed||stockOps.allowed||purchaseReqs.allowed;
+ const hasAnyQueue=hasApprovalGrant||(qualification&&canOpenFulfillment&&(hasStockRead||c.grant('sales','shift.read')));
+
+ function closePopover(returnFocus=false){
+  setOpen(false);
+  if(returnFocus)window.setTimeout(()=>toggleRef.current?.focus(),0);
+ }
 
  useEffect(()=>{
   if(!open)return;
-  function onKey(e:KeyboardEvent){if(e.key==='Escape')setOpen(false);}
+  function onKey(e:KeyboardEvent){if(e.key==='Escape')closePopover(true);}
   function onPointer(e:MouseEvent){
-   if(wrapRef.current&&!wrapRef.current.contains(e.target as Node))setOpen(false);
+   if(wrapRef.current&&!wrapRef.current.contains(e.target as Node))closePopover(false);
   }
   window.addEventListener('keydown',onKey);
   window.addEventListener('mousedown',onPointer);
@@ -48,11 +61,12 @@ export function NotificationCenter(c:Context){
 
   for(const r of closeQueue.data??[]){
    const variance=typeof r.varianceCentavos==='number'?r.varianceCentavos:0;
+   const note=textOf(r.varianceNote,'');
    list.push({
     id:'close-'+str(r.shiftId),
     category:'Shift variance',
     title:`Shift ${shortCode(r.shiftId)} awaiting close approval`,
-    detail:`Counted ${money(r.actualCentavos)} vs expected ${money(r.expectedCentavos)} (${variance===0?'Balanced':money(variance)})${r.varianceNote?` · ${str(r.varianceNote)}`:''}`,
+    detail:`Counted ${money(r.actualCentavos)} vs expected ${money(r.expectedCentavos)} (${variance===0?'Balanced':money(variance)})${note?` · ${note}`:''}`,
     href:'#/owner/approvals',
     ctaLabel:'Review shift',
     tone:variance!==0?'danger':'warn',
@@ -65,7 +79,7 @@ export function NotificationCenter(c:Context){
     id:'void-'+str(r.saleId),
     category:'Order void',
     title:`Cancel order ${shortCode(r.saleId)}`,
-    detail:`${str(r.cashierName)||'Cashier'} · ${str(r.description)||'Order'} · ${money(r.totalCentavos)}`,
+    detail:`${textOf(r.cashierName,'Cashier')} · ${textOf(r.description,'Order')} · ${money(r.totalCentavos)}`,
     href:'#/owner/approvals',
     ctaLabel:'Approve / Review',
     tone:'warn',
@@ -77,8 +91,8 @@ export function NotificationCenter(c:Context){
    list.push({
     id:'ev-'+str(r.tenderId||r.saleId),
     category:'Payment proof',
-    title:`Verify ${str(r.channel)||'digital'} payment (${money(r.amountCentavos)})`,
-    detail:`Order ${shortCode(r.saleId)} · Ref ${str(r.evidenceReference)||'pending'}`,
+    title:`Verify ${textOf(r.channel,'digital')} payment (${money(r.amountCentavos)})`,
+    detail:`Order ${shortCode(r.saleId)} · Ref ${textOf(r.evidenceReference,'pending')}`,
     href:'#/owner/approvals',
     ctaLabel:'Verify proof',
     tone:'warn',
@@ -92,7 +106,7 @@ export function NotificationCenter(c:Context){
     id:'drawer-'+str(op.operationId||r.shiftId),
     category:'Drawer move',
     title:`Pending ${humanStatus(op.kind)} (${money(op.amountCentavos)})`,
-    detail:`${str(r.cashierName)||'Cashier'} · Shift ${shortCode(r.shiftId)}`,
+    detail:`${textOf(r.cashierName,'Cashier')} · Shift ${shortCode(r.shiftId)}`,
     href:'#/owner/approvals',
     ctaLabel:'Open approvals',
     tone:'warn',
@@ -100,10 +114,10 @@ export function NotificationCenter(c:Context){
    });
   }
 
-  for(const r of (expenseReqs.data??[]).filter(x=>['Pending','ApprovalStale'].includes(str(x.state)))){
-   const desc=typeof r.description==='string'&&r.description.trim()?r.description.trim():'Petty cash expense';
-   const cat=typeof r.category==='string'&&r.category.trim()?r.category.trim():'';
-   const ref=typeof r.evidenceReference==='string'&&r.evidenceReference.trim()?r.evidenceReference.trim():'';
+  for(const r of (expenseReqs.data??[]).filter(x=>['Pending','ApprovalStale'].includes(str(x.state))&&x.requestedBy!==c.actor)){
+   const desc=textOf(r.description,'Petty cash expense');
+   const cat=textOf(r.category,'');
+   const ref=textOf(r.evidenceReference,'');
    list.push({
     id:'exp-'+str(r.requestId),
     category:'Petty cash',
@@ -129,20 +143,24 @@ export function NotificationCenter(c:Context){
    });
   }
 
-  for(const r of stockOps.data??[]){
+  for(const r of (stockOps.data??[]).filter(x=>str(x.state)==='pending')){
+   const cmd=(r.command&&typeof r.command==='object'?r.command:{}) as Row;
+   const reqId=cmd.requestId??r.requestId;
+   const kind=textOf(cmd.kind,'adjustment');
+   const detail=textOf(cmd.reason,'Inventory adjustment awaiting finance sign-off');
    list.push({
-    id:'stockop-'+str(r.requestId),
+    id:'stockop-'+str(reqId),
     category:'Stock approval',
-    title:`Pending stock ${humanStatus(r.kind)}`,
-    detail:`${str(r.reason)||'Inventory adjustment awaiting finance sign-off'}`,
-    href:'#/erp/adjustments',
-    ctaLabel:'Open stock ops',
+    title:`Pending stock ${humanStatus(kind)} (${shortCode(reqId)})`,
+    detail,
+    href:kind==='count'?'#/erp/counts':'#/erp/adjustments',
+    ctaLabel:kind==='count'?'Open counts':'Open adjustments',
     tone:'warn',
     urgent:true,
    });
   }
 
-  for(const r of (purchaseReqs.data??[]).filter(x=>str(x.state)==='requested')){
+  for(const r of (purchaseReqs.data??[]).filter(x=>str(x.state)==='requested'&&x.requestedBy!==c.actor)){
    list.push({
     id:'pr-'+str(r.requestId),
     category:'Purchasing',
@@ -159,8 +177,8 @@ export function NotificationCenter(c:Context){
    list.push({
     id:'popup-'+str(r.stallId),
     category:'Pop-Up live',
-    title:`Pop-Up · ${str(r.name)}`,
-    detail:`${str(r.venue)||'Active stall'} · ${str(r.stockedItemCount)} SKUs (${money(r.stockValueCentavos)}) · ${str(r.openShiftCount)} open shift`,
+    title:`Pop-Up · ${textOf(r.name,'Active stall')}`,
+    detail:`${textOf(r.venue,'Active stall')} · ${str(r.stockedItemCount)} SKUs (${money(r.stockValueCentavos)}) · ${str(r.openShiftCount)} open shift`,
     href:'#/fulfillment/popups',
     ctaLabel:'Manage stall',
     tone:'info',
@@ -169,7 +187,7 @@ export function NotificationCenter(c:Context){
   }
 
   return list;
- },[closeQueue.data,voidCandidates.data,evidenceQueue.data,drawerReview.data,expenseReqs.data,mixedReversals.data,stockOps.data,purchaseReqs.data,popupStalls.data]);
+ },[c.actor,closeQueue.data,voidCandidates.data,evidenceQueue.data,drawerReview.data,expenseReqs.data,mixedReversals.data,stockOps.data,purchaseReqs.data,popupStalls.data]);
 
  if(!hasAnyQueue)return null;
 
@@ -178,7 +196,7 @@ export function NotificationCenter(c:Context){
  const badgeCount=urgentItems.length;
 
  function jump(href:string){
-  setOpen(false);
+  closePopover(false);
   const next=href.startsWith('#')?href.slice(1):href;
   location.hash=next;
  }
@@ -186,6 +204,7 @@ export function NotificationCenter(c:Context){
  return (
   <div className="notif-wrap" ref={wrapRef}>
    <button
+    ref={toggleRef}
     type="button"
     className={'secondary compact-btn notif-toggle-btn'+(badgeCount>0?' has-alerts':'')}
     aria-label={`Notifications${badgeCount>0?` (${badgeCount} action${badgeCount===1?'':'s'} needed)`:''}`}
@@ -210,7 +229,7 @@ export function NotificationCenter(c:Context){
       </div>
       <div className="action-row" style={{gap:'6px'}}>
        <button type="button" className="secondary compact-btn" onClick={()=>c.refresh()}>Refresh</button>
-       <button type="button" className="secondary compact-btn" aria-label="Close notifications" onClick={()=>setOpen(false)}>✕</button>
+       <button type="button" className="secondary compact-btn" aria-label="Close notifications" onClick={()=>closePopover(true)}>✕</button>
       </div>
      </div>
 
@@ -256,9 +275,9 @@ export function NotificationCenter(c:Context){
      </div>
 
      <div className="notif-foot">
-      {c.grant('sales','close-review')&&<button type="button" className="secondary compact-btn" onClick={()=>jump('#/owner/approvals')}>All approvals</button>}
+      {hasSalesApprovals&&<button type="button" className="secondary compact-btn" onClick={()=>jump('#/owner/approvals')}>All approvals</button>}
       {c.grant('erp','procurement_read')&&<button type="button" className="secondary compact-btn" onClick={()=>jump('#/erp/orders')}>Purchasing</button>}
-      {(c.grant('erp','stock_read')||c.grant('sales','shift.read'))&&<button type="button" className="secondary compact-btn" onClick={()=>jump('#/fulfillment/popups')}>Pop-Up Stalls</button>}
+      {qualification&&canOpenFulfillment&&(hasStockRead||c.grant('sales','shift.read'))&&<button type="button" className="secondary compact-btn" onClick={()=>jump('#/fulfillment/popups')}>Pop-Up Stalls</button>}
      </div>
     </div>
    )}
