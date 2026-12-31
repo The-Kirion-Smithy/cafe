@@ -422,7 +422,10 @@
       "active",
       "base_unit",
       "branch_id",
+      "brand",
+      "category",
       "item_id",
+      "item_type",
       "name",
       "version"
     ],
@@ -2038,6 +2041,9 @@
     ],
     "erp_item": [
       "active",
+      "brand",
+      "category",
+      "item_type",
       "name",
       "version"
     ],

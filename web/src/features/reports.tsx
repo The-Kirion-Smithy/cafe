@@ -316,6 +316,11 @@ function LedgerReconciliation(c:Context){
       <h4 style={{margin:'0 0 6px'}}>Closed-shift cash reconciliation trend</h4>
       <Freshness q={salesReport}/>
      </div>
+    ):!salesReport.data?(
+     <div className="panel" style={{margin:0}}>
+      <h4 style={{margin:'0 0 6px'}}>Closed-shift cash reconciliation trend</h4>
+      <Loading q={salesReport}/>
+     </div>
     ):(
      <TrendBarChart
       title="Closed-shift cash reconciliation trend"

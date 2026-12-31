@@ -3920,7 +3920,7 @@
       "admitted": true,
       "feature": "sales",
       "action": "report.read",
-      "scope": "owner"
+      "scope": "named"
     },
     {
       "method": "POST",

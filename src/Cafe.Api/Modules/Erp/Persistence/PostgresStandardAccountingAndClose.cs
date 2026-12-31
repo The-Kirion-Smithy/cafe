@@ -107,14 +107,6 @@ public sealed partial class PostgresErpTransactions
                 if (existing.Count == 1)
                 {
                     codeToId[acc.Code] = existing[0];
-                    if (acc.Code == "5000-COST-OF-GOODS-SOLD" && acc.Classification == "cost_of_goods")
-                    {
-                        await s.Run("""
-                            UPDATE erp_account
-                            SET classification='cost_of_goods'
-                            WHERE branch_id=@branch AND account_id=@id AND control_mapping='cost_of_goods' AND classification='expense'
-                            """, ("id", existing[0]));
-                    }
                 }
                 else
                 {

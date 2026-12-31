@@ -1711,6 +1711,13 @@ export function Cashier(c:Context){
   if(unpaired&&posTab!=='shift-records'){
    return (
     <div className="thermal-stack">
+     <div className="lifecycle-lock-banner closed" role="status">
+      <div>
+       <strong>This browser is not paired to a counter register</strong>
+       <p className="muted" style={{margin:'4px 0 0'}}>Paste an owner-issued 5-minute pairing code above or open Terminals &amp; pairing to unlock shift custody and counter sales.</p>
+      </div>
+      <a href="#/devices" className="secondary-link-btn">Open Terminals &amp; pairing →</a>
+     </div>
      <InlineGuide
       title="How a cashier shift works"
       steps={[

@@ -202,17 +202,19 @@ export function AddProductWizard({
       const y=recipeMode==='existing'?(Number(selectedExistingRecipe?.yield)||1):(Number(inlineYield)||1);
       if(lines.length>0&&chosenLocationId&&y>0){
         let total=0;
+        let pricedLines=0;
         for(const line of lines){
           const uCost=unitCostFor(chosenLocationId,line.itemId);
           if(uCost===null){missingCost=true;continue;}
           total+=uCost*line.quantity;
+          pricedLines++;
         }
-        costCentavos=Math.round(total/y);
+        costCentavos=pricedLines>0&&!missingCost?Math.round(total/y):null;
       }
     }else if(strategy==='packaged_tracked'&&stockSel){
       const bal=stocks.find(s=>s.selection===stockSel);
       const uPer=Number(unitsPer)||1;
-      if(bal&&typeof bal.onHand==='number'&&bal.onHand>0&&typeof bal.valueCentavos==='number'&&uPer>0){
+      if(bal&&typeof bal.onHand==='number'&&bal.onHand>0&&typeof bal.valueCentavos==='number'&&bal.valueCentavos>=0&&uPer>0){
         costCentavos=Math.round((bal.valueCentavos/bal.onHand)*uPer);
       }else if(bal){missingCost=true;}
     }else if(strategy==='non_stock_service'){
