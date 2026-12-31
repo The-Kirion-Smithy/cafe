@@ -104,10 +104,16 @@ public sealed partial class PostgresErpTransactions
         var header=await s.One("SELECT "+JournalFields+" FROM erp_journal WHERE branch_id=@branch AND journal_id=@id",JournalRowFrom,("id",id));
         return new(header,await Lines(s,id));
     }
-    public Task<List<MovementRow>> MovementsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
+    public Task<List<MovementRow>> MovementsAsync(PlatformWork w,int limit,int offset,CancellationToken ct,string? direction=null)
     {
         Scope(w,"stock_read");
-        return new Sql(w,ct).Read("SELECT movement_id,location_id,item_id,event_source,subject_id,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,journal_id,reason FROM erp_stock_movement WHERE branch_id=@branch ORDER BY occurred_at DESC,movement_id LIMIT @limit OFFSET @offset",
+        var filter=direction switch{
+            null or ""=>"",
+            "inbound"=>" AND quantity_delta>0",
+            "outbound"=>" AND quantity_delta<0",
+            _=>throw new ArgumentException("Invalid movement direction filter")
+        };
+        return new Sql(w,ct).Read($"SELECT movement_id,location_id,item_id,event_source,subject_id,effect_kind,quantity_delta,reserved_delta,value_delta_centavos,resulting_version,journal_id,reason FROM erp_stock_movement WHERE branch_id=@branch{filter} ORDER BY occurred_at DESC,movement_id LIMIT @limit OFFSET @offset",
             r=>new MovementRow(r.GetGuid(0),r.GetGuid(1),r.GetGuid(2),r.GetGuid(3),r.GetGuid(4),r.GetString(5),r.GetDecimal(6),r.GetDecimal(7),r.GetInt64(8),r.GetInt64(9),NullableGuid(r,10),r.GetString(11)),Page(limit,offset));
     }
     public Task<ErpResult> CreateStockKeyAsync(PlatformWork w,CreateStockKey c,CancellationToken ct)

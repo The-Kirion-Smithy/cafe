@@ -84,8 +84,10 @@ public sealed partial class SalesTransactions
     {
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var menu=await ModifierConfiguration(s,line.VariantId);
-        Must(menu.RevisionId==line.ModifierRevisionId,"Modifier revision changed; refresh choices");
         var selections=line.Modifiers??Array.Empty<ModifierSelection>();
+        var optionalDefaultTap=line.ModifierRevisionId is null&&selections.Count==0&&menu.Groups.All(g=>g.Minimum==0);
+        if(!optionalDefaultTap)
+            Must(menu.RevisionId==line.ModifierRevisionId,"Modifier revision changed; refresh choices");
         if(selections.Count>20||selections.Any(x=>x is null||x.OptionIds is null)||selections.Select(x=>x.GroupId).Distinct().Count()!=selections.Count)throw new ArgumentException("Distinct modifier groups required");
         Must(selections.All(x=>menu.Groups.Any(g=>g.GroupId==x.GroupId)),"Unknown modifier group");
         var frozen=new List<FrozenModifier>();var components=new List<Component>();long unit=0;

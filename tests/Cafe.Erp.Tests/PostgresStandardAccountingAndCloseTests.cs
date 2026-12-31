@@ -120,5 +120,34 @@ public sealed partial class PostgresErpTests
 
         await Assert.ThrowsAsync<ArgumentException>(() => f.Tx("erp", (w, t) => f.Service.SaveItemAsync(w, new(Id(), Id(), "Bad Type Item", "each", true, null, "Misc", "invalid_kind", null), t), "stock_setup"));
     }
+
+    [Fact]
+    public async Task Movements_direction_filter_and_revoked_approver_session_reports_approval_stale()
+    {
+        await using var f = await Fixture.Create();
+        await f.Run("INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version) VALUES(@b,@i,'Milk','ml',true,0); INSERT INTO erp_location(branch_id,location_id,name,active,version) VALUES(@b,@l,'Pantry',true,0)", ("i", f.Key.ItemId), ("l", f.Key.LocationId));
+        await f.Run("INSERT INTO erp_posting_map(branch_id,posting_type,debit_account_id,credit_account_id,policy_approved) VALUES(@b,'stock_waste',@d,@c,true)", ("d", f.Cogs), ("c", f.Inventory));
+        await f.Receive(new(Id(), f.Key, 1000, 10000, 0, Day));
+
+        var reqId = Id();
+        var approvalId = Id();
+        var cmd = new StockOperation(Id(), reqId, approvalId, "waste", f.Key, 1, 50, null, null, null, Day, "Spilled milk");
+        await f.Tx("erp", (w, t) => f.Service.RequestStockOperationAsync(w, new(Id(), cmd), t), "stock_manage");
+        await f.Tx("erp", (w, t) => f.Service.ApproveStockOperationAsync(w, new(Id(), f.Actor, cmd), t), "approve_finance", f.ManagerSession);
+
+        var activeRows = await f.Tx("erp", (w, t) => f.Service.StockOperationsAsync(w, 20, 0, false, t), "stock_manage");
+        Assert.Equal("approved", Assert.Single(activeRows, r => r.Command.RequestId == reqId).State);
+
+        // Revoking the approver session immediately surfaces approval_stale instead of stale approved
+        await f.Run("UPDATE sessions SET \"Revoked\"=true WHERE \"Id\"=@id", ("id", f.ManagerSession));
+        var staleRows = await f.Tx("erp", (w, t) => f.Service.StockOperationsAsync(w, 20, 0, false, t), "stock_manage");
+        Assert.Equal("approval_stale", Assert.Single(staleRows, r => r.Command.RequestId == reqId).State);
+
+        // Direction filter returns inbound receipts cleanly and rejects unknown directions
+        var inbound = await f.Tx("erp", (w, t) => f.Service.MovementsAsync(w, 20, 0, t, "inbound"), "stock_read");
+        Assert.NotEmpty(inbound);
+        Assert.All(inbound, m => Assert.True(m.QuantityDelta > 0));
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Tx("erp", (w, t) => f.Service.MovementsAsync(w, 20, 0, t, "invalid"), "stock_read"));
+    }
 }
 #endif

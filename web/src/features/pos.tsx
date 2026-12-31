@@ -191,7 +191,7 @@ export function Cashier(c:Context){
    const sid=str(r.saleId);
    if(!seenReadyRef.current.has(sid)){
     seenReadyRef.current.add(sid);
-    fresh.push({saleId:sid,description:str(r.description),readyAt:r.readyAt});
+    fresh.push({saleId:sid,description:summarizeOrderItems(r),readyAt:r.readyAt});
    }
   }
   if(fresh.length>0)setReadyAlerts(prev=>[...prev,...fresh]);
@@ -456,6 +456,15 @@ export function Cashier(c:Context){
 
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);
+ const selectedDiscountRule=selectedDiscount?activeDiscounts.find(d=>str(d.ruleId)===selectedDiscount):undefined;
+ const discountPreviewCentavos=estimate!==null&&selectedDiscountRule
+  ?(typeof selectedDiscountRule.percentageBps==='number'&&selectedDiscountRule.percentageBps>0
+   ?Math.round(estimate*selectedDiscountRule.percentageBps/10000)
+   :typeof selectedDiscountRule.fixedCentavos==='number'&&selectedDiscountRule.fixedCentavos>0
+    ?Math.min(estimate,selectedDiscountRule.fixedCentavos)
+    :0)
+  :0;
+ const netEstimate=estimate!==null?Math.max(0,estimate-discountPreviewCentavos):null;
  const totalCartQty=cart.reduce((sum,l)=>sum+l.quantity,0);
  const floatCents=tryCents(float),countCents=tryCents(count),receivedCents=tryCents(received),electronicCents=tryCents(tenderAmount);
  const changePreview=receivedCents!==null&&remaining!==null&&receivedCents>=remaining?receivedCents-remaining:null;
@@ -505,7 +514,7 @@ export function Cashier(c:Context){
   !c.grant('sales','fulfill')?'Order is Ready, but your role lacks permission to hand off prepared orders. Ask an administrator to update role permissions in Users & roles.':
   '';
  const activeRegister=s?registers.data?.find(r=>r.drawerId===s.drawerId):undefined;
- const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):lifecycleCustody?.registerLabel??'Register '+str(s.drawerId).slice(0,8)):'';
+ const activeRegisterLabel=s?(activeRegister?registerName(activeRegister):lifecycleCustody?.registerLabel??'Counter register'):'';
  const shiftGuidance=
   lifecycleSnapshot.currentState==='CLOSED'?'Register is locked. Complete the Open Shift workflow with your verified opening float to unlock counter sales.':
   lifecycleSnapshot.currentState==='ACTIVE'?'Counter unlocked. Take orders, pause the drawer for breaks, or start guided closeout when ending your shift.':
@@ -1015,7 +1024,7 @@ export function Cashier(c:Context){
     {item&&(
      <div className="form-stack" style={{marginTop:0}}>
       <ModifierFields selection={modifierSelection}/>
-      <Input label="Quantity" value={qty} set={setQty} inputMode="numeric"/>
+      <Input label="Quantity" type="number" value={qty} set={setQty} inputMode="numeric"/>
       <div className="action-row">
        <Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={()=>{applySelectedWithModifiers();setModifierDrawerOpen(false);}}>Apply options to cart</Btn>
        <button type="button" className="secondary" onClick={()=>setModifierDrawerOpen(false)}>Cancel</button>
@@ -1337,8 +1346,8 @@ export function Cashier(c:Context){
       ))}
      </div>
      <div className="pos-total-box">
-      <span>Estimated total ({totalCartQty} {totalCartQty===1?'item':'items'})</span>
-      <strong>{money(estimate)}</strong>
+      <span>Estimated total ({totalCartQty} {totalCartQty===1?'item':'items'}{discountPreviewCentavos>0?` · −${money(discountPreviewCentavos)} discount`:''})</span>
+      <strong>{money(netEstimate)}</strong>
      </div>
      {activeDiscounts.length>0&&canCart&&(
       <label>Discount (optional)
@@ -1391,7 +1400,7 @@ export function Cashier(c:Context){
        }
       }}
      >
-      Confirm order{estimate?` · ${money(estimate)}`:''}
+      Confirm order{netEstimate!==null?` · ${money(netEstimate)}`:''}
      </Btn>
      <div className="action-row">
       {qualification&&canCart&&<button type="button" className="secondary compact-btn" style={{flex:1}} disabled={c.busy} onClick={()=>setParkOpen(v=>!v)}>{parkOpen?'Hide park':'Park order'}</button>}
@@ -1404,13 +1413,13 @@ export function Cashier(c:Context){
         <label>Channel<select aria-label="Park channel" value={parkCh} onChange={e=>setParkCh(e.target.value)}><option value="DineIn">Dine-in</option><option value="Counter">Counter</option><option value="Takeout">Takeout</option></select></label>
         <Input label="Table (optional)" value={parkTable} set={setParkTable}/>
         <Input label="Notes (optional)" value={parkNotes} set={setParkNotes}/>
-        <Btn disabled={c.busy||!cart.length} onClick={()=>{c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:parkCh,tableLabel:parkTable.trim()||null,notes:parkNotes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}));setParkOpen(false);}}>Save parked draft</Btn>
+        <Btn disabled={c.busy||!cart.length} onClick={()=>{c.run(()=>erp('order-draft-park',{draftId:uid(),expectedVersion:null,channel:parkCh,tableLabel:parkTable.trim()||null,notes:parkNotes.trim()||null,lines:cart.map(({variantId,revision,quantity,modifierRevisionId,modifiers})=>({variantId,revision,quantity,...(modifierRevisionId?{modifierRevisionId,modifiers}:{})}))}),{title:'Order parked',onSuccess:()=>{setParkTable('');setParkNotes('');setParkOpen(false);}});}}>Save parked draft</Btn>
        </div>
       </div>
      )}
      {c.grant('sales','confirm-delivery')&&(
-      <details className="form-stack">
-       <summary><strong>Delivery checkout (optional)</strong></summary>
+      <details className="form-stack" style={{marginTop:'6px',padding:'10px 12px',border:'1px solid var(--border)',borderRadius:'10px',background:'var(--bg-subtle, #f8f7f4)'}}>
+       <summary style={{cursor:'pointer'}}><strong>Delivery order &amp; rider dispatch (optional)</strong></summary>
        <p className="muted">Server freezes the selected published delivery fee with the cart.</p>
        {deliveryRates.data?<Pick label="Delivery rate" rows={deliveryRates.data.filter(r=>r.enabled===true)} field="revisionId" display={r=>str(r.description)+' · '+money(r.feeCentavos)} value={deliveryRate} set={setDeliveryRate}/>:<Loading q={deliveryRates}/>}
        <Input label="Delivery recipient" value={recipient} set={setRecipient}/>
@@ -1713,7 +1722,7 @@ export function Cashier(c:Context){
     <div className="thermal-stack">
      <div className="lifecycle-lock-banner closed" role="status">
       <div>
-       <strong>This browser is not paired to a counter register</strong>
+       <strong>Counter pairing required — This browser is not paired to a counter register</strong>
        <p className="muted" style={{margin:'4px 0 0'}}>Paste an owner-issued 5-minute pairing code above or open Terminals &amp; pairing to unlock shift custody and counter sales.</p>
       </div>
       <a href="#/devices" className="secondary-link-btn">Open Terminals &amp; pairing →</a>
@@ -1721,9 +1730,9 @@ export function Cashier(c:Context){
      <InlineGuide
       title="How a cashier shift works"
       steps={[
-       '1. Pair browser: Paste a 5-minute pairing code from your Owner or Manager above to link this browser to a cash register.',
-       '2. Open shift: Count your starting cash float and unlock the counter.',
-       '3. Serve & blind close: Ring orders, hand off ready drinks, and count physical cash before seeing expected cash.',
+       'Pair browser: Paste a 5-minute pairing code from your Owner or Manager above to link this browser to a cash register.',
+       'Open shift: Count your starting cash float and unlock the counter.',
+       'Serve & blind close: Ring orders, hand off ready drinks, and count physical cash before seeing expected cash.',
       ]}
       nextLinks={[
        {label:'Open Terminals & pairing',href:'#/devices'},
@@ -1816,33 +1825,27 @@ export function Cashier(c:Context){
      </div>
     </div>
    )}
-   <div className={'pos-shift-bar'+(unpaired||lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
+   {!unpaired&&<div className={'pos-shift-bar'+(lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
     <div>
-     <strong>{unpaired?'Counter pairing required':s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
-     <span className="muted">{unpaired?' · Pair this browser to unlock shifts & counter sales':lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
+     <strong>{s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
+     <span className="muted">{lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
     </div>
     <div className="lifecycle-shift-actions">
-     {unpaired?(
-      <a href="#/devices" className="primary-link-btn compact-btn">Pair terminal →</a>
-     ):(
-      <>
-       {lifecycleSnapshot.currentState==='CLOSED'&&posTab!=='sell'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
-       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
-        <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>
-       )}
-       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
-        <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>Close Shift…</button>
-       )}
-       {lifecycleSnapshot.currentState==='PAUSED'&&canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
-        <Btn className="primary compact-btn" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>Resume Shift</Btn>
-       )}
-       {closeStep!=='NONE'&&posTab!=='sell'&&posTab!=='shift'&&(
-        <button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Continue Closeout</button>
-       )}
-      </>
+     {lifecycleSnapshot.currentState==='CLOSED'&&posTab!=='sell'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
+     {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
+      <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>
+     )}
+     {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
+      <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>Close Shift…</button>
+     )}
+     {lifecycleSnapshot.currentState==='PAUSED'&&canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
+      <Btn className="primary compact-btn" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>Resume Shift</Btn>
+     )}
+     {closeStep!=='NONE'&&posTab!=='sell'&&posTab!=='shift'&&(
+      <button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Continue Closeout</button>
      )}
     </div>
-   </div>
+   </div>}
    <Subnav categories={posCategories} activeId={posTab} baseRoute="pos" onSelect={setPosTab} ariaLabel="Point of sale sections"/>
    {renderPosDest()}
 

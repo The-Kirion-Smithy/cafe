@@ -76,7 +76,7 @@ export function Subnav({
           ref={tabListRef}
           className="ws-tablist"
           role="tablist"
-          aria-label={`${ariaLabel} sections`}
+          aria-label={ariaLabel.toLowerCase().endsWith('sections')?ariaLabel:`${ariaLabel} sections`}
           onKeyDown={onTabKeyDown}
         >
           {categories.map(cat=>{
