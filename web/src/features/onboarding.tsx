@@ -136,7 +136,7 @@ export function OnboardingWorkspace(c:Context){
       {id:2,title:'Staff & roles',done:staffReady,detail:staffCount!==null&&staffCount>1?`${staffCount} named staff accounts`:staffReady?'Named staff configured':'Add Cashier & Kitchen accounts'},
       {id:3,title:'Register & float',done:regReady&&floatReady,detail:`Register ${regReady?'✓':'pending'} · Opening float ${floatReady?'✓':'pending'}`},
       {id:4,title:'Bookkeeping & month',done:accountingReady,detail:accountingReady?'Bookkeeping & month open':'Turn on bookkeeping & month'},
-      {id:5,title:'Storage & items',done:locsReady&&itemsReady,detail:`${activeLocations.length} areas · ${activeItems.length} ingredients`},
+      {id:5,title:'Storage & items',done:locsReady&&itemsReady,detail:`${activeLocations.length} ${activeLocations.length===1?'area':'areas'} · ${activeItems.length} ${activeItems.length===1?'ingredient':'ingredients'}`},
       {id:6,title:'Opening stock',done:stockReady,detail:`${(stock.data??[]).filter(s=>typeof s.onHand==='number'&&s.onHand>0).length} stocked balances`},
       {id:7,title:'Menu & launch',done:menuReady&&coreReady,detail:coreReady?'Ready for first sale':'Publish items & launch'},
     ];

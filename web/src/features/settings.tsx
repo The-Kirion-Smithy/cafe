@@ -17,6 +17,18 @@ function formatPolicyJson(jsonStr:unknown):string{
  return p.raw;
 }
 
+const OPENING_MODE_LABELS:Record<string,string>={
+ FixedFloat:'Fixed float',
+ PriorShiftTransfer:'Prior shift transfer',
+ Hybrid:'Fixed float or prior transfer',
+};
+const CLOSING_MODE_LABELS:Record<string,string>={
+ FullTurnover:'Full turnover',
+ RetainedFloat:'Retained float',
+ NextShiftTransfer:'Next-shift handover',
+ TreasuryDeposit:'Treasury deposit',
+};
+
 const OPERATIONAL_POLICIES:{key:string;label:string;unit:string;description:string;kind:'number'|'bool';min?:number;max?:number}[]=[
  {key:'kitchen_prep_warning_minutes',label:'Kitchen prep warning threshold',unit:'minutes',description:'Flags tickets waiting longer than this threshold on the Kitchen Board.',kind:'number',min:1,max:120},
  {key:'booking_default_deposit_percent',label:'Default booking deposit',unit:'%',description:'Suggested advance deposit percentage for new catering or event bookings.',kind:'number',min:0,max:100},
@@ -650,8 +662,8 @@ export function SettingsWorkspace(c:Context){
           <div>
            <h3>Active opening float policies</h3>
            <Table
-            rows={(openingFloatPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId})}))}
-            cols={[['reg','Register'],['fundingMode','Mode'],['amountCentavos','Float',true],['enabled','Active']]}
+            rows={(openingFloatPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId}),modeLabel:OPENING_MODE_LABELS[str(r.fundingMode)]??humanActionName(r.fundingMode)}))}
+            cols={[['reg','Register'],['modeLabel','Mode'],['amountCentavos','Float',true],['enabled','Active']]}
            />
           </div>
          )}
@@ -659,8 +671,8 @@ export function SettingsWorkspace(c:Context){
           <div>
            <h3>Active closing cash policies</h3>
            <Table
-            rows={(closingDispPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId})}))}
-            cols={[['reg','Register'],['mode','Mode'],['retainedFloatCentavos','Retained',true],['enabled','Active']]}
+            rows={(closingDispPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId}),modeLabel:CLOSING_MODE_LABELS[str(r.mode)]??humanActionName(r.mode)}))}
+            cols={[['reg','Register'],['modeLabel','Mode'],['retainedFloatCentavos','Retained',true],['enabled','Active']]}
            />
           </div>
          )}

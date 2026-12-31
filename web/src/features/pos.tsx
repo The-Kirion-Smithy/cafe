@@ -437,13 +437,14 @@ export function Cashier(c:Context){
   const target=`#/pos/${next}`;
   if(window.location.hash!==target)window.location.hash=target;
  };
- // Keep Counter handoff & order state live with Kitchen Board updates without manual reload.
+ // Keep Counter handoff & order state live with Kitchen Board updates without manual reload (skip while unpaired).
  useEffect(()=>{
+  if(unpaired)return;
   const timer=window.setInterval(()=>{
    if(!document.hidden&&!c.busy&&(posTab==='handoff'||c.subRoute==='handoff'))c.refresh();
   },6000);
   return()=>window.clearInterval(timer);
- },[c.busy,c.refresh,c.subRoute,posTab]);
+ },[c.busy,c.refresh,c.subRoute,posTab,unpaired]);
  // Recovery has already persisted the cart. A receipt only refreshes this view.
  useEffect(()=>{
   if(c.last?.result.state!=='Resumed')return;
@@ -1709,15 +1710,20 @@ export function Cashier(c:Context){
  function renderPosDest(){
   if(unpaired&&posTab!=='shift-records'){
    return (
-    <Panel title="Counter terminal pairing required">
-     <EmptyState
-      title="This browser is not paired to a counter register"
-      message="Paste an owner-issued 5-minute pairing code in the banner above, or open Terminals & pairing to bind this browser to a cash register before opening shifts or viewing live counter orders."
+    <div className="thermal-stack">
+     <InlineGuide
+      title="How a cashier shift works"
+      steps={[
+       '1. Pair browser: Paste a 5-minute pairing code from your Owner or Manager above to link this browser to a cash register.',
+       '2. Open shift: Count your starting cash float and unlock the counter.',
+       '3. Serve & blind close: Ring orders, hand off ready drinks, and count physical cash before seeing expected cash.',
+      ]}
+      nextLinks={[
+       {label:'Open Terminals & pairing',href:'#/devices'},
+       {label:'Kitchen board',href:'#/kitchen'},
+      ]}
      />
-     <div className="action-row" style={{marginTop:'12px'}}>
-      <a href="#/devices" className="primary-link-btn">Open Terminals &amp; pairing →</a>
-     </div>
-    </Panel>
+    </div>
    );
   }
   switch(posTab){

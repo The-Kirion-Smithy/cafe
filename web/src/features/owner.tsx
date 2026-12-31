@@ -563,6 +563,7 @@ export function Owner(c:Context){
       subtitle="Select a pending record to inspect server-verified facts and record an independent decision."
       action={
        <div className="action-row">
+        {qualification&&<button type="button" className="secondary compact-btn" onClick={()=>selectDest('expenses')}>Expense policies →</button>}
         {c.grant('erp','procurement_read')&&<a className="secondary-link-btn compact-btn" href="#/erp/orders">Purchase approvals</a>}
         {c.grant('erp','stock_read')&&<a className="secondary-link-btn compact-btn" href="#/erp/adjustments">Stock approvals</a>}
         {c.grant('people','attendance.approve')&&<a className="secondary-link-btn compact-btn" href="#/people/branch-time">Attendance approvals</a>}
@@ -614,11 +615,6 @@ export function Owner(c:Context){
         <button type="button" className={'inbox-filter-btn'+(effectiveInboxFilter==='expenses'?' active':'')} onClick={()=>{setInboxFilter('expenses');if(activeDest!=='approvals')selectDest('approvals');}}>
          <span>Petty cash</span>
          {pendingExpenses.length>0&&<span className="ws-tab-badge">{pendingExpenses.length}</span>}
-        </button>
-       )}
-       {qualification&&(
-        <button type="button" className="inbox-filter-btn" onClick={()=>selectDest('expenses')}>
-         <span>Expense policies →</span>
         </button>
        )}
        {financeCustody&&(

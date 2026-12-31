@@ -20,7 +20,7 @@ export const GOVERNANCE_SPECS:Spec[]=[
 ];
 export function policyValue(field:Field,value:string|boolean):unknown{
  if(field.type==='boolean')return value===true;
- const text=String(value).trim();if(!text){if(field.optional)return null;throw Error('Enter '+field.label.toLowerCase()+'.');}
+ const text=String(value).trim();if(!text){if(field.optional)return null;throw Error('Enter '+field.label.toLowerCase().replace(/\(php/g,'(PHP')+'.');}
  if(field.type==='money')return cents(text);
  if(field.type==='percent'){if(!/^\d{1,3}(?:\.\d{1,2})?$/.test(text))throw Error('Enter a percentage between 0 and '+(field.max??100)+' for '+field.label.toLowerCase()+'.');const pct=Number(text);if(!Number.isFinite(pct)||pct<(field.min??0)||pct>(field.max??100))throw Error('Percentage must be between '+(field.min??0)+'% and '+(field.max??100)+'%.');return Math.round(pct*100);}
  if(field.type==='integer'){if(!/^\d+$/.test(text))throw Error('Enter a whole nonnegative number for '+field.label.toLowerCase()+'.');const n=Number(text);if(!Number.isSafeInteger(n)||n<(field.min??0)||n>(field.max??Number.MAX_SAFE_INTEGER))throw Error('Review the allowed range for '+field.label.toLowerCase()+'.');return n;}

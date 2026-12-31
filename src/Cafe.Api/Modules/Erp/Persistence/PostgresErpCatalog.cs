@@ -172,8 +172,8 @@ public sealed partial class PostgresErpTransactions
     public Task<List<ItemRow>> ItemsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"stock_read");
-        return new Sql(w,ct).Read("SELECT item_id,name,base_unit,active,version FROM erp_item WHERE branch_id=@branch ORDER BY name,item_id LIMIT @limit OFFSET @offset",
-            r=>new ItemRow(r.GetGuid(0),r.GetString(1),r.GetString(2),r.GetBoolean(3),r.GetInt64(4)),Page(limit,offset));
+        return new Sql(w,ct).Read("SELECT item_id,name,base_unit,active,version,category,item_type,brand FROM erp_item WHERE branch_id=@branch ORDER BY name,item_id LIMIT @limit OFFSET @offset",
+            r=>new ItemRow(r.GetGuid(0),r.GetString(1),r.GetString(2),r.GetBoolean(3),r.GetInt64(4),r.IsDBNull(5)?null:r.GetString(5),r.GetString(6),r.IsDBNull(7)?null:r.GetString(7)),Page(limit,offset));
     }
     private static async Task ActiveKey(Sql s,StockKey key)
     {
@@ -201,16 +201,22 @@ public sealed partial class PostgresErpTransactions
     {
         Scope(w,"stock_setup");Required(c.ItemId);
         if(c.ExpectedVersion is long v)Version(v);
-        c=c with{Name=Label(c.Name),BaseUnit=Label(c.BaseUnit).ToLowerInvariant()};
+        var category=string.IsNullOrWhiteSpace(c.Category)?null:c.Category.Trim();
+        if(category is not null && category.Length>80)throw new ArgumentException("Item category must be 80 characters or fewer");
+        var brand=string.IsNullOrWhiteSpace(c.Brand)?null:c.Brand.Trim();
+        if(brand is not null && brand.Length>80)throw new ArgumentException("Item brand must be 80 characters or fewer");
+        var itemType=string.IsNullOrWhiteSpace(c.ItemType)?"ingredient":c.ItemType.Trim().ToLowerInvariant();
+        if(itemType is not ("ingredient" or "packaged_retail" or "packaging" or "supply"))throw new ArgumentException("Item type must be ingredient, packaged_retail, packaging or supply");
+        c=c with{Name=Label(c.Name),BaseUnit=Label(c.BaseUnit).ToLowerInvariant(),Category=category,ItemType=itemType,Brand=brand};
         if(c.BaseUnit is not ("g" or "ml" or "each"))throw new ArgumentException("Stock base unit must be g, ml or each");
         return Execute(w,"proc_item_save",c.SourceId,c,async s=>{
             if(c.ExpectedVersion is null)
-                await s.Changed("INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version) VALUES(@branch,@id,@name,@unit,@active,0)",("id",c.ItemId),("name",c.Name),("unit",c.BaseUnit),("active",c.Active));
+                await s.Changed("INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version,category,item_type,brand) VALUES(@branch,@id,@name,@unit,@active,0,@category,@itemType,@brand)",("id",c.ItemId),("name",c.Name),("unit",c.BaseUnit),("active",c.Active),("category",(object?)c.Category??DBNull.Value),("itemType",c.ItemType!),("brand",(object?)c.Brand??DBNull.Value));
             else
             {
                 if(!c.Active && await s.One("SELECT EXISTS(SELECT 1 FROM erp_stock_balance WHERE branch_id=@branch AND item_id=@id AND (quantity<>0 OR value_centavos<>0) UNION ALL SELECT 1 FROM sales_catalog WHERE branch_id=@branch AND item_id=@id AND enabled)",r=>r.GetBoolean(0),("id",c.ItemId)))
                     throw new InvalidOperationException("Item has stock or an enabled menu variant");
-                await s.Changed("UPDATE erp_item SET name=@name,active=@active,version=version+1 WHERE branch_id=@branch AND item_id=@id AND base_unit=@unit AND version=@version",("id",c.ItemId),("name",c.Name),("active",c.Active),("unit",c.BaseUnit),("version",c.ExpectedVersion));
+                await s.Changed("UPDATE erp_item SET name=@name,active=@active,category=@category,item_type=@itemType,brand=@brand,version=version+1 WHERE branch_id=@branch AND item_id=@id AND base_unit=@unit AND version=@version",("id",c.ItemId),("name",c.Name),("active",c.Active),("category",(object?)c.Category??DBNull.Value),("itemType",c.ItemType!),("brand",(object?)c.Brand??DBNull.Value),("unit",c.BaseUnit),("version",c.ExpectedVersion));
             }
             return Document();
         },ct);

@@ -51,7 +51,7 @@ public sealed partial class PostgresErpTransactions
         new("2100-BOOKING-DEPOSITS", "liability", "booking_deposits"),
         new("2150-CUSTOMER-ADVANCES", "liability", "customer_advances"),
         new("4000-SALES-TENDER-CONTROL", "income", "sales_revenue"),
-        new("5000-COST-OF-GOODS-SOLD", "expense", "cost_of_goods"),
+        new("5000-COST-OF-GOODS-SOLD", "cost_of_goods", "cost_of_goods"),
         new("6010-CASH-EXPENSES", "expense", "cash_expenses"),
         new("6020-MERCHANT-FEES", "expense", "merchant_fees"),
         new("6030-STOCK-LOSS-WASTE", "expense", "stock_loss_waste"),
@@ -107,6 +107,14 @@ public sealed partial class PostgresErpTransactions
                 if (existing.Count == 1)
                 {
                     codeToId[acc.Code] = existing[0];
+                    if (acc.Code == "5000-COST-OF-GOODS-SOLD" && acc.Classification == "cost_of_goods")
+                    {
+                        await s.Run("""
+                            UPDATE erp_account
+                            SET classification='cost_of_goods'
+                            WHERE branch_id=@branch AND account_id=@id AND control_mapping='cost_of_goods' AND classification='expense'
+                            """, ("id", existing[0]));
+                    }
                 }
                 else
                 {

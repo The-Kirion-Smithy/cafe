@@ -11,6 +11,12 @@ import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loa
 import type {Context} from '../qualification-shared';
 
 const CATEGORIES=['Espresso & Coffee','Non-Coffee & Tea','Pastries & Bakery','Food & Sandwiches','Beans & Merchandise','Services'];
+const PRODUCT_TEMPLATES:{label:string;strategy:StockStrategyMode;category:string;station:string;size:string}[]=[
+  {label:'Iced drink',strategy:'recipe_driven',category:'Espresso & Coffee',station:'BAR',size:'16oz Iced'},
+  {label:'Hot coffee / tea',strategy:'recipe_driven',category:'Espresso & Coffee',station:'BAR',size:'12oz Hot'},
+  {label:'Pastry / food',strategy:'packaged_tracked',category:'Pastries & Bakery',station:'PASTRY',size:'1 pc'},
+  {label:'Bottled / retail',strategy:'packaged_tracked',category:'Beans & Merchandise',station:'EXPO',size:'1 bottle'},
+];
 const STATIONS=[
   {id:'BAR',label:'Bar (Espresso / Cold Bar)'},
   {id:'HOT_KITCHEN',label:'Hot Kitchen (Hot Food)'},
@@ -173,8 +179,49 @@ export function AddProductWizard({
 
   const itemLabel=(itemId:string)=>{
     const found=items.find(x=>str(x.itemId)===itemId);
-    return found?`${str(found.name)} (${str(found.baseUnit)})`:itemId;
+    if(!found)return itemId;
+    const brand=typeof found.brand==='string'&&found.brand.trim()?` · ${found.brand.trim()}`:'';
+    return `${str(found.name)}${brand} (${str(found.baseUnit)})`;
   };
+
+  // Live estimated ingredient/stock cost & gross margin calculator (estimate only; actual COGS uses server FIFO/moving average on checkout)
+  const costEstimate=useMemo(()=>{
+    let sellCents:number|null=null;
+    try{sellCents=pricePhp.trim()?cents(pricePhp.trim()):null;}catch{sellCents=null;}
+    const unitCostFor=(locId:string,itemId:string)=>{
+      const bal=stocks.find(s=>str(s.locationId)===locId&&str(s.itemId)===itemId);
+      if(!bal||typeof bal.onHand!=='number'||bal.onHand<=0||typeof bal.valueCentavos!=='number'||bal.valueCentavos<0)return null;
+      return bal.valueCentavos/bal.onHand;
+    };
+    let costCentavos:number|null=null;
+    let missingCost=false;
+    if(strategy==='recipe_driven'){
+      const lines=recipeMode==='existing'
+        ?(Array.isArray(selectedExistingRecipe?.ingredients)?(selectedExistingRecipe.ingredients as Row[]).map(x=>({itemId:str(x.itemId),quantity:Number(x.quantity)||0})):[])
+        :inlineLines;
+      const y=recipeMode==='existing'?(Number(selectedExistingRecipe?.yield)||1):(Number(inlineYield)||1);
+      if(lines.length>0&&chosenLocationId&&y>0){
+        let total=0;
+        for(const line of lines){
+          const uCost=unitCostFor(chosenLocationId,line.itemId);
+          if(uCost===null){missingCost=true;continue;}
+          total+=uCost*line.quantity;
+        }
+        costCentavos=Math.round(total/y);
+      }
+    }else if(strategy==='packaged_tracked'&&stockSel){
+      const bal=stocks.find(s=>s.selection===stockSel);
+      const uPer=Number(unitsPer)||1;
+      if(bal&&typeof bal.onHand==='number'&&bal.onHand>0&&typeof bal.valueCentavos==='number'&&uPer>0){
+        costCentavos=Math.round((bal.valueCentavos/bal.onHand)*uPer);
+      }else if(bal){missingCost=true;}
+    }else if(strategy==='non_stock_service'){
+      costCentavos=0;
+    }
+    const marginCentavos=sellCents!==null&&costCentavos!==null?sellCents-costCentavos:null;
+    const marginPct=sellCents&&sellCents>0&&marginCentavos!==null?(marginCentavos/sellCents)*100:null;
+    return{sellCents,costCentavos,marginCentavos,marginPct,missingCost};
+  },[strategy,recipeMode,selectedExistingRecipe,inlineLines,inlineYield,chosenLocationId,stockSel,unitsPer,pricePhp,stocks]);
 
   function resetDraft(){
     setProgress(null);
@@ -488,6 +535,31 @@ export function AddProductWizard({
         {err&&<div role="alert" className="notice" style={{marginBottom:0}}><strong>Unable to complete publish</strong><span>{err}</span></div>}
         {statusMsg&&<div role="status" className="notice" style={{marginBottom:0,background:'var(--ok-bg)',color:'var(--ok-ink)',borderColor:'#93bda6'}}>{statusMsg}</div>}
 
+        {!progress&&(
+          <div>
+            <small className="muted" style={{display:'block',marginBottom:'6px'}}>Quick café templates (pre-fills type, category, kitchen station &amp; size):</small>
+            <div className="action-row" style={{gap:'6px'}}>
+              {PRODUCT_TEMPLATES.map(tpl=>(
+                <button
+                  key={tpl.label}
+                  type="button"
+                  disabled={busy}
+                  className="secondary compact-btn"
+                  onClick={()=>{
+                    setStrategy(tpl.strategy);
+                    setCategory(tpl.category);
+                    setStation(tpl.station);
+                    setSize(tpl.size);
+                    setErr('');
+                  }}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div role="group" aria-label="Product stock strategy" className="action-row">
           {([
             ['recipe_driven','Recipe-driven drink / dish'],
@@ -578,7 +650,12 @@ export function AddProductWizard({
               ):(
                 <div className="form-stack" style={{marginTop:0}}>
                   <div className="form-stack form-grid-2" style={{marginTop:0}}>
-                    <Pick label="Add ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={ingPick} set={setIngPick}/>
+                    <Pick label="Add ingredient" rows={activeItems} field="itemId" display={r=>{
+                      const brand=typeof r.brand==='string'&&r.brand.trim()?` · ${r.brand.trim()}`:'';
+                      const bal=chosenLocationId?stocks.find(s=>str(s.locationId)===chosenLocationId&&str(s.itemId)===str(r.itemId)):undefined;
+                      const availText=bal&&typeof bal.available==='number'?` · ${stockAmount(bal.available,r.baseUnit)} avail`:'';
+                      return `${str(r.name)}${brand} (${str(r.baseUnit)}${availText})`;
+                    }} value={ingPick} set={setIngPick}/>
                     <Input label={`Qty (${baseUnit(items,ingPick)??'base unit'})`} value={ingQty} set={setIngQty} inputMode="decimal" placeholder="18"/>
                   </div>
                   <button type="button" className="secondary compact-btn" disabled={busy||!ingPick||!ingQty.trim()} onClick={addInlineIngredient}>+ Add ingredient to recipe</button>
@@ -641,6 +718,26 @@ export function AddProductWizard({
             <Pick label="Service branch location" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={chosenLocationId} set={setSellLocation}/>
           </div>
         )}
+
+        {(costEstimate.costCentavos!==null||costEstimate.sellCents!==null)&&(
+          <div className="wizard-review-grid" aria-label="Estimated recipe cost and profit margin">
+            <div className="wizard-review-item">
+              <span>Est. ingredient cost</span>
+              <strong className="mono-num">{costEstimate.costCentavos!==null?money(costEstimate.costCentavos):'—'}</strong>
+            </div>
+            <div className="wizard-review-item">
+              <span>Selling price</span>
+              <strong className="mono-num">{costEstimate.sellCents!==null?money(costEstimate.sellCents):'—'}</strong>
+            </div>
+            <div className="wizard-review-item">
+              <span>Est. gross margin</span>
+              <strong className="mono-num" style={{color:costEstimate.marginCentavos!==null?(costEstimate.marginCentavos<0?'var(--danger-ink)':costEstimate.marginPct!==null&&costEstimate.marginPct>=50?'var(--ok-ink)':'var(--ink)'):undefined}}>
+                {costEstimate.marginCentavos!==null?`${money(costEstimate.marginCentavos)}${costEstimate.marginPct!==null?` (${costEstimate.marginPct.toFixed(0)}%)`:''}`:'Enter price & ingredients'}
+              </strong>
+            </div>
+          </div>
+        )}
+        {costEstimate.missingCost&&<small className="muted">Some selected ingredients have zero stocked value yet; receive opening stock to estimate their unit cost.</small>}
 
         {progress&&(
           <div className="notice" role="status" style={{marginBottom:0}}>
@@ -788,15 +885,20 @@ export function MenuWorkspace(c:Context){
   const enrichedCatalog:Row[]=(catalog.data??[]).map((r):Row=>{
     const pol=policyMap.get(str(r.variantId));
     const rawStation=pol?str(pol.kitchenStation):'UNASSIGNED';
+    const boundRecipe=r.recipeVersionId?(recipes.data??[]).find(v=>v.versionId===r.recipeVersionId):undefined;
+    const recipeSummary=boundRecipe&&Array.isArray(boundRecipe.ingredients)
+      ?(boundRecipe.ingredients as Row[]).map(ing=>`${itemLabel(ing.itemId)} (${stockAmount(ing.quantity,baseUnit(items.data,ing.itemId))})`).join(', ')
+      :r.stockStrategy==='non_stock_service'?'No stock deducted':itemLabel(r.itemId);
     return {
       ...r,
       kitchenStation:stationLabel(rawStation),
       locationName:locLabel(r.locationId),
       strategyText:strategyLabel(r.stockStrategy),
+      recipeSummary,
       availabilityText:projectionLabel(r.availabilityStatus),
     };
   }).filter(r=>{
-    const matchQ=!search.trim()||`${str(r.description)} ${str(r.kitchenStation)} ${str(r.strategyText)}`.toLowerCase().includes(search.trim().toLowerCase());
+    const matchQ=!search.trim()||`${str(r.description)} ${str(r.kitchenStation)} ${str(r.strategyText)} ${str(r.recipeSummary)}`.toLowerCase().includes(search.trim().toLowerCase());
     const matchStatus=statusFilter==='All'||(statusFilter==='Enabled'?r.enabled===true:r.enabled===false);
     return matchQ&&matchStatus;
   });
@@ -914,9 +1016,9 @@ export function MenuWorkspace(c:Context){
                 cols={[
                   ['description','Product & variant'],
                   ['unitCentavos','Price',true],
-                  ['strategyText','Stock strategy'],
+                  ['strategyText','Type'],
+                  ['recipeSummary','Recipe / stock'],
                   ['kitchenStation','Kitchen station'],
-                  ['locationName','Stock location'],
                   ['availabilityText','POS availability'],
                   ['enabled','Live'],
                 ]}
@@ -932,6 +1034,16 @@ export function MenuWorkspace(c:Context){
                           onClick={()=>void startResumeDraft(r)}
                         >
                           Resume draft
+                        </button>
+                      )}
+                      {qualification&&(
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          disabled={c.busy}
+                          onClick={()=>{setPriceVar(str(r.variantId));setPriceAmt(((Number(r.unitCentavos)||0)/100).toFixed(2));setPriceFrom(today);setPriceTo('');setPriceDrawer(true);}}
+                        >
+                          Price
                         </button>
                       )}
                       <button

@@ -129,7 +129,7 @@ public static class OperatorProjections
     'stock',(SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q."locationId",q."itemId"),'[]'::jsonb) FROM (SELECT location_id AS "locationId",item_id AS "itemId",quantity,reserved,allocated,value_centavos AS "valueCentavos",version FROM erp_stock_balance WHERE branch_id={branchId} ORDER BY location_id,item_id LIMIT 200) q),
     'journals',(SELECT coalesce(jsonb_agg(to_jsonb(q)-'sortCreatedAt' ORDER BY q."sortCreatedAt" DESC,q."journalId"),'[]'::jsonb) FROM (SELECT j.created_at AS "sortCreatedAt",j.journal_id AS "journalId",j.source_event_id AS "sourceId",j.subject_id AS "subjectId",j.posting_type AS "postingType",j.business_date AS "businessDate",sum(l.debit_centavos) AS "debitCentavos",sum(l.credit_centavos) AS "creditCentavos" FROM erp_journal j JOIN erp_journal_line l USING(branch_id,journal_id) WHERE j.branch_id={branchId} GROUP BY j.branch_id,j.journal_id ORDER BY j.created_at DESC,j.journal_id LIMIT 100) q)
     )::text AS "Value"
-    """,t),ct,true));
+    """,t),ct,false));
 
   s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();
