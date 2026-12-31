@@ -8,9 +8,9 @@ import {AuditDisclosure} from './ui/FormControls';
 // One durable unresolved command per named actor + branch on this HTTPS origin.
 // Web Locks serialize the entire read/persist/send/receipt sequence across tabs.
 type Saved={schema:1;actor:string;branch:string;terminal:string|null;deviceId:string|null;op:Operation;resume?:Resume};
-const paired=new Set(['open','confirm','confirm-cart','cash-intent','cash-complete','evidence-submit','fulfill','blind-view','count','close','void-intent','void-complete','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','mixed-reversal-intent','mixed-reversal-complete','confirm-delivery']);
+const paired=new Set(['open','pause','resume','initiate-close','request-variance-authorization','confirm','confirm-cart','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','blind-view','count','close','void-intent','void-complete','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','mixed-reversal-intent','mixed-reversal-complete','confirm-delivery']);
 const physicalIntent=new Set(['cash-intent','void-intent','drawer-operation-intent','mixed-reversal-intent']);
-const physical=new Set(['cash-complete','void-complete','drawer-operation-complete','mixed-reversal-complete','evidence-submit','fulfill','delivery-deliver']);
+const physical=new Set(['cash-complete','electronic-confirm','void-complete','drawer-operation-complete','mixed-reversal-complete','evidence-submit','fulfill','delivery-deliver']);
 function checked(value:unknown,actor:string,branch:string):Saved|null{
  if(value===undefined)return null;
  const r=value as Saved;
@@ -100,10 +100,10 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
     result=receipt;
     onReceipt(saved.op,receipt);
    }catch(e){
-    // Authorization refusals after any send never discard the envelope. A first
-    // definitive validation/conflict refusal without a physical effect may clear.
-    const refused=!existing&&e instanceof ApiError&&[400,409].includes(e.status)&&!physicalCommand(saved.op);
-    if(refused){await writeSaved(key,null);if(live.current){setPending(null);setConflict(true);}}
+    // A first definitive server refusal without a physical effect clears cleanly
+    // without trapping IndexedDB; only HTTP 409 triggers version-conflict review.
+    const refused=!existing&&e instanceof ApiError&&[400,401,403,404,409,429].includes(e.status)&&!physicalCommand(saved.op);
+    if(refused){await writeSaved(key,null);if(live.current){setPending(null);if(e.status===409)setConflict(true);}}
     throw e;
    }
   });}catch(e){if(live.current){if(physicalCommand(op)&&!physicalRetained){setCustodyHold(true);setProblem('Unresolved physical custody: recovery could not be persisted. No new command may be sent. Do not perform or repeat any physical effect. Obtain supervisor reconciliation.');}else setProblem(e instanceof ApiError?reason(e):e instanceof Error?e.message:'Unknown outcome. Review retained command.');if(e instanceof ApiError&&(e.status===401||e.status===403))onError(e);}}
@@ -113,5 +113,5 @@ export function useOperationalRecovery(actor:string,branch:string,enabled:boolea
  const resume=pending&&isResume(pending.op)?resumeNotice(scope,pending.op,canResume,pending.resume):null;
  const parsedProblem=problem?translateFailure(problem):null;
  const notice=<>{parsedProblem&&<div className="notice" role="alert"><strong>{parsedProblem.headline}</strong><span>{parsedProblem.guidance}</span>{parsedProblem.technical&&<AuditDisclosure summary="Technical detail" items={[{label:'Server detail',value:parsedProblem.technical}]}/>}</div>}{!ready&&<div className="notice">Checking transaction recovery storage. New changes are paused briefly.</div>}{custodyHold&&<div className="notice" role="alert"><strong>Unresolved cash custody — new changes paused.</strong><p>Recovery storage failed before completion could be saved. Ask a supervisor to verify server records before repeating any cash or physical action.</p></div>}{conflict&&<div className="notice"><strong>Refresh and review the updated record before trying again.</strong><button type="button" className="secondary" onClick={()=>window.location.reload()}>Reload current records</button></div>}{pending&&<div className="notice" role="alert"><strong>{resume?'Parked order needs recovery — new changes paused.':'Submission status uncertain — new changes paused.'}</strong>{resume?<p>{resume.message}</p>:<p>Pending action: {describeOperation(pending.op)}. Recheck only the identical server request; never repeat cash collection, payout, or delivery.</p>}<button type="button" className="primary compact-btn" disabled={busy||!ready||resume?.blocked} onClick={()=>void submit(pending.op,true)}>Recheck exact request</button></div>}</>;
- return{submit,blocked:!ready||busy||!!pending||conflict||custodyHold,resumePaused:!!resume&&!busy,notice};
+ return{submit,submitting:busy,blocked:!ready||busy||!!pending||conflict||custodyHold,resumePaused:!!resume&&!busy,notice};
 }

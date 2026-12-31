@@ -6,7 +6,7 @@ export type Permission={feature:string;action:string};
 export type Feature={feature:string;enabled:boolean;available:boolean};
 export type Effective={branchId:string;features:Feature[];permissions:Permission[]};
 export type Role={roleId:string;name:string;permissions:Permission[]};
-export type Member={actorId:string;username:string;displayName:string;roleId:string|null;isOwner:boolean};
+export type Member={actorId:string;username:string;displayName:string;roleId:string|null;isOwner:boolean;enabled?:boolean};
 export type Admin={roles:Role[];members:Member[];features:Feature[];permissionCatalog?:Permission[]};
 export class ApiError extends Error {
  constructor(public status:number,detail?:string){
@@ -56,12 +56,16 @@ export const iam={
   if(expectedActor&&(await request<Session>('/auth/session')).actorId!==expectedActor)throw Error('Named operator changed. Refresh account security before continuing.');
   return change<void>('/auth/revoke-all','POST',undefined,204);
  }),
+ changePassword:(currentPassword:string,newPassword:string)=>withSessionLock(()=>change<void>('/auth/change-password','POST',{currentPassword,newPassword},204)),
  branches:(signal?:AbortSignal)=>request<Branch[]>('/platform/branches','GET',undefined,undefined,signal),
  effective:(branch:string,signal?:AbortSignal)=>request<Effective>(scoped(branch)+'/permissions','GET',undefined,undefined,signal),
  admin:(branch:string,signal?:AbortSignal)=>request<Admin>(admin(branch),'GET',undefined,undefined,signal),
  role:(branch:string,id:string,name:string,permissions:Permission[])=>change<void>(admin(branch)+'/roles/'+encodeURIComponent(id),'PUT',{name,permissions}),
  user:(branch:string,username:string,displayName:string,password:string,roleId:string)=>change<void>(admin(branch)+'/users','POST',{username,displayName,password,roleId}),
  assign:(branch:string,actorId:string,roleId:string)=>change<void>(admin(branch)+'/members/'+encodeURIComponent(actorId)+'/role','PUT',{roleId}),
+ setMemberStatus:(branch:string,actorId:string,enabled:boolean)=>change<void>(admin(branch)+'/members/'+encodeURIComponent(actorId)+'/status','PUT',{enabled},204),
+ resetPassword:(branch:string,actorId:string,newPassword:string)=>change<void>(admin(branch)+'/users/'+encodeURIComponent(actorId)+'/reset-password','POST',{newPassword},204),
+ revokeUserSessions:(branch:string,actorId:string)=>change<void>(admin(branch)+'/users/'+encodeURIComponent(actorId)+'/revoke-sessions','POST',undefined,204),
  feature:(branch:string,feature:string,enabled:boolean)=>change<void>(admin(branch)+'/features/'+encodeURIComponent(feature),'PUT',{enabled})
 };
 export function has(effective:Effective|null,feature:string,action:string){

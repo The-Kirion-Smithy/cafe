@@ -68,6 +68,8 @@ function AgingReport(c:Context){
 }
 
 
+const statementSectionLabel=(v:unknown)=>v==='cost_of_goods'?'Cost of goods':v==='operating_expense'?'Operating expense':v==='income'?'Income':v==='unclassified'?'Unclassified':v==='asset'?'Asset':v==='liability'?'Liability':v==='equity'?'Equity':v==='expense'?'Expense':str(v);
+
 const reportStatusLabel=(v:unknown)=>v==='no_posted_movements'?'No posted activity in this period':v==='no_posted_balances'?'No posted balances as of this date':v==='no_orders_in_period'?'No orders in this period':v==='complete_period_evidence'?'Complete period evidence':v==='classification_incomplete'?'Classification incomplete':v==='classified_posted_movements'?'Classified posted movements':str(v);
 
 function HistoricalProfitability(c:Context){
@@ -128,7 +130,7 @@ function IncomeStatement(c:Context){
     <span>Assign statement classifications to all active movement accounts before charting operating margin.</span>
    </div>
   )}
-  <Table rows={[{measure:'Classified income',amount:report.data.totalIncomeCentavos},{measure:'Classified cost of goods',amount:report.data.totalCostOfGoodsCentavos},{measure:'Classified gross margin (unknown when incomplete)',amount:report.data.grossMarginCentavos},{measure:'Classified operating expenses',amount:report.data.totalOperatingExpenseCentavos},{measure:'Classified net operating result (unknown when incomplete)',amount:report.data.netOperatingResultCentavos}]} cols={[["measure","Posted period measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["section","Statement section"],["active","Active"],["movementDebitCentavos","Debit",true],["movementCreditCentavos","Credit",true],["sectionAmountCentavos","Section amount",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
+  <Table rows={[{measure:'Classified income',amount:report.data.totalIncomeCentavos},{measure:'Classified cost of goods',amount:report.data.totalCostOfGoodsCentavos},{measure:'Classified gross margin (unknown when incomplete)',amount:report.data.grossMarginCentavos},{measure:'Classified operating expenses',amount:report.data.totalOperatingExpenseCentavos},{measure:'Classified net operating result (unknown when incomplete)',amount:report.data.netOperatingResultCentavos}]} cols={[["measure","Posted period measure"],["amount","PHP",true]]}/><Table rows={rows.map(r=>({...r,classificationLabel:statementSectionLabel(r.classification),sectionLabel:statementSectionLabel(r.section)}))} cols={[["code","Account"],["classificationLabel","Current class"],["sectionLabel","Statement section"],["active","Active"],["movementDebitCentavos","Debit",true],["movementCreditCentavos","Credit",true],["sectionAmountCentavos","Section amount",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
 }
 
 
@@ -158,7 +160,7 @@ function FinancialPosition(c:Context){
     <span>Classify all balance-carrying accounts to visualize asset/liability/equity composition.</span>
    </div>
   )}
-  <Table rows={[{measure:'Classified assets',amount:report.data.classifiedAssetCentavos},{measure:'Classified liabilities',amount:report.data.classifiedLiabilityCentavos},{measure:'Classified posted equity',amount:report.data.classifiedEquityCentavos},{measure:'Classified accumulated posted result',amount:report.data.classifiedAccumulatedResultCentavos},{measure:'Accounting equation difference (unknown when incomplete)',amount:report.data.accountingEquationDifferenceCentavos}]} cols={[["measure","Complete posted measure"],["amount","PHP",true]]}/><Table rows={rows} cols={[["code","Account"],["classification","Current class"],["group","Statement group"],["active","Active"],["signedDebitBalanceCentavos","Signed debit balance",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
+  <Table rows={[{measure:'Classified assets',amount:report.data.classifiedAssetCentavos},{measure:'Classified liabilities',amount:report.data.classifiedLiabilityCentavos},{measure:'Classified posted equity',amount:report.data.classifiedEquityCentavos},{measure:'Classified accumulated posted result',amount:report.data.classifiedAccumulatedResultCentavos},{measure:'Accounting equation difference (unknown when incomplete)',amount:report.data.accountingEquationDifferenceCentavos}]} cols={[["measure","Complete posted measure"],["amount","PHP",true]]}/><Table rows={rows.map(r=>({...r,classificationLabel:statementSectionLabel(r.classification),groupLabel:statementSectionLabel(r.group)}))} cols={[["code","Account"],["classificationLabel","Current class"],["groupLabel","Statement group"],["active","Active"],["signedDebitBalanceCentavos","Signed debit balance",true]]}/><p className="muted">{str(report.data.limitation)}</p></>}</Panel>;
 }
 
 
@@ -309,13 +311,25 @@ function LedgerReconciliation(c:Context){
     reconciliationNote={`Stock-to-movement diff ${money(stockDifference)} · Account diff ${money(inventoryDifference)}.`}
    />
    {c.grant('sales','report.read')&&(
-    <TrendBarChart
-     title="Closed-shift cash reconciliation trend"
-     subtitle="Counted cash (green) vs expected drawer cash (stone) for recent closed shifts"
-     points={shiftTrend}
-     reconciliationNote={`Showing latest ${shiftTrend.length} of ${closedShifts.length} closed shifts.`}
-     emptyMessage="Close a counter shift to plot drawer cash trends."
-    />
+    salesReport.error?(
+     <div className="panel" style={{margin:0}}>
+      <h4 style={{margin:'0 0 6px'}}>Closed-shift cash reconciliation trend</h4>
+      <Freshness q={salesReport}/>
+     </div>
+    ):!salesReport.data?(
+     <div className="panel" style={{margin:0}}>
+      <h4 style={{margin:'0 0 6px'}}>Closed-shift cash reconciliation trend</h4>
+      <Loading q={salesReport}/>
+     </div>
+    ):(
+     <TrendBarChart
+      title="Closed-shift cash reconciliation trend"
+      subtitle="Counted cash (green) vs expected drawer cash (stone) for recent closed shifts"
+      points={shiftTrend}
+      reconciliationNote={`Showing latest ${shiftTrend.length} of ${closedShifts.length} closed shifts.`}
+      emptyMessage="Close a counter shift to plot drawer cash trends."
+     />
+    )
    )}
   </div>
   <Table rows={[{measure:'Stock carrying value',amount:value.stockValueCentavos},{measure:'Stock movement value',amount:value.stockMovementValueCentavos},{measure:'Stock-to-movement difference',amount:stockDifference},{measure:'Current inventory account',amount:value.currentInventoryLedgerCentavos},{measure:'Current account difference',amount:inventoryDifference}]} cols={[['measure','Measure'],['amount','PHP',true]]}/><p>Stock key mismatches: {str(value.stockKeyMismatches)} · Historical inventory accounts: {str(value.historicalInventoryAccountCount)} · Unlinked documents: {str(value.unlinkedDocumentCount)} · Applied drawer movements without posted journal: {str(value.unpostedDrawerMovementCount)}</p><p>Inventory control status: {projectionLabel(value.inventoryStatus)} · Historical mapping mismatch: {str(value.historicalInventoryMappingMismatch)} · Control mismatches: {str(value.controlMismatchCount)} · Document allocation mismatches: {str(value.documentAllocationMismatchCount)} · Historical stock journal mismatches: {str(value.historicalStockJournalMismatchCount)} · Allocation journal mismatches: {str(value.allocationJournalMismatchCount)}</p><p role={value.hasFinancialReconciliationExceptions===true?'alert':'status'}>{value.hasFinancialReconciliationExceptions===true?'Server reports financial reconciliation exceptions — review required':value.hasFinancialReconciliationExceptions===false?'No detected exceptions in the current reconciliation projection (not complete financial assurance)':'Complete exception status unavailable'}</p><h3>AP and AR controls</h3><Table rows={controls.map(r=>({...r,difference:r.sharedControlAccount===true?null:safe(r.differenceCentavos)?r.differenceCentavos:compare(r.outstandingCentavos,r.ledgerCentavos),finding:typeof r.status==='string'?projectionLabel(r.status):r.sharedControlAccount===true?'Shared control account — review separately':compare(r.outstandingCentavos,r.ledgerCentavos)===0?'Display comparison matches; server status unavailable':'Review required'}))} cols={[['kind','Type'],['code','Account'],['outstandingCentavos','Outstanding',true],['ledgerCentavos','Ledger',true],['difference','Difference',true],['finding','Finding']]}/><p role={value.stockKeyMismatches===0&&stockDifference===0?'status':'alert'}>{value.stockKeyMismatches===0&&stockDifference===0?'Stock balances match movement value and quantities':'Stock movement reconciliation requires review'}</p></>:<Loading q={ledger}/>}</Panel>}</>;

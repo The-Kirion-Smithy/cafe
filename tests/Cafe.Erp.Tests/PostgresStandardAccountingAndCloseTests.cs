@@ -91,5 +91,34 @@ public sealed partial class PostgresErpTests
         var badProvision = Id();
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Tx("erp", (w, t) => f.Service.ProvisionStandardCafeAccountingAsync(w, new(badProvision, badProvision, "Verify corrupted map"), t), "approve_finance", f.ManagerSession));
     }
+
+    [Fact]
+    public async Task Item_classification_metadata_persists_and_standard_cogs_classifies_gross_margin()
+    {
+        await using var f = await Fixture.Create();
+
+        // Standard café accounting classifies 5000-COST-OF-GOODS-SOLD under cost_of_goods (not operating expense)
+        var setupId = Id();
+        await f.Tx("erp", (w, t) => f.Service.ProvisionStandardCafeAccountingAsync(w, new(setupId, setupId, "Verify COGS classification"), t), "approve_finance", f.ManagerSession);
+        var cogsClass = await f.Scalar<string>("SELECT classification FROM erp_account WHERE branch_id=@b AND code='5000-COST-OF-GOODS-SOLD'");
+        Assert.Equal("cost_of_goods", cogsClass);
+
+        // Save item with category, item_type, and brand; verify persistence, update, and invalid-type refusal
+        var itemId = Id();
+        await f.Tx("erp", (w, t) => f.Service.SaveItemAsync(w, new(Id(), itemId, "Oat Milk Barista", "ml", true, null, "Dairy & Milk", "ingredient", "Oatside"), t), "stock_setup");
+        var rows = await f.Tx("erp", (w, t) => f.Service.ItemsAsync(w, 50, 0, t), "stock_read");
+        var saved = Assert.Single(rows, r => r.ItemId == itemId);
+        Assert.Equal("Dairy & Milk", saved.Category);
+        Assert.Equal("ingredient", saved.ItemType);
+        Assert.Equal("Oatside", saved.Brand);
+
+        await f.Tx("erp", (w, t) => f.Service.SaveItemAsync(w, new(Id(), itemId, "Oat Milk 1L Carton", "ml", true, saved.Version, "Retail & Bottled", "packaged_retail", "Oatside PH"), t), "stock_setup");
+        var updated = Assert.Single(await f.Tx("erp", (w, t) => f.Service.ItemsAsync(w, 50, 0, t), "stock_read"), r => r.ItemId == itemId);
+        Assert.Equal("Retail & Bottled", updated.Category);
+        Assert.Equal("packaged_retail", updated.ItemType);
+        Assert.Equal("Oatside PH", updated.Brand);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Tx("erp", (w, t) => f.Service.SaveItemAsync(w, new(Id(), Id(), "Bad Type Item", "each", true, null, "Misc", "invalid_kind", null), t), "stock_setup"));
+    }
 }
 #endif

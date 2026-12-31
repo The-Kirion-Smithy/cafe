@@ -1,4 +1,6 @@
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS) && CAFE_SALES_MODULE
+using Cafe.Api.Modules.Sales;
+using Cafe.Api.Modules.Sales.Domain;
 using Cafe.Api.Persistence;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
@@ -48,9 +50,18 @@ public static class OperatorProjections
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
-    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate"
+    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate",pause_reason AS "pauseReason",paused_at AS "pausedAt",close_reason AS "closeReason",variance_note AS "varianceNote"
     FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
     """,t);
+  },ct));
+
+  s.MapGet("/shift-lifecycle",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,SalesTransactions service,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
+   var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
+   var canOperate=await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","open",t)
+    ||await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","close",t);
+   var canSupervise=await IamPolicy.HasGrantAsync(w.Db,w.Scope.ActorId,branchId,"sales","approve-close",t);
+   var payload=await service.ReadShiftLifecycleAsync(w,terminal.Value,canOperate,canSupervise,t);
+   return Results.Json(payload,CafePosShiftLifecycleAdapter.WireJson);
   },ct));
 
   s.MapGet("/orders",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"orders.read",async(w,t)=>{
@@ -71,25 +82,38 @@ public static class OperatorProjections
     """,t);
   },ct));
 
-  s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,$"""
-    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
-    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
-    FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
-    WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
-    AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
-    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
-    ORDER BY o.sale_id LIMIT 200) q
-    """,t),ct));
+  s.MapGet("/kitchen-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"kitchen.read",(w,t)=>Query(w,KitchenQueueSql(branchId),t),ct));
+
+
 
   s.MapGet("/close-queue",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"close-review",(w,t)=>Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT s.shift_id AS "shiftId",c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
-    c.actual_centavos-c.expected_centavos AS "varianceCentavos" FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id AND c.count_version=s.version
-    WHERE s.branch_id={branchId} AND s.state='Counted' AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
+    (SELECT s.shift_id AS "shiftId",s.version AS "shiftVersion",s.state,s.close_reason AS "closeReason",s.variance_note AS "varianceNote",
+    c.count_version AS "countVersion",c.expected_centavos AS "expectedCentavos",c.actual_centavos AS "actualCentavos",
+    c.actual_centavos-c.expected_centavos AS "varianceCentavos"
+    FROM sales_shift s JOIN sales_count c ON c.branch_id=s.branch_id AND c.shift_id=s.shift_id
+      AND c.count_version=(SELECT max(c2.count_version) FROM sales_count c2 WHERE c2.branch_id=s.branch_id AND c2.shift_id=s.shift_id)
+    WHERE s.branch_id={branchId} AND s.state IN ('Counted','ClosingAuthorization') AND s.cashier_id<>{w.Scope.ActorId} ORDER BY s.shift_id LIMIT 200) q
     """,t),ct));
 
  }
+  public static FormattableString KitchenQueueSql(Guid branchId) => $"""
+    SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
+    (SELECT o.sale_id AS "saleId",o.version,o.state,o.bill_snapshot->>'description' AS description,
+    CASE WHEN (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
+      THEN 'ConfirmedPayment' ELSE 'AuthorizedCredit' END AS "preparationEvidence",
+    (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
+    FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
+    WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
+    AND ((SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
+      OR EXISTS(SELECT 1 FROM sales_credit_prep_entitlement e
+        JOIN erp_open_document d ON d.branch_id=e.branch_id AND d.document_id=e.ar_document_id AND d.kind='AR'
+        WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id
+          AND e.authorized_amount_centavos=(o.bill_snapshot->>'total')::bigint
+            -(SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')))
+    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
+    ORDER BY o.sale_id LIMIT 200) q
+    """;
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS) || CAFE_OPERATIONAL_STAGING
  public static void Map(RouteGroupBuilder s)
  {
@@ -105,7 +129,7 @@ public static class OperatorProjections
     'stock',(SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q."locationId",q."itemId"),'[]'::jsonb) FROM (SELECT location_id AS "locationId",item_id AS "itemId",quantity,reserved,allocated,value_centavos AS "valueCentavos",version FROM erp_stock_balance WHERE branch_id={branchId} ORDER BY location_id,item_id LIMIT 200) q),
     'journals',(SELECT coalesce(jsonb_agg(to_jsonb(q)-'sortCreatedAt' ORDER BY q."sortCreatedAt" DESC,q."journalId"),'[]'::jsonb) FROM (SELECT j.created_at AS "sortCreatedAt",j.journal_id AS "journalId",j.source_event_id AS "sourceId",j.subject_id AS "subjectId",j.posting_type AS "postingType",j.business_date AS "businessDate",sum(l.debit_centavos) AS "debitCentavos",sum(l.credit_centavos) AS "creditCentavos" FROM erp_journal j JOIN erp_journal_line l USING(branch_id,journal_id) WHERE j.branch_id={branchId} GROUP BY j.branch_id,j.journal_id ORDER BY j.created_at DESC,j.journal_id LIMIT 100) q)
     )::text AS "Value"
-    """,t),ct,true));
+    """,t),ct,false));
 
   s.MapPut("/registers/{drawerId:guid}",async(Guid branchId,Guid drawerId,RegisterCommand command,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>{
    if(!Guid.TryParse(h.User.FindFirst("session_id")?.Value,out var session))return Results.Unauthorized();

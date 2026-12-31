@@ -438,7 +438,7 @@ export default function PeopleWorkspace(p:Props){
   return (
     <div className="qualification">
       <div className="workspace-utility-bar">
-        <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
+        <span className="muted">{operational?'Server-verified · Online':'Preview environment'}</span>
         <button className="secondary compact-btn" type="button" disabled={busy} onClick={()=>{setRev(v=>v+1);setReceipt(null);}}>Refresh data</button>
       </div>
       {operational&&durable.notice}

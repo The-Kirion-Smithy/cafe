@@ -88,17 +88,24 @@ public sealed partial class SalesTransactions
         var orders=await s.One("""
             WITH shift_orders AS (
               SELECT o.sale_id,o.state,(o.bill_snapshot->>'total')::bigint total,
-                EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed') had_payment
-              FROM sales_order o WHERE o.branch_id=@b AND o.shift_id=@shift
+                EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed') had_payment,
+                COALESCE(sop.discount_total_centavos,0)::bigint discount_centavos,
+                COALESCE(cpe.authorized_amount_centavos,0)::bigint credit_ar_centavos
+              FROM sales_order o
+              LEFT JOIN sales_order_pricing sop ON sop.branch_id=o.branch_id AND sop.sale_id=o.sale_id
+              LEFT JOIN sales_credit_prep_entitlement cpe ON cpe.branch_id=o.branch_id AND cpe.sale_id=o.sale_id
+              WHERE o.branch_id=@b AND o.shift_id=@shift
             )
             SELECT
-              count(*) FILTER(WHERE had_payment)::int,
-              count(*) FILTER(WHERE had_payment AND state='Fulfilled')::int,
+              count(*) FILTER(WHERE had_payment OR credit_ar_centavos>0)::int,
+              count(*) FILTER(WHERE (had_payment OR credit_ar_centavos>0) AND state='Fulfilled')::int,
               count(*) FILTER(WHERE had_payment AND state='Voided')::int,
               count(*) FILTER(WHERE NOT had_payment AND state='Voided')::int,
-              COALESCE(sum(total) FILTER(WHERE state='Fulfilled'),0)::bigint
+              COALESCE(sum(total) FILTER(WHERE state='Fulfilled'),0)::bigint,
+              COALESCE(sum(discount_centavos) FILTER(WHERE state='Fulfilled'),0)::bigint,
+              COALESCE(sum(credit_ar_centavos) FILTER(WHERE state='Fulfilled'),0)::bigint
             FROM shift_orders
-            """,r=>(TxCount:r.GetInt32(0),PaidCount:r.GetInt32(1),VoidPaidCount:r.GetInt32(2),UnpaidVoidCount:r.GetInt32(3),FulfilledTotal:r.GetInt64(4)),("shift",sh.Id));
+            """,r=>(TxCount:r.GetInt32(0),PaidCount:r.GetInt32(1),VoidPaidCount:r.GetInt32(2),UnpaidVoidCount:r.GetInt32(3),FulfilledTotal:r.GetInt64(4),DiscountsTotal:r.GetInt64(5),CreditArTotal:r.GetInt64(6)),("shift",sh.Id));
 
         var tenders=await s.Read("""
             WITH t AS (
@@ -116,9 +123,9 @@ public sealed partial class SalesTransactions
         long totalNonCashTenders=tenders.Where(x=>!x.IsCash).Sum(x=>x.Confirmed);
         long cashRefunds=tenders.Where(x=>x.IsCash).Sum(x=>x.Refunded);
         long nonCashRefunds=tenders.Where(x=>!x.IsCash).Sum(x=>x.Refunded);
-        long grossSales=checked(totalCashTenders+totalNonCashTenders);
+        long discounts=orders.DiscountsTotal;
+        long grossSales=checked(totalCashTenders+totalNonCashTenders+orders.CreditArTotal+discounts);
         long totalRefunds=checked(cashRefunds+nonCashRefunds);
-        long discounts=0;
         long netSales=checked(grossSales-discounts-totalRefunds);
 
         // Authoritative applied drawer operations (distinct from sales revenue).
@@ -476,12 +483,17 @@ public sealed partial class SalesTransactions
             var why=Bounded(c.Reason,160);
             var stationFilter=string.IsNullOrWhiteSpace(c.Station)?null:NormalizeStation(c.Station);
             var s=new Sql(w,t);
-            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(c.TerminalId)));
             var ord=await s.One("""
-                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,COALESCE(bp."Name",o.branch_id::text)
-                FROM sales_order o LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
+                SELECT o.sale_id,o.state,o.bill_snapshot::text,o.confirmed_at,COALESCE(bp."Name",o.branch_id::text),sh.terminal_id
+                FROM sales_order o
+                JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+                LEFT JOIN branch_profiles bp ON bp."BranchId"=o.branch_id
                 WHERE o.branch_id=@b AND o.sale_id=@sale FOR SHARE OF o
-                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),BranchName:x.GetString(4)),("sale",Id(c.SaleId)));
+                """,x=>(SaleId:x.GetGuid(0),State:x.GetString(1),BillJson:x.GetString(2),ConfirmedAt:new DateTimeOffset(x.GetDateTime(3),TimeSpan.Zero),BranchName:x.GetString(4),OrderTerminalId:x.GetGuid(5)),("sale",Id(c.SaleId)));
+            var terminalId=c.TerminalId!=Guid.Empty?c.TerminalId:ord.OrderTerminalId;
+            if(scope.Action is "confirm-cart" or "close"&&boundTerminalId.HasValue&&terminalId!=boundTerminalId.Value)
+                throw new UnauthorizedAccessException("Cashier kitchen ticket print must target bound terminal");
+            await s.One("SELECT terminal_id FROM sales_register WHERE branch_id=@b AND terminal_id=@term FOR SHARE",x=>x.GetGuid(0),("term",Id(terminalId)));
             using var doc=JsonDocument.Parse(ord.BillJson);
             var items=new List<object>();
             if(doc.RootElement.TryGetProperty("lines",out var arr)&&arr.ValueKind==JsonValueKind.Array)
@@ -521,12 +533,12 @@ public sealed partial class SalesTransactions
                 INSERT INTO sales_thermal_print_job(branch_id,job_id,terminal_id,document_kind,sale_id,is_reprint,copy_number,
                   payload_json,payload_sha256,status,attempt_count,reason,requested_by,source_id)
                 VALUES(@b,@job,@term,'KitchenTicket',@sale,@reprint,@copy,@json,@sha,'Pending',0,@why,@actor,@source)
-                """,("job",c.JobId),("term",c.TerminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
+                """,("job",c.JobId),("term",terminalId),("sale",c.SaleId),("reprint",isReprint),("copy",copyNumber),
                 ("json",payload),("sha",sha),("why",why),("actor",s.Actor),("source",c.SourceId));
             await s.Change("INSERT INTO sales_thermal_print_event(branch_id,event_id,job_id,event_kind,detail,actor) VALUES(@b,@ev,@job,@kind,@detail,@actor)",
                 ("ev",Guid.NewGuid()),("job",c.JobId),("kind",isReprint?"ReprintRequested":"Enqueued"),
                 ("detail",isReprint?$"Kitchen ticket COPY #{copyNumber}: {why}":$"Kitchen ticket queued: {why}"),("actor",s.Actor));
-            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,c.TerminalId,documentKind="KitchenTicket",station=stationFilter??"ALL",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
+            return JsonSerializer.Serialize(new{c.JobId,c.SaleId,terminalId,documentKind="KitchenTicket",station=stationFilter??"ALL",isReprint,copyNumber,status="Pending",payloadSha256=sha},Json);
         },ct);
     }
 }

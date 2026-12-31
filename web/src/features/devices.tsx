@@ -16,7 +16,7 @@ export function Devices(c:Context){
   const [regDrawer,setRegDrawer]=useState(false),[editingReg,setEditingReg]=useState<Row|null>(null),[regLabel,setRegLabel]=useState('');
   const initialTab=c.subRoute&&['registers','issue','pair'].includes(c.subRoute)?c.subRoute:(owner?'issue':canRegisters?'registers':'pair');
   const [tab,setTab]=useState(initialTab);
-  useEffect(()=>{if(c.subRoute&&['registers','issue','pair'].includes(c.subRoute))setTab(c.subRoute);},[c.subRoute]);
+  useEffect(()=>{setTab(c.subRoute&&['registers','issue','pair'].includes(c.subRoute)?c.subRoute:(owner?'issue':canRegisters?'registers':'pair'));},[c.subRoute,owner,canRegisters]);
   const lock=useRef(false),live=useRef(true);
   const path='/platform/branches/'+encodeURIComponent(c.branch)+'/devices';
 
@@ -68,8 +68,15 @@ export function Devices(c:Context){
     }catch{/* ignore clipboard permission errors */}
   }
 
+  const fromSetup=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('cafe.fromSetup')==='1';
   const issueContent=(
     <div className="thermal-stack">
+      {fromSetup&&(
+        <div className="notice" role="status" style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:'8px'}}>
+          <span><strong>Guided setup in progress</strong> — finished setting up registers or pairing?</span>
+          <a className="primary-link-btn compact-btn" href="#/setup" onClick={()=>{try{sessionStorage.removeItem('cafe.fromSetup');}catch{}}}>← Back to Guided setup</a>
+        </div>
+      )}
       <Panel title="Issue a 5-minute pairing code (Branch Owner)">
         <p className="muted">Only a <strong>Branch Owner</strong> can issue a pairing code. Share the one-time code privately with your cashier so they can pair the counter browser inside Point of Sale. Owners viewing reports do not need to pair.</p>
         {terminals.length===0?(
@@ -77,15 +84,19 @@ export function Devices(c:Context){
             <strong>Create a counter register first</strong>
             <span>No active counter register exists for this branch yet. Create one in Guided setup, then return here to issue a pairing code.</span>
             <div className="action-row" style={{marginTop:'8px'}}>
-              <a className="primary-link-btn" href="#/setup">Open Guided setup →</a>
-              <a className="secondary-link-btn" href="#/owner">Open Registers</a>
+              {canRegisters&&(
+                <button type="button" className="primary compact-btn" onClick={()=>{setTab('registers');location.hash='/devices/registers';}}>
+                  Open Counter registers
+                </button>
+              )}
+              <a className="secondary-link-btn" href="#/setup">Open Guided setup →</a>
             </div>
           </div>
         ):(
           <div className="form-stack">
             <div className="form-stack form-grid-2" style={{marginTop:0}}>
               <Pick label="Staff member (cashier)" rows={members} field="actorId" display={r=>str(r.displayName)+' (@'+str(r.username)+')'} value={actor} set={setActor}/>
-              <Pick label="Counter register" rows={terminals} field="terminalId" display={r=>registerName(r)} value={terminal} set={setTerminal}/>
+              <Pick label="Counter register" rows={terminals} field="terminalId" display={r=>registerName(r)} value={terminal} set={v=>{setTerminal(v);const found=terminals.find(t=>str(t.terminalId)===v);if(found&&!label.trim())setLabel(`${registerName(found)} Browser`);}}/>
             </div>
             <Input label="Device name (e.g. Front Counter iPad)" value={label} set={setLabel} placeholder="Front Counter iPad" autoComplete="off"/>
             <div className="action-row">
@@ -185,7 +196,7 @@ export function Devices(c:Context){
 
   const registersContent=canRegisters&&(
     <Panel
-      title="Counter registers (DEV-01)"
+      title="Counter registers"
       subtitle="Create and manage branch cash drawers before issuing browser pairing codes."
       action={<Btn disabled={c.busy||!regs.data} onClick={()=>{setEditingReg(null);setRegLabel('');setRegDrawer(true);}}>+ Add register</Btn>}
     >

@@ -4,12 +4,19 @@ import {reason} from '../iam';
 import {execute,erp,read,uid,id,version,cents,quantity,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
 import {Dialog} from '../ui/Dialog';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {CheckCard} from '../ui/FormControls';
 import {humanActionName} from '../ui/Humanize';
 import {useRead,useErpPages,rowId,Panel,Freshness,MoreRecords,Input,Pick,Btn,Loading,EmptyState,StatStrip,Table,str,baseUnit,stockAmount,projectionLabel,bounded} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 
 const CATEGORIES=['Espresso & Coffee','Non-Coffee & Tea','Pastries & Bakery','Food & Sandwiches','Beans & Merchandise','Services'];
+const PRODUCT_TEMPLATES:{label:string;strategy:StockStrategyMode;category:string;station:string;size:string}[]=[
+  {label:'Iced drink',strategy:'recipe_driven',category:'Espresso & Coffee',station:'BAR',size:'16oz Iced'},
+  {label:'Hot coffee / tea',strategy:'recipe_driven',category:'Espresso & Coffee',station:'BAR',size:'12oz Hot'},
+  {label:'Pastry / food',strategy:'packaged_tracked',category:'Pastries & Bakery',station:'PASTRY',size:'1 pc'},
+  {label:'Bottled / retail',strategy:'packaged_tracked',category:'Beans & Merchandise',station:'EXPO',size:'1 bottle'},
+];
 const STATIONS=[
   {id:'BAR',label:'Bar (Espresso / Cold Bar)'},
   {id:'HOT_KITCHEN',label:'Hot Kitchen (Hot Food)'},
@@ -172,13 +179,79 @@ export function AddProductWizard({
 
   const itemLabel=(itemId:string)=>{
     const found=items.find(x=>str(x.itemId)===itemId);
-    return found?`${str(found.name)} (${str(found.baseUnit)})`:itemId;
+    if(!found)return itemId;
+    const brand=typeof found.brand==='string'&&found.brand.trim()?` · ${found.brand.trim()}`:'';
+    return `${str(found.name)}${brand} (${str(found.baseUnit)})`;
   };
+
+  // Live estimated ingredient/stock cost & gross margin calculator (estimate only; actual COGS uses server FIFO/moving average on checkout)
+  const costEstimate=useMemo(()=>{
+    let sellCents:number|null=null;
+    try{sellCents=pricePhp.trim()?cents(pricePhp.trim()):null;}catch{sellCents=null;}
+    const unitCostFor=(locId:string,itemId:string)=>{
+      const bal=stocks.find(s=>str(s.locationId)===locId&&str(s.itemId)===itemId);
+      if(!bal||typeof bal.onHand!=='number'||bal.onHand<=0||typeof bal.valueCentavos!=='number'||bal.valueCentavos<0)return null;
+      return bal.valueCentavos/bal.onHand;
+    };
+    let costCentavos:number|null=null;
+    let missingCost=false;
+    if(strategy==='recipe_driven'){
+      const lines=recipeMode==='existing'
+        ?(Array.isArray(selectedExistingRecipe?.ingredients)?(selectedExistingRecipe.ingredients as Row[]).map(x=>({itemId:str(x.itemId),quantity:Number(x.quantity)||0})):[])
+        :inlineLines;
+      const y=recipeMode==='existing'?(Number(selectedExistingRecipe?.yield)||1):(Number(inlineYield)||1);
+      if(lines.length>0&&chosenLocationId&&y>0){
+        let total=0;
+        let pricedLines=0;
+        for(const line of lines){
+          const uCost=unitCostFor(chosenLocationId,line.itemId);
+          if(uCost===null){missingCost=true;continue;}
+          total+=uCost*line.quantity;
+          pricedLines++;
+        }
+        costCentavos=pricedLines>0&&!missingCost?Math.round(total/y):null;
+      }
+    }else if(strategy==='packaged_tracked'&&stockSel){
+      const bal=stocks.find(s=>s.selection===stockSel);
+      const uPer=Number(unitsPer)||1;
+      if(bal&&typeof bal.onHand==='number'&&bal.onHand>0&&typeof bal.valueCentavos==='number'&&bal.valueCentavos>=0&&uPer>0){
+        costCentavos=Math.round((bal.valueCentavos/bal.onHand)*uPer);
+      }else if(bal){missingCost=true;}
+    }else if(strategy==='non_stock_service'){
+      costCentavos=0;
+    }
+    const marginCentavos=sellCents!==null&&costCentavos!==null?sellCents-costCentavos:null;
+    const marginPct=sellCents&&sellCents>0&&marginCentavos!==null?(marginCentavos/sellCents)*100:null;
+    return{sellCents,costCentavos,marginCentavos,marginPct,missingCost};
+  },[strategy,recipeMode,selectedExistingRecipe,inlineLines,inlineYield,chosenLocationId,stockSel,unitsPer,pricePhp,stocks]);
 
   function resetDraft(){
     setProgress(null);
     setErr('');
     setStatusMsg('');
+    setStrategy('recipe_driven');
+    setProdName('');
+    setCategory('Espresso & Coffee');
+    setSize('');
+    setPricePhp('');
+    setSku('');
+    setBarcode('');
+    setStation('BAR');
+    setChCounter(true);
+    setChDineIn(true);
+    setChTakeout(true);
+    setChDelivery(true);
+    setSellLocation('');
+    setRecipeMode('inline');
+    setStockSel('');
+    setUnitsPer('1');
+    setInlineRecipeName('');
+    setInlineYield('1');
+    setInlineInc('1');
+    setIngPick('');
+    setIngQty('');
+    setInlineLines([]);
+    setExistingRecipeVer('');
     onClearResume?.();
   }
 
@@ -430,14 +503,8 @@ export function AddProductWizard({
         }
       }
 
-      // Success: clear draft state and refresh live data
-      setProgress(null);
-      onClearResume?.();
-      setProdName('');
-      setSku('');
-      setBarcode('');
-      setInlineLines([]);
-      setInlineRecipeName('');
+      // Success: clear all draft state cleanly (prevents leaking prior size/price into next product)
+      resetDraft();
       setOpen(false);
       c.refresh();
     }catch(e){
@@ -462,13 +529,38 @@ export function AddProductWizard({
       open={open}
       onClose={()=>{if(!busy)setOpen(false);}}
       title="Add sellable menu product"
-      subtitle="Creates a disabled draft first, binds label, kitchen station & recipe, then enables atomically on POS"
+      subtitle="Creates a draft first, links kitchen station & recipe, then publishes live to Point of Sale"
       variant="drawer-right"
       size="lg"
     >
       <div className="form-stack" style={{marginTop:0}}>
         {err&&<div role="alert" className="notice" style={{marginBottom:0}}><strong>Unable to complete publish</strong><span>{err}</span></div>}
         {statusMsg&&<div role="status" className="notice" style={{marginBottom:0,background:'var(--ok-bg)',color:'var(--ok-ink)',borderColor:'#93bda6'}}>{statusMsg}</div>}
+
+        {!progress&&(
+          <div>
+            <small className="muted" style={{display:'block',marginBottom:'6px'}}>Quick café templates (pre-fills type, category, kitchen station &amp; size):</small>
+            <div className="action-row" style={{gap:'6px'}}>
+              {PRODUCT_TEMPLATES.map(tpl=>(
+                <button
+                  key={tpl.label}
+                  type="button"
+                  disabled={busy}
+                  className="secondary compact-btn"
+                  onClick={()=>{
+                    setStrategy(tpl.strategy);
+                    setCategory(tpl.category);
+                    setStation(tpl.station);
+                    setSize(tpl.size);
+                    setErr('');
+                  }}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div role="group" aria-label="Product stock strategy" className="action-row">
           {([
@@ -516,17 +608,21 @@ export function AddProductWizard({
           </label>
         </div>
 
-        <div className="form-stack form-grid-2" style={{marginTop:0}}>
-          <Input label="SKU (optional)" value={sku} set={setSku} placeholder="SL-16OZ"/>
-          <Input label="Barcode (optional)" value={barcode} set={setBarcode} placeholder="4800016501"/>
-        </div>
-
-        <div className="action-row" role="group" aria-label="Allowed order channels">
-          <CheckCard compact label="Counter" checked={chCounter} onChange={setChCounter}/>
-          <CheckCard compact label="Dine-in" checked={chDineIn} onChange={setChDineIn}/>
-          <CheckCard compact label="Takeout" checked={chTakeout} onChange={setChTakeout}/>
-          <CheckCard compact label="Delivery" checked={chDelivery} onChange={setChDelivery}/>
-        </div>
+        <details className="details-disclosure">
+          <summary>Advanced options (SKU, barcode, sales channels)</summary>
+          <div className="form-stack" style={{marginTop:'10px'}}>
+            <div className="form-stack form-grid-2" style={{marginTop:0}}>
+              <Input label="SKU (optional)" value={sku} set={setSku} placeholder="SL-16OZ"/>
+              <Input label="Barcode (optional)" value={barcode} set={setBarcode} placeholder="4800016501"/>
+            </div>
+            <div className="action-row" role="group" aria-label="Allowed order channels">
+              <CheckCard compact label="Counter" checked={chCounter} onChange={setChCounter}/>
+              <CheckCard compact label="Dine-in" checked={chDineIn} onChange={setChDineIn}/>
+              <CheckCard compact label="Takeout" checked={chTakeout} onChange={setChTakeout}/>
+              <CheckCard compact label="Delivery" checked={chDelivery} onChange={setChDelivery}/>
+            </div>
+          </div>
+        </details>
 
         {strategy==='recipe_driven'&&(
           <div className="review-confirm-box" style={{marginTop:'4px'}}>
@@ -555,13 +651,13 @@ export function AddProductWizard({
                 </label>
               ):(
                 <div className="form-stack" style={{marginTop:0}}>
-                  <Input label="Recipe name (optional)" value={inlineRecipeName} set={setInlineRecipeName} placeholder="Spanish Latte 16oz Recipe"/>
                   <div className="form-stack form-grid-2" style={{marginTop:0}}>
-                    <Input label="Recipe yield" value={inlineYield} set={setInlineYield} inputMode="decimal"/>
-                    <Input label="Min sale increment" value={inlineInc} set={setInlineInc} inputMode="decimal"/>
-                  </div>
-                  <div className="form-stack form-grid-2" style={{marginTop:0}}>
-                    <Pick label="Add ingredient" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={ingPick} set={setIngPick}/>
+                    <Pick label="Add ingredient" rows={activeItems} field="itemId" display={r=>{
+                      const brand=typeof r.brand==='string'&&r.brand.trim()?` · ${r.brand.trim()}`:'';
+                      const bal=chosenLocationId?stocks.find(s=>str(s.locationId)===chosenLocationId&&str(s.itemId)===str(r.itemId)):undefined;
+                      const availText=bal&&typeof bal.available==='number'?` · ${stockAmount(bal.available,r.baseUnit)} avail`:'';
+                      return `${str(r.name)}${brand} (${str(r.baseUnit)}${availText})`;
+                    }} value={ingPick} set={setIngPick}/>
                     <Input label={`Qty (${baseUnit(items,ingPick)??'base unit'})`} value={ingQty} set={setIngQty} inputMode="decimal" placeholder="18"/>
                   </div>
                   <button type="button" className="secondary compact-btn" disabled={busy||!ingPick||!ingQty.trim()} onClick={addInlineIngredient}>+ Add ingredient to recipe</button>
@@ -575,6 +671,16 @@ export function AddProductWizard({
                       ))}
                     </div>
                   )}
+                  <details className="details-disclosure">
+                    <summary>Batch recipe options (custom name, yield, min increment)</summary>
+                    <div className="form-stack" style={{marginTop:'10px'}}>
+                      <Input label="Recipe name (optional)" value={inlineRecipeName} set={setInlineRecipeName} placeholder="Spanish Latte 16oz Recipe"/>
+                      <div className="form-stack form-grid-2" style={{marginTop:0}}>
+                        <Input label="Recipe yield" value={inlineYield} set={setInlineYield} inputMode="decimal"/>
+                        <Input label="Min sale increment" value={inlineInc} set={setInlineInc} inputMode="decimal"/>
+                      </div>
+                    </div>
+                  </details>
                 </div>
               )}
 
@@ -614,6 +720,26 @@ export function AddProductWizard({
             <Pick label="Service branch location" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={chosenLocationId} set={setSellLocation}/>
           </div>
         )}
+
+        {(costEstimate.costCentavos!==null||costEstimate.sellCents!==null)&&(
+          <div className="wizard-review-grid" aria-label="Estimated recipe cost and profit margin">
+            <div className="wizard-review-item">
+              <span>Est. ingredient cost</span>
+              <strong className="mono-num">{costEstimate.costCentavos!==null?money(costEstimate.costCentavos):'—'}</strong>
+            </div>
+            <div className="wizard-review-item">
+              <span>Selling price</span>
+              <strong className="mono-num">{costEstimate.sellCents!==null?money(costEstimate.sellCents):'—'}</strong>
+            </div>
+            <div className="wizard-review-item">
+              <span>Est. gross margin</span>
+              <strong className="mono-num" style={{color:costEstimate.marginCentavos!==null?(costEstimate.marginCentavos<0?'var(--danger-ink)':costEstimate.marginPct!==null&&costEstimate.marginPct>=50?'var(--ok-ink)':'var(--ink)'):undefined}}>
+                {costEstimate.marginCentavos!==null?`${money(costEstimate.marginCentavos)}${costEstimate.marginPct!==null?` (${costEstimate.marginPct.toFixed(0)}%)`:''}`:'Enter price & ingredients'}
+              </strong>
+            </div>
+          </div>
+        )}
+        {costEstimate.missingCost&&<small className="muted">Some selected ingredients have zero stocked value yet; receive opening stock to estimate their unit cost.</small>}
 
         {progress&&(
           <div className="notice" role="status" style={{marginBottom:0}}>
@@ -761,15 +887,20 @@ export function MenuWorkspace(c:Context){
   const enrichedCatalog:Row[]=(catalog.data??[]).map((r):Row=>{
     const pol=policyMap.get(str(r.variantId));
     const rawStation=pol?str(pol.kitchenStation):'UNASSIGNED';
+    const boundRecipe=r.recipeVersionId?(recipes.data??[]).find(v=>v.versionId===r.recipeVersionId):undefined;
+    const recipeSummary=boundRecipe&&Array.isArray(boundRecipe.ingredients)
+      ?(boundRecipe.ingredients as Row[]).map(ing=>`${itemLabel(ing.itemId)} (${stockAmount(ing.quantity,baseUnit(items.data,ing.itemId))})`).join(', ')
+      :r.stockStrategy==='non_stock_service'?'No stock deducted':itemLabel(r.itemId);
     return {
       ...r,
       kitchenStation:stationLabel(rawStation),
       locationName:locLabel(r.locationId),
       strategyText:strategyLabel(r.stockStrategy),
+      recipeSummary,
       availabilityText:projectionLabel(r.availabilityStatus),
     };
   }).filter(r=>{
-    const matchQ=!search.trim()||`${str(r.description)} ${str(r.kitchenStation)} ${str(r.strategyText)}`.toLowerCase().includes(search.trim().toLowerCase());
+    const matchQ=!search.trim()||`${str(r.description)} ${str(r.kitchenStation)} ${str(r.strategyText)} ${str(r.recipeSummary)}`.toLowerCase().includes(search.trim().toLowerCase());
     const matchStatus=statusFilter==='All'||(statusFilter==='Enabled'?r.enabled===true:r.enabled===false);
     return matchQ&&matchStatus;
   });
@@ -850,6 +981,18 @@ export function MenuWorkspace(c:Context){
       />
       {activeDest==='products'&&(
         <div className="thermal-stack">
+          <InlineGuide
+            title="How menu products connect to stock and kitchen"
+            steps={[
+              'Click + Add menu product to add a made-to-order drink (uses a recipe), packaged item (1-for-1 stock), or service.',
+              'Pick the Kitchen station (Bar, Hot Kitchen, Pastry) so paid orders route to the right barista screen.',
+              'Products stay safely hidden as drafts until all steps finish, then appear live at Point of Sale.',
+            ]}
+            nextLinks={[
+              {label:'Check ingredient stock',href:'#/erp/balances'},
+              {label:'Open Point of Sale',href:'#/pos/sell'},
+            ]}
+          />
           <StatStrip items={[
             {label:'Menu products',value:catalog.data?.length??'—',hint:`${liveCount} live on POS`},
             {label:'Published recipes',value:recipes.data?.length??'—'},
@@ -875,9 +1018,9 @@ export function MenuWorkspace(c:Context){
                 cols={[
                   ['description','Product & variant'],
                   ['unitCentavos','Price',true],
-                  ['strategyText','Stock strategy'],
+                  ['strategyText','Type'],
+                  ['recipeSummary','Recipe / stock'],
                   ['kitchenStation','Kitchen station'],
-                  ['locationName','Stock location'],
                   ['availabilityText','POS availability'],
                   ['enabled','Live'],
                 ]}
@@ -893,6 +1036,16 @@ export function MenuWorkspace(c:Context){
                           onClick={()=>void startResumeDraft(r)}
                         >
                           Resume draft
+                        </button>
+                      )}
+                      {qualification&&(
+                        <button
+                          type="button"
+                          className="secondary compact-btn"
+                          disabled={c.busy}
+                          onClick={()=>{setPriceVar(str(r.variantId));setPriceAmt(((Number(r.unitCentavos)||0)/100).toFixed(2));setPriceFrom(today);setPriceTo('');setPriceDrawer(true);}}
+                        >
+                          Price
                         </button>
                       )}
                       <button
@@ -1129,7 +1282,7 @@ export function MenuWorkspace(c:Context){
               ))}
             </div>
           )}
-          <Btn disabled={c.busy||!recDesc.trim()||!recYield.trim()||!recLines.length} onClick={()=>void c.run(()=>erp('recipe-version',{versionId:uid(),description:bounded(recDesc,200),yield:quantity(recYield),ingredients:recLines.map(x=>({locationId:id(x.locationId),itemId:id(x.itemId),quantity:quantity(x.quantity)}))}),{title:'Publish recipe version',onSuccess:()=>{setRecLines([]);setRecDesc('');setRecipeDrawer(false);}})}>Publish recipe version</Btn>
+          <Btn disabled={c.busy||!recDesc.trim()||!recYield.trim()||!recLines.length} onClick={()=>void c.run(()=>erp('recipe-version',{recipeId:uid(),versionId:uid(),description:bounded(recDesc,200),minimumSaleIncrement:1,yield:quantity(recYield),ingredients:recLines.map(x=>({itemId:id(x.itemId),quantity:quantity(x.quantity)}))}),{title:'Publish recipe version',onSuccess:()=>{setRecLines([]);setRecDesc('');setRecipeDrawer(false);}})}>Publish recipe version</Btn>
         </div>
       </Dialog>
 

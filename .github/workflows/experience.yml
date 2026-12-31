@@ -1,9 +1,9 @@
 name: Web and native build qualification
 on:
   push:
-    branches: ['forge/cafe-r1-rehearsal-*','forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-r1-rehearsal-*','forge/cafe-erp-r1-integration']
   pull_request:
-    branches: ['forge/cafe-erp-r1-integration']
+    branches: ['main','forge/cafe-erp-r1-integration']
 permissions:
   contents: read
 concurrency:
@@ -49,8 +49,10 @@ jobs:
           fi
           npm audit --json > ../evidence-web/npm-audit.json
           npm run build
+          npm run build:operational
           npm test | tee ../evidence-web/unit.txt
           npx playwright install --with-deps chromium
+          npx playwright test --config ../tests/browser/client-only.config.ts --reporter=line | tee ../evidence-web/client-only-browser.txt
           test "$locked" = 1
       - name: Real HTTPS browser IAM and responsive qualification
         shell: bash
@@ -132,11 +134,11 @@ jobs:
           export CAFE_TEST_OPERATOR_PASSWORD='Synthetic-CI-user-2026!'
           source deploy/start-qualification.sh
           python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-operations/fixture.txt
-          test -f tests/browser/operations.spec.ts
+          test -f tests/browser/pilot-operations.spec.ts
           cd web
-          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- pilot-operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
           python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=2 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
-          python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
+          python3 ../deploy/verify-browser-evidence.py pilot ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
         shell: bash
@@ -180,7 +182,7 @@ jobs:
           dotnet workload install ${{ matrix.workload }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet workload list | Out-File evidence-native/workloads.txt
-          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:TargetFrameworks=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:CafeNativeTargetFramework=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

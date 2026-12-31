@@ -1299,4 +1299,96 @@ public sealed class ThermalPrintingTests
         }
         Assert.Contains(jobId, ledger.GetPendingUncertainJobIds(branchId, terminalId));
     }
+
+    [Fact]
+    public async Task HttpNativeAuthorityVerifier_RendersBackendCustomerReceiptAndKitchenTicketEnvelopes()
+    {
+        var origin = new Uri("https://pos.cafe.internal/");
+        var branchId = Guid.NewGuid();
+        var terminalGuid = Guid.NewGuid();
+        var terminalId = terminalGuid.ToString("D");
+        var saleId = Guid.NewGuid();
+        var customerJobId = Guid.NewGuid();
+        var kitchenJobId = Guid.NewGuid();
+
+        var backendCustomerJson = JsonSerializer.Serialize(new
+        {
+            classification = "INTERNAL NON-FISCAL CUSTOMER RECEIPT",
+            documentKind = "CustomerReceipt",
+            branchName = "Cafe Yza Main",
+            saleId,
+            orderState = "Fulfilled",
+            cashierName = "Maria Santos",
+            confirmedAt = DateTimeOffset.UtcNow,
+            isReprint = false,
+            copyNumber = 0,
+            bill = new
+            {
+                total = 28500L,
+                lines = new[]
+                {
+                    new { description = "Iced Spanish Latte 16oz", quantity = 2, totalCentavos = 30000L }
+                }
+            },
+            tenders = new[]
+            {
+                new { channel = "CASH", appliedCentavos = 28500L, state = "Confirmed" }
+            },
+            reason = "Customer copy"
+        });
+
+        var backendKitchenJson = JsonSerializer.Serialize(new
+        {
+            classification = "INTERNAL KITCHEN ORDER TICKET — NON-FISCAL",
+            documentKind = "KitchenTicket",
+            branchName = "Cafe Yza Main",
+            saleId,
+            orderState = "Confirmed",
+            station = "BAR",
+            confirmedAt = DateTimeOffset.UtcNow,
+            isReprint = false,
+            copyNumber = 0,
+            items = new[]
+            {
+                new { station = "BAR", description = "Iced Spanish Latte 16oz", quantity = 2 }
+            },
+            reason = "Bar station ticket"
+        });
+
+        var handler = new MockHttpHandler(req =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path == "/api/v1/auth/session")
+                return JsonResponse(HttpStatusCode.OK, """{"actorId":"11111111-1111-4111-8111-111111111111"}""");
+            if (path == $"/api/v1/platform/branches/{branchId:D}/devices/current")
+                return JsonResponse(HttpStatusCode.OK, $$"""{"terminalId":"{{terminalId}}","deviceId":"{{Guid.NewGuid():D}}"}""");
+            if (path == $"/api/v1/business/branches/{branchId:D}/erp/thermal-print-jobs")
+            {
+                return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new[]
+                {
+                    CreateServerJobRow(customerJobId, "Pending", documentKind: "CustomerReceipt", payloadJson: backendCustomerJson),
+                    CreateServerJobRow(kitchenJobId, "Pending", documentKind: "KitchenTicket", payloadJson: backendKitchenJson)
+                }));
+            }
+            return JsonResponse(HttpStatusCode.NotFound, "{}");
+        });
+
+        var verifier = new HttpNativeAuthorityVerifier(_ => Task.FromResult<string?>("__Host-cafe-session=valid"), handler);
+
+        var customerRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, customerJobId, ApiProfile: "operational"));
+        Assert.True(customerRes.Allowed, customerRes.Message);
+        Assert.NotNull(customerRes.AuthoritativeEscPosBytes);
+        var customerText = System.Text.Encoding.ASCII.GetString(customerRes.AuthoritativeEscPosBytes!);
+        Assert.Contains("Cafe Yza Main", customerText);
+        Assert.Contains("Iced Spanish Latte 16oz", customerText);
+        Assert.Contains("PHP 285.00", customerText);
+
+        var kitchenRes = await verifier.VerifyAsync(origin, new("print-job", branchId, terminalId, kitchenJobId, ApiProfile: "operational"));
+        Assert.True(kitchenRes.Allowed, kitchenRes.Message);
+        Assert.NotNull(kitchenRes.AuthoritativeEscPosBytes);
+        var kitchenText = System.Text.Encoding.ASCII.GetString(kitchenRes.AuthoritativeEscPosBytes!);
+        Assert.Contains("KITCHEN ORDER TICKET", kitchenText);
+        Assert.Contains("2x Iced Spanish Latte 16oz", kitchenText);
+        Assert.Contains("STATION: BAR", kitchenText);
+    }
 }

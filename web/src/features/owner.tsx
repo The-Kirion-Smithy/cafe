@@ -8,6 +8,7 @@ import {has,reason,ApiError,iam,request,change,withSessionLock,type Admin,type E
 import {read,execute,sales,erp,register,uid,id,version,cents,quantity,money,businessPath,type Operation,type Row,type Receipt} from '../qualification-api';
 import {RecoveryReviews} from './recovery-reviews';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {Dialog} from '../ui/Dialog';
 import {CheckCard} from '../ui/FormControls';
 import {CurrencyBarChart,TrendBarChart} from '../ui/Charts';
@@ -360,19 +361,22 @@ export function Owner(c:Context){
  const [movementChecking,setMovementChecking]=useState(false),[movementError,setMovementError]=useState('');const movementLock=useRef(false);
  const [why,setWhy]=useState(''),[reviewReason,setReviewReason]=useState(''),[drawerReason,setDrawerReason]=useState(''),[movementAmount,setMovementAmount]=useState(''),[movementKind,setMovementKind]=useState('Drop'),[journal,setJournal]=useState('');
  const [inboxFilter,setInboxFilter]=useState<'all'|'shifts'|'voids'|'evidence'|'drawer-ops'|'expenses'|'reversals'>('all');
- const [inboxItem,setInboxItem]=useState<{kind:'shift'|'void'|'evidence'|'drawer-cancel'|'drawer-new';row:Row}|null>(null);
+ const [inboxItem,setInboxItem]=useState<{kind:'shift'|'void'|'evidence'|'drawer-cancel'|'drawer-new'|'expense';row:Row}|null>(null);
  const financeCandidates=useRead<Row[]>(c,'erp','mixed-reversal-candidates','approve_finance',true);
  const financeCustody=financeCandidates.data!==undefined;
  const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),voidCandidates=useRead<Row[]>(c,'sales','void-candidates','approve_void',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
+ const pendingExpensesQ=useRead<Row[]>(c,'erp',qualification?'expense-requests?limit=50&offset=0':'','approve-cash-operation',true,'sales');
+ const pendingExpenses=(pendingExpensesQ.data??[]).filter(r=>['Pending','ApprovalStale'].includes(str(r.state)));
  const discrepancyPolicies=useRead<Row[]>(c,'erp',qualification?'discrepancy-policies':'','approve-close',false,'sales');
  const discrepancyInvestigations=useRead<Row[]>(c,'erp',qualification?'discrepancy-investigations?limit=30&offset=0':'','approve-close',false,'sales');
+ const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','approve-close',false,'sales');
  async function verifyMovement(row:Row,action:'approve'|'cancel'){if(movementLock.current||c.busy)return;movementLock.current=true;setMovementChecking(true);setMovementError('');try{const snapshot=await read<Row[]>(c.branch,'sales','drawer-review');const latest=snapshot.find(x=>x.shiftId===row.shiftId);if(!latest||latest.shiftVersion!==row.shiftVersion||JSON.stringify(latest.pendingOperation)!==JSON.stringify(row.pendingOperation)){setMovementError('Drawer custody changed. Review the refreshed shift version and submit again. No approval or cancellation was sent.');c.refresh();return;}if(action==='approve'){if(movementKind==='Expense'&&!financeCustody)throw Error('Expense accounting unavailable. Refresh finance authority.');void c.run(()=>sales('approve-cash-operation',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:uid(),kind:movementKind,amountCentavos:cents(movementAmount),approvalId:uid(),reason:drawerReason.trim()}),{title:'Approve drawer movement',critical:true,confirmTitle:`Approve ${movementLabel(movementKind)} of ${movementAmount} PHP?`,confirmBody:`Applies to ${str(row.cashierName)}'s open drawer.`,confirmLabel:'Approve movement',onSuccess:()=>{setMovementAmount('');setDrawerReason('');}});}else{const pending=row.pendingOperation as Row;void c.run(()=>sales('drawer-operation-cancel',{shiftId:id(row.shiftId),shiftVersion:version(row.shiftVersion),operationId:id(pending.operationId),reason:drawerReason.trim()}),{title:'Cancel pending drawer movement',critical:true,confirmTitle:'Cancel pending drawer movement?',confirmBody:'Cancel only after independently verifying no cash was moved.',confirmLabel:'Cancel movement',confirmTone:'danger',onSuccess:()=>setDrawerReason('')});}}catch(e){setMovementError(reason(e));c.onError(e);}finally{movementLock.current=false;setMovementChecking(false);}}
  const readiness=useRead<Row>(c,'erp',qualification&&c.grant('erp','stock_read')?'setup-readiness':'','stock_read');
  const readinessChecks=Array.isArray(readiness.data?.checks)?readiness.data.checks as Row[]:[];
  const completedChecks=readinessChecks.filter(ch=>ch.ready===true).length;
  const incompleteChecks=readinessChecks.filter(ch=>ch.ready!==true);
  const drawerOpsCount=drawerReview.data?.filter(r=>!!r.pendingOperation).length??0;
- const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(voidCandidates.data?.length??0)+drawerOpsCount+(financeCandidates.data?.length??0);
+ const approvalBadge=(review.data?.length??0)+(evidence.data?.length??0)+(voidCandidates.data?.length??0)+drawerOpsCount+pendingExpenses.length+(financeCandidates.data?.length??0);
  const hasAnyApproval=review.allowed||voidCandidates.allowed||evidence.allowed||drawerReview.allowed||qualification||financeCustody;
  const hasOverview=report.allowed||regs.allowed||(qualification&&c.grant('erp','stock_read'));
  const recoveryAccess=['physical-recovery-review','drawer-recovery-review','delivery-custody-review','delivery-custody-approve','delivery-custody-resolve'].some(a=>c.grant('sales',a));
@@ -401,23 +405,32 @@ export function Owner(c:Context){
  const validDests=new Set([...navCategories.flatMap(cat=>cat.items.map(i=>i.id)),'shifts','voids','evidence','drawer-ops','registers','tables','reservations','readiness','policies']);
  const defaultDest=report.allowed?'overview':recoveryAccess&&!review.allowed&&!voidCandidates.allowed&&!evidence.allowed&&!drawerReview.allowed?'recovery':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
+ useEffect(()=>{
+  const base=window.location.pathname+window.location.search;
+  if(c.subRoute==='registers')window.location.replace(base+'#/devices/registers');
+  else if(c.subRoute==='tables'||c.subRoute==='reservations')window.location.replace(base+'#/fulfillment/floor');
+  else if(c.subRoute==='policies')window.location.replace(base+'#/settings/policies');
+  else if(c.subRoute==='approvals'||c.subRoute==='shifts'||c.subRoute==='voids'||c.subRoute==='evidence'||c.subRoute==='drawer-ops')c.refresh();
+ },[c.subRoute]);
  const effectiveInboxFilter=approvalLegacyMap[activeDest]??inboxFilter;
  const subnavActiveId=approvalLegacyMap[activeDest]?'approvals':activeDest;
  const selectDest=(dest:string)=>{if(dest==='approvals')setInboxFilter('all');window.location.hash='#/owner/'+dest;};
 
- type InboxRecord={id:string;kind:'shift'|'void'|'evidence'|'drawer-cancel';typeLabel:string;refLabel:string;actorLabel:string;detail:string;amountCentavos:unknown;row:Row};
+ type InboxRecord={id:string;kind:'shift'|'void'|'evidence'|'drawer-cancel'|'expense';typeLabel:string;refLabel:string;actorLabel:string;detail:string;amountCentavos:unknown;row:Row};
  const unifiedInbox:InboxRecord[]=[
   ...(review.allowed?(review.data??[]).map(r=>({id:'shift-'+str(r.shiftId),kind:'shift' as const,typeLabel:'Shift count',refLabel:'Shift '+shortCode(r.shiftId),actorLabel:typeof r.cashierName==='string'&&r.cashierName.trim()?r.cashierName:'Counted shift',detail:`Expected ${money(r.expectedCentavos)} · Counted ${money(r.actualCentavos)}`,amountCentavos:r.varianceCentavos,row:r})):[]),
   ...(voidCandidates.allowed?(voidCandidates.data??[]).map(r=>({id:'void-'+str(r.saleId),kind:'void' as const,typeLabel:'Order cancellation',refLabel:'Order '+shortCode(r.saleId),actorLabel:str(r.cashierName),detail:`${str(r.description)} × ${str(r.quantity)} · Unpaid`,amountCentavos:r.totalCentavos,row:r})):[]),
   ...(evidence.allowed?(evidence.data??[]).map(r=>({id:'ev-'+str(r.tenderId),kind:'evidence' as const,typeLabel:'Payment proof',refLabel:str(r.channel)+' · '+str(r.evidenceReference),actorLabel:'Clearing verification',detail:'Verify actual receipt in merchant bank / e-wallet app',amountCentavos:r.amountCentavos,row:r})):[]),
   ...(drawerReview.allowed?(drawerReview.data??[]).filter(r=>!!r.pendingOperation).map(r=>{const p=r.pendingOperation as Row;return{id:'dr-'+str(r.shiftId),kind:'drawer-cancel' as const,typeLabel:'Pending drawer op',refLabel:movementLabel(p.kind),actorLabel:str(r.cashierName),detail:str(p.reason),amountCentavos:p.amountCentavos,row:r};}):[]),
+  ...(pendingExpensesQ.allowed?pendingExpenses.map(r=>({id:'exp-'+str(r.requestId),kind:'expense' as const,typeLabel:'Petty cash',refLabel:str(r.description),actorLabel:'Shift '+shortCode(r.shiftId),detail:`Category: ${str(r.category)} · Ref: ${str(r.evidenceReference)}`,amountCentavos:r.amountCentavos,row:r})):[]),
  ];
  const filteredInbox=unifiedInbox.filter(item=>
   effectiveInboxFilter==='all'||
   (effectiveInboxFilter==='shifts'&&item.kind==='shift')||
   (effectiveInboxFilter==='voids'&&item.kind==='void')||
   (effectiveInboxFilter==='evidence'&&item.kind==='evidence')||
-  (effectiveInboxFilter==='drawer-ops'&&item.kind==='drawer-cancel')
+  (effectiveInboxFilter==='drawer-ops'&&item.kind==='drawer-cancel')||
+  (effectiveInboxFilter==='expenses'&&item.kind==='expense')
  );
  const openShiftsForNewDrawerOp=(drawerReview.data??[]).filter(r=>!r.pendingOperation);
 
@@ -444,6 +457,7 @@ export function Owner(c:Context){
      {id:'voids',label:'Order cancellations',count:voidCandidates.data?.length??0,hint:'Unpaid customer orders waiting manager void approval'},
      {id:'evidence',label:'Payment evidence',count:evidence.data?.length??0,hint:'Legacy clearing confirmations awaiting verification'},
      {id:'drawer-ops',label:'Drawer movements',count:drawerOpsCount,hint:'Pending cash drops or payouts needing completion'},
+     {id:'expenses',label:'Petty cash expenses',count:pendingExpenses.length,hint:'Cashier petty cash requests awaiting manager approval'},
      {id:'reversals',label:'Mixed reversals',count:financeCandidates.data?.length??0,hint:'Pre-prep full tender reversal approvals'},
     ].filter(x=>x.count>0);
 
@@ -550,12 +564,25 @@ export function Owner(c:Context){
       subtitle="Select a pending record to inspect server-verified facts and record an independent decision."
       action={
        <div className="action-row">
+        {qualification&&<button type="button" className="secondary compact-btn" onClick={()=>selectDest('expenses')}>Expense policies →</button>}
         {c.grant('erp','procurement_read')&&<a className="secondary-link-btn compact-btn" href="#/erp/orders">Purchase approvals</a>}
         {c.grant('erp','stock_read')&&<a className="secondary-link-btn compact-btn" href="#/erp/adjustments">Stock approvals</a>}
         {c.grant('people','attendance.approve')&&<a className="secondary-link-btn compact-btn" href="#/people/branch-time">Attendance approvals</a>}
        </div>
       }
      >
+      <InlineGuide
+       title="How manager approvals work"
+       steps={[
+        'Every pending shift variance, petty cash expense, order cancellation, digital payment proof, and drawer move appears here.',
+        'Click Review on any item to inspect the facts and approve or reject in one drawer.',
+        'Dual control applies: you can only approve requests submitted by another staff member.',
+       ]}
+       nextLinks={[
+        {label:'Purchase approvals',href:'#/erp/orders'},
+        {label:'Branch cash & variance policies',href:'#/settings/policies'},
+       ]}
+      />
       <div className="inbox-filters" role="group" aria-label="Filter approvals by category">
        <button type="button" className={'inbox-filter-btn'+(effectiveInboxFilter==='all'?' active':'')} onClick={()=>{setInboxFilter('all');if(activeDest!=='approvals')selectDest('approvals');}}>
         <span>All pending</span>
@@ -585,9 +612,10 @@ export function Owner(c:Context){
          {drawerOpsCount>0&&<span className="ws-tab-badge">{drawerOpsCount}</span>}
         </button>
        )}
-       {qualification&&(
-        <button type="button" className="inbox-filter-btn" onClick={()=>selectDest('expenses')}>
-         <span>Expenses &amp; float →</span>
+       {pendingExpensesQ.allowed&&(
+        <button type="button" className={'inbox-filter-btn'+(effectiveInboxFilter==='expenses'?' active':'')} onClick={()=>{setInboxFilter('expenses');if(activeDest!=='approvals')selectDest('approvals');}}>
+         <span>Petty cash</span>
+         {pendingExpenses.length>0&&<span className="ws-tab-badge">{pendingExpenses.length}</span>}
         </button>
        )}
        {financeCustody&&(
@@ -674,38 +702,155 @@ export function Owner(c:Context){
        inboxItem?.kind==='shift'?`Review shift variance · ${shortCode(inboxItem.row.shiftId)}`:
        inboxItem?.kind==='void'?`Approve cancellation · ${shortCode(inboxItem.row.saleId)}`:
        inboxItem?.kind==='evidence'?`Verify payment proof · ${str(inboxItem.row.channel)}`:
+       inboxItem?.kind==='expense'?`Review petty cash expense · ${str(inboxItem.row.description)}`:
        inboxItem?.kind==='drawer-cancel'?'Review pending drawer movement':
        `Authorize drawer movement · ${str(inboxItem?.row.cashierName)}`
       }
       subtitle="Independent manager verification · Decision and physical execution remain separate"
       variant="drawer-right"
      >
-      {inboxItem?.kind==='shift'&&(
+      {inboxItem?.kind==='shift'&&(()=>{
+       const shiftRow=(review.data??[]).find(r=>r.shiftId===inboxItem.row.shiftId)??inboxItem.row;
+       return (
        <div className="form-stack" style={{marginTop:0}}>
         <dl className="report-detail">
-         <div><dt>Shift</dt><dd>Shift {shortCode(inboxItem.row.shiftId)}</dd></div>
-         <div><dt>Cashier</dt><dd>{typeof inboxItem.row.cashierName==='string'&&inboxItem.row.cashierName.trim()?inboxItem.row.cashierName:'Counted shift'}</dd></div>
-         <div><dt>Expected cash</dt><dd className="mono-num">{money(inboxItem.row.expectedCentavos)}</dd></div>
-         <div><dt>Counted cash</dt><dd className="mono-num">{money(inboxItem.row.actualCentavos)}</dd></div>
-         <div><dt>Variance</dt><dd className="mono-num"><strong>{money(inboxItem.row.varianceCentavos)}</strong></dd></div>
+         <div><dt>Shift</dt><dd>Shift {shortCode(shiftRow.shiftId)}</dd></div>
+         <div><dt>Lifecycle stage</dt><dd>{humanStatus(shiftRow.state??'Counted')}</dd></div>
+         <div><dt>Cashier</dt><dd>{typeof shiftRow.cashierName==='string'&&shiftRow.cashierName.trim()?shiftRow.cashierName:'Counted shift'}</dd></div>
+         {typeof shiftRow.closeReason==='string'&&shiftRow.closeReason.trim()&&<div><dt>Close reason</dt><dd>{shiftRow.closeReason}</dd></div>}
+         <div><dt>Expected cash</dt><dd className="mono-num">{money(shiftRow.expectedCentavos)}</dd></div>
+         <div><dt>Counted cash</dt><dd className="mono-num">{money(shiftRow.actualCentavos)}</dd></div>
+         <div><dt>Variance</dt><dd className="mono-num"><strong>{money(shiftRow.varianceCentavos)}</strong></dd></div>
+         {typeof shiftRow.varianceNote==='string'&&shiftRow.varianceNote.trim()&&<div><dt>Cashier explanation</dt><dd>{shiftRow.varianceNote}</dd></div>}
         </dl>
         <Input label="Approval reason" value={why} set={setWhy} placeholder="e.g. Verified shortage and logged count note"/>
+        {(()=>{
+         const shiftDailyExpenses=(closingDailyExpenses.data??[]).filter(e=>e.shiftId===shiftRow.shiftId);
+         return <>
+          {shiftDailyExpenses.length>0&&(
+           <div className="banner-info">
+            <strong>Scheduled daily expenses carried forward ({shiftDailyExpenses.length}):</strong>{' '}
+            {shiftDailyExpenses.map(e=>`${str(e.description)} (${money(e.amountCentavos)})`).join(', ')}
+           </div>
+          )}
+          <div className="action-row">
+           {shiftRow.state==='ClosingAuthorization'&&typeof shiftRow.shiftVersion==='number'?(
+            <Btn
+             className="primary"
+             disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+             onClick={()=>{
+              const target=shiftRow;
+              void c.run(()=>sales('authorize-close',{shiftId:id(target.shiftId),shiftVersion:version(target.shiftVersion),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim(),dailyExpenseHandovers:shiftDailyExpenses.length>0?shiftDailyExpenses.map(e=>id(e.requestId)):undefined}),{
+               title:'Authorize variance and close shift',
+               critical:true,
+               confirmTitle:`Authorize variance (${money(target.varianceCentavos)}) and close shift ${shortCode(target.shiftId)}?`,
+               confirmBody:shiftDailyExpenses.length>0
+                ?`Finalizes shift closeout, carries forward ${shiftDailyExpenses.length} outstanding daily expense(s), persists the immutable shift summary, and locks the counter register.`
+                :'Finalizes shift closeout, persists the immutable shift summary, and locks the counter register.',
+               confirmLabel:'Authorize & close shift',
+               onSuccess:()=>{setInboxItem(null);setWhy('');},
+              });
+             }}
+            >
+             Authorize &amp; close shift ({money(shiftRow.varianceCentavos)})
+            </Btn>
+           ):(
+            <Btn
+             className="primary"
+             disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+             onClick={()=>{
+              const target=shiftRow;
+              void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
+               title:'Approve shift count & close shift',
+               critical:true,
+               confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift ${shortCode(target.shiftId)}?`,
+               confirmBody:'Authorizes the cashier to close the shift and posts any cash over/short variance.',
+               confirmLabel:'Approve variance',
+               onSuccess:()=>{setInboxItem(null);setWhy('');},
+              });
+             }}
+            >
+             Approve difference ({money(shiftRow.varianceCentavos)})
+            </Btn>
+           )}
+           <button type="button" className="secondary" onClick={()=>setInboxItem(null)}>Cancel</button>
+          </div>
+          {shiftRow.state==='ClosingAuthorization'&&(
+           <details className="details-disclosure" style={{marginTop:'6px'}}>
+            <summary>Alternative: Approve variance only (cashier finalizes separately)</summary>
+            <div style={{marginTop:'8px'}}>
+             <Btn
+              className="secondary compact-btn"
+              disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+              onClick={()=>{
+               const target=shiftRow;
+               void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
+                title:'Approve shift count variance',
+                critical:true,
+                confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift ${shortCode(target.shiftId)}?`,
+                confirmBody:'Grants approval only; the cashier must return to Point of Sale to finalize closeout.',
+                confirmLabel:'Approve variance',
+                onSuccess:()=>{setInboxItem(null);setWhy('');},
+               });
+              }}
+             >
+              Approve difference only ({money(shiftRow.varianceCentavos)})
+             </Btn>
+            </div>
+           </details>
+          )}
+         </>;
+        })()}
+       </div>
+       );
+      })()}
+
+      {inboxItem?.kind==='expense'&&(
+       <div className="form-stack" style={{marginTop:0}}>
+        <dl className="report-detail">
+         <div><dt>Description</dt><dd>{str(inboxItem.row.description)}</dd></div>
+         <div><dt>Category</dt><dd>{str(inboxItem.row.category)}</dd></div>
+         <div><dt>Amount</dt><dd className="mono-num"><strong>{money(inboxItem.row.amountCentavos)}</strong></dd></div>
+         <div><dt>Supporting reference</dt><dd>{str(inboxItem.row.evidenceReference)}</dd></div>
+         <div><dt>Shift</dt><dd>{shortCode(inboxItem.row.shiftId)}</dd></div>
+        </dl>
+        <Input label="Decision reason" value={why} set={setWhy} placeholder="e.g. Verified ice receipt for counter bar"/>
+        {inboxItem.row.requestedBy===c.actor&&<p className="field-error" role="alert">Dual control: a different manager must approve your own expense request.</p>}
         <div className="action-row">
          <Btn
-          disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
+          className="primary"
+          disabled={c.busy||inboxItem.row.requestedBy===c.actor||!why.trim()}
           onClick={()=>{
            const target=inboxItem.row;
-           void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
-            title:'Approve shift count & close shift',
+           void c.run(()=>erp('expense-decision',{requestId:id(target.requestId),shiftVersion:version(target.shiftVersion),approvalId:uid(),approve:true,reason:bounded(why,160)}),{
+            title:'Approve petty cash expense',
             critical:true,
-            confirmTitle:`Approve variance of ${money(target.varianceCentavos)} for shift ${shortCode(target.shiftId)}?`,
-            confirmBody:'Authorizes the cashier to close the shift and posts any cash over/short variance.',
-            confirmLabel:'Approve variance',
+            confirmTitle:`Approve ${money(target.amountCentavos)} petty cash for "${str(target.description)}"?`,
+            confirmBody:'Authorizes the cashier to take this exact amount from the drawer.',
+            confirmLabel:'Approve expense',
             onSuccess:()=>{setInboxItem(null);setWhy('');},
            });
           }}
          >
-          Approve difference ({money(inboxItem.row.varianceCentavos)})
+          Approve expense ({money(inboxItem.row.amountCentavos)})
+         </Btn>
+         <Btn
+          className="danger"
+          disabled={c.busy||inboxItem.row.requestedBy===c.actor||!why.trim()}
+          onClick={()=>{
+           const target=inboxItem.row;
+           void c.run(()=>erp('expense-decision',{requestId:id(target.requestId),shiftVersion:version(target.shiftVersion),approvalId:null,approve:false,reason:bounded(why,160)}),{
+            title:'Reject petty cash expense',
+            critical:true,
+            confirmTitle:`Reject petty cash request "${str(target.description)}"?`,
+            confirmBody:'Declines the request; no cash leaves the drawer.',
+            confirmLabel:'Reject expense',
+            confirmTone:'danger',
+            onSuccess:()=>{setInboxItem(null);setWhy('');},
+           });
+          }}
+         >
+          Reject
          </Btn>
          <button type="button" className="secondary" onClick={()=>setInboxItem(null)}>Cancel</button>
         </div>

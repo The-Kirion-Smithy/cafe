@@ -51,7 +51,7 @@ public sealed partial class PostgresErpTransactions
         new("2100-BOOKING-DEPOSITS", "liability", "booking_deposits"),
         new("2150-CUSTOMER-ADVANCES", "liability", "customer_advances"),
         new("4000-SALES-TENDER-CONTROL", "income", "sales_revenue"),
-        new("5000-COST-OF-GOODS-SOLD", "expense", "cost_of_goods"),
+        new("5000-COST-OF-GOODS-SOLD", "cost_of_goods", "cost_of_goods"),
         new("6010-CASH-EXPENSES", "expense", "cash_expenses"),
         new("6020-MERCHANT-FEES", "expense", "merchant_fees"),
         new("6030-STOCK-LOSS-WASTE", "expense", "stock_loss_waste"),
@@ -219,10 +219,10 @@ public sealed partial class PostgresErpTransactions
 
             var openShifts = await s.One("""
                 SELECT count(*)::int FROM sales_shift
-                WHERE branch_id=@branch AND state IN ('Open', 'Counted') AND business_date BETWEEN @start AND @end
+                WHERE branch_id=@branch AND state <> 'Closed' AND business_date BETWEEN @start AND @end
                 """, r => r.GetInt32(0), ("start", period.Start), ("end", period.End));
             if (openShifts > 0)
-                throw new InvalidOperationException($"Cannot close accounting month while {openShifts} unresolved (open or counted) cashier shift(s) remain in the period");
+                throw new InvalidOperationException($"Cannot close accounting month while {openShifts} unresolved cashier shift(s) remain in the period");
 
             var totals = await s.One("""
                 SELECT count(DISTINCT j.journal_id), COALESCE(sum(l.debit_centavos),0), COALESCE(sum(l.credit_centavos),0)

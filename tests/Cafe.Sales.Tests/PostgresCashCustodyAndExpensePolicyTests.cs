@@ -62,6 +62,10 @@ public sealed partial class PostgresSalesTests
 
         // Blind count with 8000 (shortage 2000 > investigation threshold 500)
         await f.Count(1, 8000);
+        var countedReview = Assert.Single(await f.ReadWork("sales", "approve-cash-operation", (s, w, t) => s.ClosingCustodyReviewAsync(w, t), f.Manager));
+        Assert.Equal(8000L, countedReview.CountedCentavos);
+        Assert.Equal(0L, countedReview.AcknowledgedDropCentavos);
+        Assert.Equal(closePol1, countedReview.PolicyRevisionId);
         // ApproveClose refused BEFORE independent investigation
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-close", (s, a) => s.ApproveCloseAsync(a, Request(), new(f.ShiftId, 2, Id(), "Shortage")), f.Manager));
         // Direct DB close also refused by trigger
@@ -69,14 +73,16 @@ public sealed partial class PostgresSalesTests
 
         // Independent supervisor records investigation
         var invId = Id();
-        await f.Call("approve-cash-operation", (s, a) => s.RecordDiscrepancyInvestigationAsync(a, new(invId, Id().ToString("N")), new(invId, invId, f.ShiftId, 2, "Miscounted change", "Reviewed CCTV and cash slip; confirmed 20.00 short")), f.Manager);
+        await f.Call("approve-cash-operation", (s, a) => s.RecordDiscrepancyInvestigationAsync(a, new(invId, Id().ToString("N")), new(invId, invId, f.ShiftId, 2, "Miscounted change", "Reviewed CCTV and cash slip; confirmed 20.00 short", discRev)), f.Manager);
         var closeApp = Id();
         await f.Call("approve-close", (s, a) => s.ApproveCloseAsync(a, Request(), new(f.ShiftId, 2, closeApp, "Shortage investigated")), f.Manager);
 
         // Close still blocked until NextShiftTransfer is independently verified!
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("close", (s, a) => s.CloseAsync(a, Request(), new(f.At(2), closeApp, "Shortage investigated"))));
         var transferId = Id();
-        await f.Call("approve-cash-operation", (s, a) => s.VerifyNextShiftTransferAsync(a, new(transferId, Id().ToString("N")), new(transferId, transferId, f.ShiftId, 2, "Sealed pouch #101 with 80.00")), f.Manager);
+        var badTransfer = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.VerifyNextShiftTransferAsync(a, new(badTransfer, Id().ToString("N")), new(badTransfer, badTransfer, f.ShiftId, 2, "Wrong count", closePol1, 9000)), f.Manager));
+        await f.Call("approve-cash-operation", (s, a) => s.VerifyNextShiftTransferAsync(a, new(transferId, Id().ToString("N")), new(transferId, transferId, f.ShiftId, 2, "Sealed pouch #101 with 80.00", closePol1, 8000)), f.Manager);
         await f.Call("close", (s, a) => s.CloseAsync(a, Request(), new(f.At(2), closeApp, "Shortage investigated")));
 
         // 2) Shift 2 opens under Hybrid policy: verified prior-shift transfer (8000) + approved additional funding (2000) = 10000
@@ -121,7 +127,13 @@ public sealed partial class PostgresSalesTests
         // Close refused before treasury deposit verification
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("close", (s, a) => s.CloseAsync(a, Request(), new(new Custody(shift3, f.Terminal, 3, 4), null, "Treasury deposit close"))));
         var depId = Id();
-        await f.Call("approve-cash-operation", (s, a) => s.RecordClosingTreasuryDepositAsync(a, new(depId, Id().ToString("N")), new(depId, depId, shift3, 4, "BPI-SLIP-20261204-01")), f.Manager);
+        var depositReview = Assert.Single(await f.ReadWork("sales", "approve-cash-operation", (s, w, t) => s.ClosingCustodyReviewAsync(w, t), f.Manager));
+        Assert.Equal(0L, depositReview.CountedCentavos);
+        Assert.Equal(5000L, depositReview.AcknowledgedDropCentavos);
+        Assert.Equal(closePol3, depositReview.PolicyRevisionId);
+        var badDeposit = Id();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Call("approve-cash-operation", (s, a) => s.RecordClosingTreasuryDepositAsync(a, new(badDeposit, Id().ToString("N")), new(badDeposit, badDeposit, shift3, 4, "Wrong amount", closePol3, 4000)), f.Manager));
+        await f.Call("approve-cash-operation", (s, a) => s.RecordClosingTreasuryDepositAsync(a, new(depId, Id().ToString("N")), new(depId, depId, shift3, 4, "BPI-SLIP-20261204-01", closePol3, 5000)), f.Manager);
         await f.Call("close", (s, a) => s.CloseAsync(a, Request(), new(new Custody(shift3, f.Terminal, 3, 4), null, "Treasury deposit close")));
     }
 }

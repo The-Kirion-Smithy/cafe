@@ -434,15 +434,23 @@ public sealed class HttpNativeAuthorityVerifier : INativeAuthorityVerifier
 
             if (string.Equals(documentKind, "CustomerReceipt", StringComparison.Ordinal))
             {
-                var doc = JsonSerializer.Deserialize<CustomerReceiptPrintPayload>(payloadJson, PayloadJsonOptions);
-                if (doc is null || string.IsNullOrWhiteSpace(doc.BranchName) || string.IsNullOrWhiteSpace(doc.OrderReference) || doc.Lines is null || doc.Tenders is null)
+                var payload = TryParseCustomerReceipt(payloadJson, isReprint, copyNumber);
+                if (payload is null)
                     return false;
 
-                branchName = doc.BranchName;
-                var effective = isReprint
-                    ? doc with { IsReprint = true, CopyNumber = Math.Max(1, copyNumber) }
-                    : doc;
-                escPosBytes = ThermalReceiptFormatter.FormatCustomerReceipt(effective, width);
+                branchName = payload.BranchName;
+                escPosBytes = ThermalReceiptFormatter.FormatCustomerReceipt(payload, width);
+                return true;
+            }
+
+            if (string.Equals(documentKind, "KitchenTicket", StringComparison.Ordinal))
+            {
+                var payload = TryParseKitchenTicket(payloadJson, isReprint, copyNumber);
+                if (payload is null)
+                    return false;
+
+                branchName = payload.BranchName;
+                escPosBytes = ThermalReceiptFormatter.FormatKitchenTicket(payload, width);
                 return true;
             }
 
@@ -452,6 +460,111 @@ public sealed class HttpNativeAuthorityVerifier : INativeAuthorityVerifier
         {
             return false;
         }
+    }
+
+    private static CustomerReceiptPrintPayload? TryParseCustomerReceipt(string payloadJson, bool isReprint, int copyNumber)
+    {
+        var direct = JsonSerializer.Deserialize<CustomerReceiptPrintPayload>(payloadJson, PayloadJsonOptions);
+        if (direct is not null && !string.IsNullOrWhiteSpace(direct.BranchName) && !string.IsNullOrWhiteSpace(direct.OrderReference) && direct.Lines is not null && direct.Tenders is not null)
+        {
+            return isReprint ? direct with { IsReprint = true, CopyNumber = Math.Max(1, copyNumber) } : direct;
+        }
+
+        // Backend SalesShiftCloseThermalPrinting CustomerReceipt envelope shape
+        using var doc = JsonDocument.Parse(payloadJson);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("branchName", out var bnEl) || bnEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(bnEl.GetString()))
+            return null;
+        if (!root.TryGetProperty("bill", out var billEl) || billEl.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var branchName = bnEl.GetString()!;
+        var saleIdText = root.TryGetProperty("saleId", out var sidEl) && sidEl.ValueKind == JsonValueKind.String ? sidEl.GetString() : null;
+        var orderRef = !string.IsNullOrWhiteSpace(saleIdText) && saleIdText!.Length >= 8
+            ? "RCP-" + saleIdText[..8].ToUpperInvariant()
+            : (!string.IsNullOrWhiteSpace(saleIdText) ? saleIdText! : "ORDER");
+        var cashierName = root.TryGetProperty("cashierName", out var cnEl) && cnEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(cnEl.GetString())
+            ? cnEl.GetString()! : "Cashier";
+        var recordedAt = root.TryGetProperty("confirmedAt", out var catEl) && catEl.TryGetDateTimeOffset(out var dt)
+            ? dt : DateTimeOffset.UtcNow;
+
+        var lines = new List<CustomerReceiptLine>();
+        if (billEl.TryGetProperty("lines", out var linesEl) && linesEl.ValueKind == JsonValueKind.Array && linesEl.GetArrayLength() > 0)
+        {
+            foreach (var item in linesEl.EnumerateArray())
+            {
+                var name = item.TryGetProperty("description", out var dEl) && dEl.ValueKind == JsonValueKind.String ? dEl.GetString() ?? "Item" : "Item";
+                var qty = item.TryGetProperty("quantity", out var qEl) && qEl.TryGetDecimal(out var qVal) ? qVal : 1m;
+                var lineTotal = item.TryGetProperty("totalCentavos", out var tEl) && tEl.TryGetInt64(out var tVal) ? tVal : 0L;
+                lines.Add(new CustomerReceiptLine(name, qty, lineTotal));
+            }
+        }
+        else if (billEl.TryGetProperty("description", out var descEl) && descEl.ValueKind == JsonValueKind.String)
+        {
+            var qty = billEl.TryGetProperty("quantity", out var qEl) && qEl.TryGetDecimal(out var qVal) ? qVal : 1m;
+            var total = billEl.TryGetProperty("total", out var tEl) && tEl.TryGetInt64(out var tVal) ? tVal : 0L;
+            lines.Add(new CustomerReceiptLine(descEl.GetString() ?? "Item", qty, total));
+        }
+        if (lines.Count == 0)
+            return null;
+
+        var totalCentavos = billEl.TryGetProperty("total", out var totEl) && totEl.TryGetInt64(out var tv)
+            ? tv : lines.Sum(x => x.LineTotalCentavos);
+        var subtotalCentavos = lines.Sum(x => x.LineTotalCentavos);
+        var discountCentavos = Math.Max(0L, subtotalCentavos - totalCentavos);
+
+        var tenders = new List<TenderSummaryLine>();
+        if (root.TryGetProperty("tenders", out var tendersEl) && tendersEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var t in tendersEl.EnumerateArray())
+            {
+                var method = t.TryGetProperty("channel", out var chEl) && chEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(chEl.GetString())
+                    ? chEl.GetString()! : (t.TryGetProperty("method", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "PAYMENT" : "PAYMENT");
+                var amt = t.TryGetProperty("appliedCentavos", out var aEl) && aEl.TryGetInt64(out var av)
+                    ? av : (t.TryGetProperty("amountCentavos", out var a2El) && a2El.TryGetInt64(out var av2) ? av2 : 0L);
+                tenders.Add(new TenderSummaryLine(method, amt, 1));
+            }
+        }
+
+        var payloadReprint = isReprint || (root.TryGetProperty("isReprint", out var repEl) && repEl.ValueKind == JsonValueKind.True);
+        var payloadCopy = copyNumber > 0 ? copyNumber : (root.TryGetProperty("copyNumber", out var copyEl) && copyEl.TryGetInt32(out var cv) ? cv : 0);
+        return new CustomerReceiptPrintPayload(branchName, orderRef, cashierName, recordedAt, lines, subtotalCentavos, discountCentavos, totalCentavos, tenders, 0L, payloadReprint, payloadCopy);
+    }
+
+    private static KitchenTicketPrintPayload? TryParseKitchenTicket(string payloadJson, bool isReprint, int copyNumber)
+    {
+        using var doc = JsonDocument.Parse(payloadJson);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("branchName", out var bnEl) || bnEl.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(bnEl.GetString()))
+            return null;
+        if (!root.TryGetProperty("items", out var itemsEl) || itemsEl.ValueKind != JsonValueKind.Array || itemsEl.GetArrayLength() == 0)
+            return null;
+
+        var branchName = bnEl.GetString()!;
+        var saleIdText = root.TryGetProperty("saleId", out var sidEl) && sidEl.ValueKind == JsonValueKind.String ? sidEl.GetString() : null;
+        var orderRef = !string.IsNullOrWhiteSpace(saleIdText) && saleIdText!.Length >= 8
+            ? "KDS-" + saleIdText[..8].ToUpperInvariant()
+            : (!string.IsNullOrWhiteSpace(saleIdText) ? saleIdText! : "TICKET");
+        var station = root.TryGetProperty("station", out var stEl) && stEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(stEl.GetString())
+            ? stEl.GetString()! : "ALL";
+        var recordedAt = root.TryGetProperty("confirmedAt", out var catEl) && catEl.TryGetDateTimeOffset(out var dt)
+            ? dt : DateTimeOffset.UtcNow;
+
+        var items = new List<KitchenTicketLine>();
+        foreach (var el in itemsEl.EnumerateArray())
+        {
+            var st = el.TryGetProperty("station", out var sEl) && sEl.ValueKind == JsonValueKind.String ? sEl.GetString() ?? "UNASSIGNED" : "UNASSIGNED";
+            var desc = el.TryGetProperty("description", out var dEl) && dEl.ValueKind == JsonValueKind.String ? dEl.GetString() ?? "" : "";
+            var qty = el.TryGetProperty("quantity", out var qEl) && qEl.TryGetInt32(out var qv) ? qv : 1;
+            if (!string.IsNullOrWhiteSpace(desc) && qty > 0)
+                items.Add(new KitchenTicketLine(st, desc, qty));
+        }
+        if (items.Count == 0)
+            return null;
+
+        var payloadReprint = isReprint || (root.TryGetProperty("isReprint", out var repEl) && repEl.ValueKind == JsonValueKind.True);
+        var payloadCopy = copyNumber > 0 ? copyNumber : (root.TryGetProperty("copyNumber", out var copyEl) && copyEl.TryGetInt32(out var cv) ? cv : 0);
+        return new KitchenTicketPrintPayload(branchName, orderRef, station, recordedAt, items, payloadReprint, payloadCopy);
     }
 
     private sealed record ShiftCloseTenderDto(

@@ -54,9 +54,9 @@ public sealed record MenuRow(Guid VariantId,Guid RevisionId,string Description,l
     public string MinimumCheckoutAvailabilityStatus {get;init;}="not_evaluated";
 }
 public sealed record LocationRow(Guid LocationId,string Name,bool Active,long Version);
-public sealed record ItemRow(Guid ItemId,string Name,string BaseUnit,bool Active,long Version);
+public sealed record ItemRow(Guid ItemId,string Name,string BaseUnit,bool Active,long Version,string? Category=null,string ItemType="ingredient",string? Brand=null);
 public sealed record SaveLocation(Guid SourceId,Guid LocationId,string Name,bool Active,long? ExpectedVersion);
-public sealed record SaveItem(Guid SourceId,Guid ItemId,string Name,string BaseUnit,bool Active,long? ExpectedVersion);
+public sealed record SaveItem(Guid SourceId,Guid ItemId,string Name,string BaseUnit,bool Active,long? ExpectedVersion,string? Category=null,string? ItemType=null,string? Brand=null);
 public sealed record RecipeIngredient(Guid ItemId,decimal Quantity)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

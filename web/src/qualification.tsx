@@ -30,7 +30,7 @@ export default function Qualification(p:Props){
  const pendingMetaRef=useRef<{op:Operation;meta?:TransactionMeta}|null>(null);
  const canResume=p.route==='pos'&&has(p.effective,'sales','confirm-cart')&&has(p.effective,'sales','menu.read');
  const durable=useOperationalRecovery(p.actor,p.branch,operational,p.onError,(op,receipt)=>{
-  if(['confirm-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
+  if(['confirm-cart','confirm-priced-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
   if(live.current){
    setLast(receipt);
    const activeMeta=pendingMetaRef.current&&JSON.stringify(pendingMetaRef.current.op)===JSON.stringify(op)?pendingMetaRef.current.meta:undefined;
@@ -74,7 +74,7 @@ export default function Qualification(p:Props){
    }
    const receipt=await execute(p.branch,op);
    if(resumeSource)adoptResume(scope,op,receipt,resumeSource);
-   if(['confirm-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
+   if(['confirm-cart','confirm-priced-cart','confirm-delivery'].includes(op.path)&&receipt.result.saleId===restore(scope+'/cart-sale')){store(scope+'/cart',null);store(scope+'/cart-sale',null);}
    const cleared=store(scope+'/pending',null);
    if(isResume(op)){
     if(!cleared||sessionStorage.getItem(scope+'/pending')!==null)throw Error('Cart saved. Recheck the request to finish recovery.');
@@ -129,11 +129,11 @@ export default function Qualification(p:Props){
  const resume=pending&&isResume(pending)?resumeNotice(scope,pending,canResume):null;
  const parsedErr=error?translateFailure(error):null;
  const isBlocked=operational?durable.blocked:busy||!!pending||conflict;
- const c:Context={...p,scope,last,clearLast:()=>{setLast(null);setBannerOutcome(null);setModalOutcome(null);},rev,refresh,run,busy:isBlocked,submitting:operational?durable.blocked&&!durable.resumePaused&&!pending:busy,grant:(m,a)=>has(p.effective,m,a)};
+ const c:Context={...p,scope,last,clearLast:()=>{setLast(null);setBannerOutcome(null);setModalOutcome(null);},rev,refresh,run,busy:isBlocked,submitting:operational?durable.submitting:busy,grant:(m,a)=>has(p.effective,m,a)};
  return (
   <div className="qualification">
    <div className="workspace-utility-bar">
-    <span className="muted">{operational?'Server-verified · Online':'Qualification workspace'}</span>
+    <span className="muted">{operational?'Server-verified · Online':'Preview environment'}</span>
     <div className="action-row">
      {c.submitting&&<span className="pill status-pending" role="status" aria-live="polite">Submitting…</span>}
      <button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>{refresh();p.onRefreshAccess?.();}}>Refresh data</button>

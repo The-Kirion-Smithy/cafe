@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "lifecycle_id": "pos_shift_cash_lifecycle",
+  "name": "POS Shift and Cash Drawer Operational Lifecycle",
+  "domain": "point_of_sale",
+  "description": "Canonical progressive shift lifecycle preventing disconnected counter screens, uncounted drawers, expected-cash peeking, and stale unlocked registers across Kirjane POS repositories.",
+  "initial_state": "CLOSED",
+  "states": [
+    {
+      "id": "CLOSED",
+      "label": "Register Closed",
+      "description": "No active shift. Counter transactions are strictly blocked until a validated shift opens.",
+      "operational_surface": "LOCKED",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": false,
+      "visible_fields": [
+        "previous_shift_id",
+        "suggested_opening_float_centavos",
+        "last_shift_summary_id"
+      ],
+      "redacted_fields": []
+    },
+    {
+      "id": "ACTIVE",
+      "label": "Shift Active",
+      "description": "Shift is open and counter transactions, payments, and drawer payouts are permitted.",
+      "operational_surface": "UNLOCKED",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": false,
+      "visible_fields": [
+        "shift_id",
+        "opened_by_user_id",
+        "workstation_name",
+        "opening_float_centavos",
+        "opened_at_utc"
+      ],
+      "redacted_fields": [
+        "expected_cash_centavos",
+        "cash_variance_centavos"
+      ]
+    },
+    {
+      "id": "PAUSED",
+      "label": "Shift Paused",
+      "description": "Drawer temporarily locked for lunch, short break, or emergency while preserving active shift ownership.",
+      "operational_surface": "LOCKED",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": false,
+      "visible_fields": [
+        "shift_id",
+        "pause_reason",
+        "paused_at_utc"
+      ],
+      "redacted_fields": [
+        "expected_cash_centavos",
+        "cash_variance_centavos"
+      ]
+    },
+    {
+      "id": "CLOSING_BLIND_COUNT",
+      "label": "Closing: Blind Cash Count",
+      "description": "Counter is locked. Cashier counts physical denominations blind; expected cash and variance are strictly withheld by the server.",
+      "operational_surface": "PROGRESSIVE_STEP",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": true,
+      "visible_fields": [
+        "shift_id",
+        "close_reason",
+        "opening_float_centavos",
+        "required_equipment_meters"
+      ],
+      "redacted_fields": [
+        "expected_cash_centavos",
+        "cash_variance_centavos",
+        "total_cash_sales_centavos"
+      ]
+    },
+    {
+      "id": "CLOSING_RECONCILIATION",
+      "label": "Closing: Reconciliation & Review",
+      "description": "Blind count is durably committed. Server now reveals expected cash, variance, and reconciliation checks before finalization or policy authorization.",
+      "operational_surface": "PROGRESSIVE_STEP",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": false,
+      "visible_fields": [
+        "shift_id",
+        "counted_cash_centavos",
+        "expected_cash_centavos",
+        "cash_variance_centavos",
+        "remitted_cash_centavos",
+        "retained_float_centavos",
+        "requires_variance_authorization"
+      ],
+      "redacted_fields": []
+    },
+    {
+      "id": "CLOSING_AUTHORIZATION",
+      "label": "Closing: Variance Authorization",
+      "description": "Policy-gated authorization step triggered when abs(cash_variance_centavos) exceeds app tolerance under SUPERVISOR_APPROVAL_REQUIRED mode.",
+      "operational_surface": "PROGRESSIVE_STEP",
+      "persisted": true,
+      "resumable": true,
+      "blind_phase": false,
+      "visible_fields": [
+        "shift_id",
+        "counted_cash_centavos",
+        "expected_cash_centavos",
+        "cash_variance_centavos",
+        "variance_tolerance_centavos"
+      ],
+      "redacted_fields": []
+    }
+  ],
+  "transitions": [
+    {
+      "action": "OPEN_SHIFT",
+      "from": "CLOSED",
+      "to": "ACTIVE",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "workstation_name",
+        "opening_float_centavos"
+      ],
+      "policy_guard": "validate_opening_requirements",
+      "side_effects": [
+        "persist_shift_open",
+        "record_float_carryover_variance",
+        "record_opening_equipment_meters"
+      ],
+      "audit_event": "SHIFT_OPENED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "PAUSE_SHIFT",
+      "from": "ACTIVE",
+      "to": "PAUSED",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "pause_reason"
+      ],
+      "policy_guard": "validate_pause_policy",
+      "side_effects": [
+        "lock_operational_surface",
+        "open_attendance_break_record"
+      ],
+      "audit_event": "SHIFT_PAUSED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "RESUME_SHIFT",
+      "from": "PAUSED",
+      "to": "ACTIVE",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [],
+      "policy_guard": null,
+      "side_effects": [
+        "unlock_operational_surface",
+        "close_attendance_break_record"
+      ],
+      "audit_event": "SHIFT_RESUMED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "INITIATE_CLOSE",
+      "from": "ACTIVE",
+      "to": "CLOSING_BLIND_COUNT",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "close_reason"
+      ],
+      "policy_guard": "validate_close_initiation",
+      "side_effects": [
+        "lock_operational_surface",
+        "freeze_shift_close_context"
+      ],
+      "audit_event": "SHIFT_CLOSE_INITIATED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "INITIATE_CLOSE",
+      "from": "PAUSED",
+      "to": "CLOSING_BLIND_COUNT",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "close_reason"
+      ],
+      "policy_guard": "validate_close_initiation",
+      "side_effects": [
+        "lock_operational_surface",
+        "close_attendance_break_record",
+        "freeze_shift_close_context"
+      ],
+      "audit_event": "SHIFT_CLOSE_INITIATED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "SUBMIT_BLIND_COUNT",
+      "from": "CLOSING_BLIND_COUNT",
+      "to": "CLOSING_RECONCILIATION",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "counted_cash_centavos",
+        "retained_float_centavos"
+      ],
+      "policy_guard": "validate_blind_count_and_meters",
+      "side_effects": [
+        "persist_blind_count_snapshot",
+        "compute_expected_cash_and_variance"
+      ],
+      "audit_event": "SHIFT_BLIND_COUNT_SUBMITTED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "REQUEST_VARIANCE_AUTHORIZATION",
+      "from": "CLOSING_RECONCILIATION",
+      "to": "CLOSING_AUTHORIZATION",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [
+        "variance_note"
+      ],
+      "policy_guard": "requires_supervisor_variance_authorization",
+      "side_effects": [
+        "flag_shift_pending_authorization"
+      ],
+      "audit_event": "SHIFT_VARIANCE_AUTHORIZATION_REQUESTED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "FINALIZE_CLOSE",
+      "from": "CLOSING_RECONCILIATION",
+      "to": "CLOSED",
+      "allowed_roles": ["OWNER", "CASHIER", "COUNTER_STAFF", "PRINT_STAFF"],
+      "required_inputs": [],
+      "policy_guard": "can_finalize_without_supervisor_authorization",
+      "side_effects": [
+        "emit_immutable_shift_summary",
+        "re_lock_operational_surface",
+        "optional_clock_out_opener"
+      ],
+      "audit_event": "SHIFT_CLOSED",
+      "idempotent": true,
+      "on_failure_http_status": 409
+    },
+    {
+      "action": "AUTHORIZE_AND_FINALIZE_CLOSE",
+      "from": "CLOSING_AUTHORIZATION",
+      "to": "CLOSED",
+      "allowed_roles": ["OWNER", "SUPERVISOR", "MANAGER"],
+      "required_inputs": [
+        "approver_user_id",
+        "approval_note"
+      ],
+      "policy_guard": "verify_supervisor_authorization",
+      "side_effects": [
+        "record_variance_approval",
+        "emit_immutable_shift_summary",
+        "re_lock_operational_surface",
+        "optional_clock_out_opener"
+      ],
+      "audit_event": "SHIFT_VARIANCE_AUTHORIZED_AND_CLOSED",
+      "idempotent": true,
+      "on_failure_http_status": 403
+    }
+  ],
+  "operational_guards": [
+    {
+      "operation": "CREATE_ORDER",
+      "allowed_states": ["ACTIVE"],
+      "blocked_http_status": 409,
+      "blocked_reason": "Start or resume an active shift before recording counter orders."
+    },
+    {
+      "operation": "RECORD_PAYMENT",
+      "allowed_states": ["ACTIVE"],
+      "blocked_http_status": 409,
+      "blocked_reason": "Start or resume an active shift before accepting customer payments."
+    },
+    {
+      "operation": "RECORD_DRAWER_PAYOUT",
+      "allowed_states": ["ACTIVE"],
+      "blocked_http_status": 409,
+      "blocked_reason": "Start or resume an active shift before logging petty cash payouts."
+    },
+    {
+      "operation": "LOG_OPERATIONAL_SPOILAGE",
+      "allowed_states": ["ACTIVE"],
+      "blocked_http_status": 409,
+      "blocked_reason": "Start or resume an active shift before logging shift spoilage."
+    }
+  ],
+  "policy_hooks": [
+    {
+      "id": "variance_approval_mode",
+      "description": "Controls whether cash variances above tolerance require live supervisor authorization or are audited and flagged for post-shift owner review.",
+      "default_behavior": "AUDIT_AND_FLAG",
+      "allowed_modes": [
+        "AUDIT_AND_FLAG",
+        "SUPERVISOR_APPROVAL_REQUIRED"
+      ]
+    },
+    {
+      "id": "variance_tolerance_centavos",
+      "description": "Maximum absolute cash difference in integer centavos allowed before flagging or requiring supervisor authorization.",
+      "default_behavior": "0"
+    },
+    {
+      "id": "equipment_meter_policy",
+      "description": "Optional opening/closing hardware counters (e.g., copiers, fuel pumps, dispensers) and whether emergency outage closeouts may defer meters.",
+      "default_behavior": "OPTIONAL_PER_DEVICE_DEFER_ON_EMERGENCY",
+      "allowed_modes": [
+        "NONE",
+        "OPTIONAL_PER_DEVICE_DEFER_ON_EMERGENCY",
+        "MANDATORY_ALL_DEVICES"
+      ]
+    },
+    {
+      "id": "terminal_scope",
+      "description": "Controls whether one active shift is permitted shop-wide or one active shift per workstation/terminal.",
+      "default_behavior": "SINGLE_ACTIVE_PER_SHOP",
+      "allowed_modes": [
+        "SINGLE_ACTIVE_PER_SHOP",
+        "SINGLE_ACTIVE_PER_TERMINAL"
+      ]
+    }
+  ]
+}

@@ -1,12 +1,13 @@
 import {GovernanceEditors} from './governance-editors';
 import {useEffect,useMemo,useState} from 'react';
 import {businessEnabled as qualification} from '../qualification-mode';
-import {erp,uid,id,money,type Row} from '../qualification-api';
+import {erp,uid,id,cents,money,type Row} from '../qualification-api';
 import {Subnav,type SubnavCategory} from '../ui/Subnav';
+import {InlineGuide} from '../ui/GuideDrawer';
 import {ShiftCloseThermalPanel} from '../ui/PrintControls';
 import {buildCustomerReceiptInnerHtml,buildShiftCloseInnerHtml,printIsolatedReceiptDocument} from '../ui/ReceiptPrint';
 import {humanActionName,humanStatus,parsePolicyValue,shortCode} from '../ui/Humanize';
-import {Btn,EmptyState,Freshness,Input,Loading,Panel,Table,registerName,str,useRead,type Context} from '../qualification-shared';
+import {Btn,EmptyState,Freshness,Input,Loading,Panel,Pick,Table,bounded,registerName,str,useRead,type Context} from '../qualification-shared';
 
 const DEFAULT_FOOTER='Internal Non-Fiscal Acknowledgment · Thank you for visiting';
 
@@ -15,6 +16,18 @@ function formatPolicyJson(jsonStr:unknown):string{
  if(p.kind==='boolean')return p.boolVal?'Enabled':'Disabled';
  return p.raw;
 }
+
+const OPENING_MODE_LABELS:Record<string,string>={
+ FixedFloat:'Fixed float',
+ PriorShiftTransfer:'Prior shift transfer',
+ Hybrid:'Fixed float or prior transfer',
+};
+const CLOSING_MODE_LABELS:Record<string,string>={
+ FullTurnover:'Full turnover',
+ RetainedFloat:'Retained float',
+ NextShiftTransfer:'Next-shift handover',
+ TreasuryDeposit:'Treasury deposit',
+};
 
 const OPERATIONAL_POLICIES:{key:string;label:string;unit:string;description:string;kind:'number'|'bool';min?:number;max?:number}[]=[
  {key:'kitchen_prep_warning_minutes',label:'Kitchen prep warning threshold',unit:'minutes',description:'Flags tickets waiting longer than this threshold on the Kitchen Board.',kind:'number',min:1,max:120},
@@ -32,6 +45,9 @@ export function SettingsWorkspace(c:Context){
  const policyHistory=useRead<Row[]>(c,'erp',qualification&&c.grant('erp','stock_read')?'branch-policy-history?limit=25&offset=0':'','stock_read',true);
  const stockAdjPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'&&c.grant('erp','stock_read')?'stock-adjustment-policies':'','stock_read',false);
  const creditPrepPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'credit-prep-policies':'','shift.read',false,'sales');
+ const openingFloatPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'opening-float-policies':'','approve-cash-operation',false,'sales');
+ const closingDispPolicies=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'closing-disposition-policies':'','approve-cash-operation',false,'sales');
+ const openingRegisters=useRead<Row[]>(c,'erp',qualification&&activeDest==='policies'?'opening-registers':'','approve-cash-operation',false,'sales');
  const printerConfigs=useRead<Row[]>(c,'erp','printer-configs','shift.read',false,'sales');
  const registerAdmin=useRead<{registers:Row[]}>(c,'sales',c.grant('sales','register.manage')?'register-admin':'','register.manage');
  const ownRegisters=useRead<Row[]>(c,'sales',c.grant('sales','register.manage')?'':'registers','shift.read',false);
@@ -59,6 +75,29 @@ export function SettingsWorkspace(c:Context){
  const [policyVal,setPolicyVal]=useState('15');
  const [policyEnabled,setPolicyEnabled]=useState(true);
  const [policyReason,setPolicyReason]=useState('Branch operational adjustment');
+
+ // Cash & Shift Float Policy editors (canonical Settings home, with snapshotted expectedRevisionId)
+ const [floatDrawer,setFloatDrawer]=useState('');
+ const [floatExpectedRev,setFloatExpectedRev]=useState<string|null>(null);
+ const [floatMode,setFloatMode]=useState('FixedFloat');
+ const [floatAmount,setFloatAmount]=useState('2000.00');
+ const [floatExtra,setFloatExtra]=useState(false);
+ const [floatEnabled,setFloatEnabled]=useState(true);
+ const [floatReason,setFloatReason]=useState('Update register opening float policy');
+
+ const [closeDrawer,setCloseDrawer]=useState('');
+ const [closeExpectedRev,setCloseExpectedRev]=useState<string|null>(null);
+ const [closeMode,setCloseMode]=useState('FullTurnover');
+ const [closeRetained,setCloseRetained]=useState('0.00');
+ const [closeEnabled,setCloseEnabled]=useState(true);
+ const [closeReason,setCloseReason]=useState('Update register closing cash policy');
+
+ const floatReadReady=openingFloatPolicies.current&&!openingFloatPolicies.error&&openingRegisters.current&&!openingRegisters.error;
+ const closeReadReady=closingDispPolicies.current&&!closingDispPolicies.error&&openingRegisters.current&&!openingRegisters.error;
+ const liveFloatRev=floatDrawer?((openingFloatPolicies.data??[]).find(x=>x.drawerId===floatDrawer)?.revisionId as string|undefined)??null:null;
+ const liveCloseRev=closeDrawer?((closingDispPolicies.data??[]).find(x=>x.drawerId===closeDrawer)?.revisionId as string|undefined)??null:null;
+ const floatStale=!!floatDrawer&&floatReadReady&&liveFloatRev!==floatExpectedRev;
+ const closeStale=!!closeDrawer&&closeReadReady&&liveCloseRev!==closeExpectedRev;
 
  useEffect(()=>{
   setFooterDraft(savedFooter);
@@ -103,7 +142,8 @@ export function SettingsWorkspace(c:Context){
  ];
 
  const selectDest=(dest:string)=>{
-  window.location.hash=dest==='receipts'?'#/settings':'#/settings/'+dest;
+  const target=`#/settings/${dest}`;
+  if(window.location.hash!==target)window.location.hash=target;
  };
 
  function saveFooter(nextFooter:string,reasonText:string){
@@ -121,16 +161,24 @@ export function SettingsWorkspace(c:Context){
   if(!selectedTerminalId||!canManagePrinter)return;
   const existing=selectedPrinter;
   const is80=nextMm==='80';
+  const deviceAddress=typeof existing?.deviceAddress==='string'&&existing.deviceAddress.trim()?existing.deviceAddress.trim():null;
+  const rawTransport=typeof existing?.transportKind==='string'?existing.transportKind.trim():'';
+  const transportKind=deviceAddress?(['WindowsQueue','BluetoothClassic'].includes(rawTransport)?rawTransport:'WindowsQueue'):'None';
+  const rawEncoding=typeof existing?.encoding==='string'?existing.encoding.trim():'';
+  const encoding=['CP437','CP858','UTF8'].includes(rawEncoding)?rawEncoding:'UTF8';
+  const deviceName=transportKind==='None'?null:(typeof existing?.deviceName==='string'&&existing.deviceName.trim()?existing.deviceName.trim():'Front Counter Printer');
   c.run(()=>erp('printer-config',{
+   revisionId:uid(),
+   expectedRevisionId:typeof existing?.revisionId==='string'?id(existing.revisionId):null,
    terminalId:id(selectedTerminalId),
-   transportKind:str(existing?.transportKind)||'EscPosTcp',
-   deviceName:str(existing?.deviceName)||'Front Counter Printer',
-   deviceAddress:str(existing?.deviceAddress)||'192.168.1.50:9100',
+   transportKind,
+   deviceName,
+   deviceAddress,
    paperWidthMm:is80?80:58,
    dotWidth:is80?576:384,
    charsPerLine:is80?48:32,
-   encoding:str(existing?.encoding)||'UTF-8',
-   autoPrintShiftClose:true,
+   encoding,
+   autoPrintShiftClose:typeof existing?.autoPrintShiftClose==='boolean'?existing.autoPrintShiftClose:true,
   }),{title:`Printer width set to ${nextMm}mm`});
  }
 
@@ -221,7 +269,7 @@ export function SettingsWorkspace(c:Context){
             <Btn className="secondary" disabled={c.busy||!selectedTerminalId||!c.grant('sales','register.manage')} onClick={()=>c.run(()=>erp('thermal-test-print',{jobId:uid(),terminalId:id(selectedTerminalId),reason:'Settings layout test print'}),{title:'Test print queued'})}>Queue test print</Btn>
            </div>
           </div>
-         ):<EmptyState title="No terminals found yet" message="Create a counter register in Guided Setup first to bind thermal paper widths."/>}
+         ):<EmptyState title="No terminals found yet" message="Create a counter register in Terminals & pairing → Counter registers to bind thermal paper widths. You can still preview 58mm and 80mm layouts on the right."/>}
         </div>
 
         <details className="audit-disclosure">
@@ -241,12 +289,17 @@ export function SettingsWorkspace(c:Context){
        </div>
 
        <div className="form-stack" style={{marginTop:0,alignItems:'center'}}>
-        <div className="panel-head" style={{width:'100%',marginBottom:0}}>
+        <div className="panel-head" style={{width:'100%',marginBottom:0,gap:'8px',flexWrap:'wrap'}}>
          <strong>Live {widthDraft}mm sample preview</strong>
-         <button
-          type="button"
-          className="secondary compact-btn"
-          onClick={()=>{
+         <div className="action-row">
+          <div className="segmented-switch" role="group" aria-label="Preview roll width" style={{width:'auto'}}>
+           <button type="button" aria-pressed={widthDraft==='58'} className={widthDraft==='58'?'active':''} onClick={()=>setWidthDraft('58')}>58mm</button>
+           <button type="button" aria-pressed={widthDraft==='80'} className={widthDraft==='80'?'active':''} onClick={()=>setWidthDraft('80')}>80mm</button>
+          </div>
+          <button
+           type="button"
+           className="secondary compact-btn"
+           onClick={()=>{
            const branchTitle=c.branchName||'Café Branch';
            const html=previewTemplate==='customer'
             ? buildCustomerReceiptInnerHtml({
@@ -307,6 +360,7 @@ export function SettingsWorkspace(c:Context){
          >
           Print / Save PDF
          </button>
+         </div>
         </div>
         <div className={`receipt-paper w${widthDraft}`} aria-label="Sample receipt preview">
          <header className="rp-header">
@@ -402,7 +456,20 @@ export function SettingsWorkspace(c:Context){
    )}
 
    {activeDest==='policies'&&(
-    <Panel title="Branch operational policies" subtitle="Manage kitchen prep warnings, inventory expiry windows, dining draft rules, and default booking deposits.">
+    <div className="thermal-stack">
+     <InlineGuide
+      title="How branch policies work"
+      steps={[
+       'Operational policies control day-to-day reminders like kitchen prep warnings, dining tables, and stock expiry alerts.',
+       'Cash & shift policies control each register’s required opening float and how cash is turned over at shift close.',
+       'Governance policies below control discount limits, shift variance thresholds, stock tolerances, and credit caps.',
+      ]}
+      nextLinks={[
+       {label:'Manage registers & pairing',href:'#/devices/registers'},
+       {label:'Cashier expense categories',href:'#/owner/expenses'},
+      ]}
+     />
+     <Panel title="Branch operational policies" subtitle="Manage kitchen prep warnings, inventory expiry windows, dining draft rules, and default booking deposits.">
      <Freshness q={policies}/>
      {!qualification?(
       <EmptyState title="Policies require operational mode" message="Branch policies are active in qualification and operational workspaces."/>
@@ -486,8 +553,136 @@ export function SettingsWorkspace(c:Context){
       </div>
      )}
     </Panel>
+
+     {qualification&&c.grant('sales','approve-cash-operation')&&(
+      <Panel title="Cash & shift policies" subtitle="Configure each register’s required opening float and closing cash handover rules.">
+       <Freshness q={openingRegisters}/>
+       <Freshness q={openingFloatPolicies}/>
+       <Freshness q={closingDispPolicies}/>
+       <div className="operational-grid">
+        <div className="form-stack">
+         <h3>Opening cash float</h3>
+         <Pick
+          label="Register (opening float)"
+          rows={(openingRegisters.data??[]).filter(r=>r.enabled===true)}
+          field="drawerId"
+          display={registerName}
+          value={floatDrawer}
+          set={v=>{
+           setFloatDrawer(v);
+           const prior=openingFloatPolicies.data?.find(x=>x.drawerId===v);
+           setFloatExpectedRev(typeof prior?.revisionId==='string'?prior.revisionId:null);
+           setFloatMode(str(prior?.fundingMode??'FixedFloat'));
+           setFloatAmount(typeof prior?.amountCentavos==='number'?(prior.amountCentavos/100).toFixed(2):'2000.00');
+           setFloatExtra(prior?.allowAdditionalFunding===true);
+           setFloatEnabled(prior?prior.enabled===true:true);
+          }}
+         />
+         {floatStale&&<div className="notice" role="alert"><strong>Policy changed on server</strong><span>Another manager updated this register’s opening float while you were editing. Re-select the register above to review current values before saving.</span></div>}
+         <label>Opening funding mode
+          <select value={floatMode} onChange={e=>setFloatMode(e.target.value)}>
+           <option value="FixedFloat">Fixed float</option>
+           <option value="PriorShiftTransfer">Prior shift transfer</option>
+           <option value="Hybrid">Fixed float or prior transfer</option>
+          </select>
+         </label>
+         <Input label="Fixed opening float (PHP)" value={floatAmount} set={setFloatAmount} inputMode="decimal"/>
+         <label className="check-card compact"><input type="checkbox" checked={floatExtra} onChange={e=>setFloatExtra(e.target.checked)}/><span>Allow approved mid-shift top-up</span></label>
+         <label className="check-card compact"><input type="checkbox" checked={floatEnabled} onChange={e=>setFloatEnabled(e.target.checked)}/><span>Policy enabled</span></label>
+         <Input label="Opening float note" value={floatReason} set={setFloatReason}/>
+         <Btn
+          disabled={c.busy||!floatReadReady||floatStale||!floatDrawer||!floatAmount.trim()||!floatReason.trim()}
+          onClick={()=>{
+           void c.run(()=>erp('opening-float-policy',{
+            revisionId:uid(),
+            drawerId:id(floatDrawer),
+            expectedRevisionId:floatExpectedRev,
+            amountCentavos:cents(floatAmount.trim()),
+            fundingMode:floatMode,
+            allowAdditionalFunding:floatExtra,
+            enabled:floatEnabled,
+            reason:bounded(floatReason,160),
+           }),{title:'Opening cash float policy saved',onSuccess:()=>{setFloatDrawer('');setFloatExpectedRev(null);}});
+          }}
+         >
+          Save opening float policy
+         </Btn>
+        </div>
+
+        <div className="form-stack">
+         <h3>Closing cash handover</h3>
+         <Pick
+          label="Register (closing rule)"
+          rows={(openingRegisters.data??[]).filter(r=>r.enabled===true)}
+          field="drawerId"
+          display={registerName}
+          value={closeDrawer}
+          set={v=>{
+           setCloseDrawer(v);
+           const prior=closingDispPolicies.data?.find(x=>x.drawerId===v);
+           setCloseExpectedRev(typeof prior?.revisionId==='string'?prior.revisionId:null);
+           setCloseMode(str(prior?.mode??'FullTurnover'));
+           setCloseRetained(typeof prior?.retainedFloatCentavos==='number'?(prior.retainedFloatCentavos/100).toFixed(2):'0.00');
+           setCloseEnabled(prior?prior.enabled===true:true);
+          }}
+         />
+         {closeStale&&<div className="notice" role="alert"><strong>Policy changed on server</strong><span>Another manager updated this register’s closing policy while you were editing. Re-select the register above to review current values before saving.</span></div>}
+         <label>Closing cash mode
+          <select value={closeMode} onChange={e=>setCloseMode(e.target.value)}>
+           <option value="FullTurnover">Full turnover (empty drawer)</option>
+           <option value="RetainedFloat">Retained float (keep float for next shift)</option>
+           <option value="NextShiftTransfer">Verified next-shift handover</option>
+           <option value="TreasuryDeposit">Treasury / bank deposit</option>
+          </select>
+         </label>
+         {closeMode==='RetainedFloat'&&<Input label="Retained float (PHP)" value={closeRetained} set={setCloseRetained} inputMode="decimal"/>}
+         <label className="check-card compact"><input type="checkbox" checked={closeEnabled} onChange={e=>setCloseEnabled(e.target.checked)}/><span>Policy enabled</span></label>
+         <Input label="Closing policy note" value={closeReason} set={setCloseReason}/>
+         <Btn
+          disabled={c.busy||!closeReadReady||closeStale||!closeDrawer||!closeReason.trim()||(closeMode==='RetainedFloat'&&!closeRetained.trim())}
+          onClick={()=>{
+           void c.run(()=>erp('closing-disposition-policy',{
+            revisionId:uid(),
+            drawerId:id(closeDrawer),
+            expectedRevisionId:closeExpectedRev,
+            mode:closeMode,
+            retainedFloatCentavos:closeMode==='RetainedFloat'?cents(closeRetained.trim()):0,
+            enabled:closeEnabled,
+            reason:bounded(closeReason,160),
+           }),{title:'Closing cash policy saved',onSuccess:()=>{setCloseDrawer('');setCloseExpectedRev(null);}});
+          }}
+         >
+          Save closing cash policy
+         </Btn>
+        </div>
+       </div>
+       {((openingFloatPolicies.data?.length??0)>0||(closingDispPolicies.data?.length??0)>0)&&(
+        <div className="operational-grid" style={{marginTop:'12px'}}>
+         {(openingFloatPolicies.data?.length??0)>0&&(
+          <div>
+           <h3>Active opening float policies</h3>
+           <Table
+            rows={(openingFloatPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId}),modeLabel:OPENING_MODE_LABELS[str(r.fundingMode)]??humanActionName(r.fundingMode)}))}
+            cols={[['reg','Register'],['modeLabel','Mode'],['amountCentavos','Float',true],['enabled','Active']]}
+           />
+          </div>
+         )}
+         {(closingDispPolicies.data?.length??0)>0&&(
+          <div>
+           <h3>Active closing cash policies</h3>
+           <Table
+            rows={(closingDispPolicies.data??[]).map(r=>({...r,reg:registerName((openingRegisters.data??[]).find(x=>x.drawerId===r.drawerId)??{drawerId:r.drawerId}),modeLabel:CLOSING_MODE_LABELS[str(r.mode)]??humanActionName(r.mode)}))}
+            cols={[['reg','Register'],['modeLabel','Mode'],['retainedFloatCentavos','Retained',true],['enabled','Active']]}
+           />
+          </div>
+         )}
+        </div>
+       )}
+      </Panel>
+     )}
+     <GovernanceEditors {...c}/>
+    </div>
    )}
-  {activeDest==='policies'&&<GovernanceEditors {...c}/>}
   </div>
  );
 }

@@ -795,7 +795,7 @@ main {
 }
 .wizard-steps-rail {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 8px;
 }
 .wizard-step-btn {
@@ -969,10 +969,14 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   .pos-workspace-grid { grid-template-columns: minmax(0, 1.35fr) minmax(276px, 316px); gap: 12px; }
   .pos-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) auto; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .operational-grid, .admin-grid, .login-grid { grid-template-columns: minmax(0, 1fr); }
+  .operational-grid, .admin-grid { grid-template-columns: minmax(0, 1fr); }
   .kds-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .login-aside { min-height: 220px; }
   .ws-tab { padding: 8px 11px; font-size: 13.5px; }
+}
+
+@media (max-width: 960px) {
+  .login-grid { grid-template-columns: minmax(0, 1fr); }
+  .login-aside { min-height: 200px; }
 }
 
 /* Tablet Portrait & Mobile Navigation Overlay Drawer (<= 860px) */
@@ -1020,12 +1024,20 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; opacity:
   .cart-line > span { grid-column: 1 / -1; }
   .panel, .metric, .pos-rail-panel { padding: 12px; }
   .brand-title { display: none; }
-  .top-status { gap: 6px; }
-  .top-status .pill { max-width: 110px; font-size: 11px; }
+  .top-health-pill { display: none; }
+  .top-guide-btn .guide-label { display: none; }
+  .top-guide-btn { min-width: 36px; padding-inline: 10px; }
+  .top-status { gap: 5px; min-width: 0; }
+  .top-status .pill { max-width: 96px; font-size: 11px; }
+  .top-status .secondary-link-btn { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .login-aside { display: none; }
 }
 @media (max-width: 390px) {
+  .brand .mark { display: none; }
+  .top { padding: 6px 8px; gap: 6px; }
   .top-status .actor-pill { display: none; }
+  .top-status .secondary-link-btn { max-width: 72px; padding-inline: 6px; font-size: 12px; }
+  .top-status .compact-btn { padding-inline: 8px; font-size: 12px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1151,8 +1163,8 @@ button:active:not(:disabled) { transform: scale(0.98); }
   font-size: 12px;
   line-height: 1.45;
 }
-.thermal-preview-58 { width: 220px; }
-.thermal-preview-80 { width: 302px; }
+.thermal-preview-58 { width: 220px; max-width: 100%; }
+.thermal-preview-80 { width: 302px; max-width: 100%; }
 .thermal-center { text-align: center; }
 .thermal-line { display: flex; justify-content: space-between; gap: 8px; }
 .thermal-disclaimer { font-size: 10px; font-weight: 700; margin-top: 6px; }
@@ -1242,10 +1254,10 @@ button:active:not(:disabled),.primary-link-btn:active,.secondary-link-btn:active
 .setup-progress-fill{height:100%;background:var(--accent);border-radius:999px;transition:width 200ms ease}
 
 /* UX-R1 Issue #57 & #56: Shallow Subnav (1-screen 1-purpose) + TransactionOutcome styling */
-.subnav-shell{display:flex;flex-direction:column;gap:10px;margin-bottom:4px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
-.subnav-cat-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.subnav-shell{display:flex;flex-direction:column;gap:10px;margin-bottom:4px;padding:12px 14px;background:var(--surface);border:1px solid var(--border);border-radius:12px;min-width:0;max-width:100%;box-sizing:border-box}
+.subnav-cat-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;min-width:0;max-width:100%}
 .subnav-cat-row.has-subrow{border-bottom:2px solid var(--border);padding-bottom:8px}
-.subnav-cat-row .ws-tablist{background:var(--surface-subtle);border:1px solid var(--border);border-radius:9px;padding:4px;gap:4px}
+.subnav-cat-row .ws-tablist{background:var(--surface-subtle);border:1px solid var(--border);border-radius:9px;padding:4px;gap:4px;min-width:0;max-width:100%;box-sizing:border-box}
 .subnav-cat-row .ws-tab{min-height:42px;padding:8px 14px;border:1px solid transparent;border-radius:7px;color:var(--ink-secondary);font-weight:650;position:relative}
 .subnav-cat-row .ws-tab:hover{background:var(--surface);color:var(--ink);border-color:var(--border)}
 .subnav-cat-row .ws-tab[aria-selected="true"]{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700;box-shadow:0 1px 3px rgba(24,34,29,0.12)}
@@ -1570,6 +1582,25 @@ h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
 .wizard-review-item span { font-size: 12px; font-weight: 600; color: var(--ink-muted); }
 .wizard-review-item strong { font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
 
+/* FORGE Operational Lifecycle Lock Banners & Progressive Shift Controls */
+.lifecycle-lock-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+}
+.lifecycle-lock-banner.closed { border-left: 4px solid #64748b; background: var(--surface-subtle); }
+.lifecycle-lock-banner.paused { border-left: 4px solid #d97706; background: #fffbeb; }
+.lifecycle-lock-banner.closing { border-left: 4px solid var(--accent); background: #f2f8f4; }
+.pos-shift-bar.paused { border-color: #d97706; background: #fffbeb; }
+.pos-shift-bar.closing { border-color: var(--accent); background: #f2f8f4; }
+.lifecycle-shift-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
 /* Authentic 58mm / 80mm Thermal Receipt Paper (SET-01 & POS-03) */
 .receipt-paper {
   margin: 0 auto;
@@ -1737,7 +1768,7 @@ h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
   .subnav-shell { padding: 8px 10px; gap: 6px; }
   .subnav-cat-row.has-subrow { padding-bottom: 6px; gap: 6px; }
   .subnav-dest-pill { min-height: 36px; padding: 5px 11px; font-size: 12.5px; }
-  .pill-tabs, .segmented-switch { display: flex; flex-wrap: nowrap; overflow-x: auto; width: 100%; }
+  .pill-tabs, .segmented-switch { display: flex; flex-wrap: nowrap; overflow-x: auto; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
   .pill-tabs button, .segmented-switch button { flex: 1 0 auto; padding: 6px 11px; font-size: 12.5px; }
   .page-title { margin-bottom: 10px; padding-bottom: 8px; }
   .denom-grid { grid-template-columns: 1fr; }
@@ -1747,4 +1778,50 @@ h1, h2, h3, .panel[id] { scroll-margin-top: 24px; }
   .panel { padding: 12px; }
   .top { padding: 6px 8px; gap: 6px; }
   .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+}
+
+/* Inline plain-English guides & Global Guide Drawer */
+.inline-guide {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 8px 14px;
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+.inline-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--accent);
+  list-style-position: inside;
+}
+.inline-guide-steps, .guide-step-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+.guide-glossary {
+  margin: 0;
+  display: grid;
+  gap: 10px;
+}
+.guide-glossary-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-grid);
+  background: var(--surface-subtle);
+}
+.guide-glossary-item dt {
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+.guide-glossary-item dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
 }
