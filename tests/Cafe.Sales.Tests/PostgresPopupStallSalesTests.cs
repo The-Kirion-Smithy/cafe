@@ -63,6 +63,12 @@ public sealed partial class PostgresSalesTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             f.Call("confirm-cart", (s, a) => s.ConfirmCartAsync(a, Request(), new ConfirmCart(PopupCustody(opened.Version), Id(), new[] { new CartLine(unlistedVariant, unlistedRev, 1) }))));
 
+        // B1: Delivery orders are refused on Pop-Up stall registers (prevents DirectCounter order deadlock)
+        var rateRev = Id();
+        await f.Sql("INSERT INTO sales_delivery_rate(branch_id,revision_id,description,fee_centavos,enabled) VALUES(@b,@r,'Local',5000,true)", ("r", rateRev));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            f.Call("confirm-delivery", (s, a) => s.ConfirmDeliveryAsync(a, Request(), new ConfirmDelivery(PopupCustody(opened.Version), Id(), new[] { new CartLine(f.Variant, f.Revision, 1) }, rateRev, "Customer", "09171234567", "123 St"))));
+
         // Listed variant + optional modifier succeeds and reserves 1.5 units from STALL stock, leaving Main Bar stock untouched!
         var popupSaleId = Id();
         var line = new CartLine(f.Variant, f.Revision, 1)

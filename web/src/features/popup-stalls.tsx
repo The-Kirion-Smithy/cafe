@@ -1,5 +1,4 @@
 import {useEffect,useMemo,useState} from 'react';
-import {operational} from '../qualification-mode';
 import {cents,erp,id,money,quantity,uid,version,type Row} from '../qualification-api';
 import {Dialog} from '../ui/Dialog';
 import {InlineGuide} from '../ui/GuideDrawer';
@@ -12,14 +11,16 @@ const LOAD_REASON_PRESETS=['Initial stall load-out','Mid-event runner restock','
 const RETURN_REASON_PRESETS=['End-of-event teardown','Evening stall pack-up','Event closed — leftover return'];
 
 export function PopUpStallsPanel(c:Context){
- const stalls=useRead<Row[]>(c,'erp','popup-stalls?limit=50&offset=0','stock_read',true);
+ const hasStockRead=c.grant('erp','stock_read');
+ const stalls=useRead<Row[]>(c,'erp','popup-stalls?limit=50&offset=0',hasStockRead?'stock_read':'shift.read',true,hasStockRead?'erp':'sales');
  const items=useErpPages(c,'items','stock_read',rowId('itemId'));
  const locations=useErpPages(c,'locations','stock_read',rowId('locationId'));
  const stock=useErpPages(c,'stock','stock_read',r=>id(r.locationId)+'/'+id(r.itemId),true);
  const catalog=useErpPages(c,'catalog','catalog_read',rowId('variantId'));
 
  const [selectedStallId,setSelectedStallId]=useState('');
- const summary=useRead<Row>(c,'erp',selectedStallId?`popup-stalls/${encodeURIComponent(selectedStallId)}/summary`:'','stock_read',true);
+ const hasSummaryAccess=hasStockRead||c.grant('sales','report.read');
+ const summary=useRead<Row>(c,'erp',selectedStallId&&hasSummaryAccess?`popup-stalls/${encodeURIComponent(selectedStallId)}/summary`:'',hasStockRead?'stock_read':'report.read',true,hasStockRead?'erp':'sales');
 
  const [drawer,setDrawer]=useState<''|'create'|'edit'|'load'|'return'|'close'>('');
  const [name,setName]=useState('');
@@ -288,8 +289,11 @@ export function PopUpStallsPanel(c:Context){
   return <Panel title="Pop-Up Stalls"><p className="muted">Stock read or shift access is required to view pop-up stalls.</p></Panel>;
  }
 
- const canManageSetup=c.grant('erp','stock_setup');
+ const canManageSetup=c.grant('erp','stock_setup')&&c.grant('sales','register.manage')&&c.grant('sales','approve-cash-operation');
+ const canManageEdit=c.grant('erp','stock_setup')&&c.grant('sales','register.manage');
  const canManageStock=c.grant('erp','stock_manage');
+ const canCloseStall=c.grant('erp','stock_manage')&&c.grant('sales','register.manage');
+ const canWriteOffWaste=c.grant('erp','approve_finance');
 
  return (
   <div className="thermal-stack">
@@ -367,10 +371,10 @@ export function PopUpStallsPanel(c:Context){
          Return leftovers / teardown
         </button>
        )}
-       {summaryStall.status==='Active'&&canManageSetup&&(
+       {summaryStall.status==='Active'&&canManageEdit&&(
         <button type="button" className="secondary" disabled={c.busy} onClick={()=>openEdit(summaryStall)}>Edit stall &amp; menu</button>
        )}
-       {summaryStall.status==='Active'&&canManageStock&&(
+       {summaryStall.status==='Active'&&canCloseStall&&(
         <button type="button" className="secondary" disabled={c.busy||Number(summaryStall.openShiftCount)>0||nonZeroStallBalances.length>0} title={Number(summaryStall.openShiftCount)>0?'Close all stall shifts first':nonZeroStallBalances.length>0?'Return or write off remaining stall stock first':undefined} onClick={()=>setDrawer('close')}>
          Close stall
         </button>
@@ -393,9 +397,7 @@ export function PopUpStallsPanel(c:Context){
        <div className="notice compact-notice" style={{marginTop:'12px'}}>
         <strong>How to sell from this stall on Point of Sale</strong>
         <span>
-         {operational
-          ?'Pair your stall tablet in Terminals & pairing to register "' + str(summaryStall.registerLabel) + '", then open a shift to automatically enter Pop-Up Mode.'
-          :'Go to Point of Sale → Open Shift and select "' + str(summaryStall.registerLabel) + ' (Pop-Up Mode)" as your counter register. All sales will deduct exclusively from ' + str(summaryStall.locationName) + '.'}
+         Pair your stall tablet or browser in <a href="#/devices/registers">Terminals &amp; pairing</a> to register <strong>{str(summaryStall.registerLabel)}</strong>, then open a shift in <a href="#/pos">Point of Sale</a> to operate in <strong>Pop-Up Mode</strong>. All sales deduct exclusively from <strong>{str(summaryStall.locationName)}</strong>.
         </span>
        </div>
 
@@ -575,7 +577,7 @@ export function PopUpStallsPanel(c:Context){
            <input aria-label={`Return ${itemName(iid)}`} type="number" min={0} max={avail} step="any" value={returnQtys[iid]??'0'} onChange={e=>setReturnQtys(prev=>({...prev,[iid]:e.target.value}))}/>
           </label>
           <label style={{minWidth:'110px'}}>Waste ({unit})
-           <input aria-label={`Waste ${itemName(iid)}`} type="number" min={0} max={avail} step="any" value={wasteQtys[iid]??'0'} onChange={e=>setWasteQtys(prev=>({...prev,[iid]:e.target.value}))}/>
+           <input aria-label={`Waste ${itemName(iid)}`} type="number" min={0} max={avail} step="any" disabled={!canWriteOffWaste} title={!canWriteOffWaste?'Finance approval (approve_finance) is required to write off spoilage waste':undefined} value={canWriteOffWaste?(wasteQtys[iid]??'0'):'0'} onChange={e=>setWasteQtys(prev=>({...prev,[iid]:e.target.value}))}/>
           </label>
          </div>
         </div>

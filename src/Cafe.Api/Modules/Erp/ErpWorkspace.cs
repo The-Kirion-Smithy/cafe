@@ -493,23 +493,7 @@ public static class ErpWorkspace
             var scope=await Access(http,access,branchId,"stock_read",ct)??await Access(http,access,branchId,"report.read",ct,"sales");
             return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PopupStallSummaryAsync(w,stallId,t),ct));
         }));
-        e.MapPost("/popup-stall-create",(Guid branchId,Envelope<CreatePopupStall> body,HttpContext http,IBranchAccess access,IPlatformTransactions tx,IConfiguration cfg,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
-            var scope=await Access(http,access,branchId,"stock_setup",ct);
-            if(scope is null)return Results.Forbid();
-            if(body?.Command is null)return Results.BadRequest();
-            var cmd=body.Command;
-#if !(CAFE_OPERATIONAL_STAGING || CAFE_OPERATIONAL_BUSINESS)
-            if(Guid.TryParse(cfg["CAFE_QUALIFICATION_TERMINAL"],out var qTerm))cmd=cmd with{TerminalId=qTerm};
-#endif
-            var digest=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(cmd,Json)));
-            var identity=new MutationIdentity("popup-stall-create",body.Key,cmd.SourceId,cmd.StallId.ToString("D"),digest);
-            var outcome=await tx.ExecuteMutationAsync(scope,identity,async(w,t)=>{
-                var result=await service.CreatePopupStallAsync(w,cmd,t);
-                await w.AppendEventAsync("erp.popup-stall-create",JsonSerializer.Serialize(new{stallId=cmd.StallId,locationId=cmd.LocationId,drawerId=cmd.DrawerId},Json),t);
-                return JsonSerializer.Serialize(result,Json);
-            },ct);
-            return Results.Ok(new{result=JsonSerializer.Deserialize<JsonElement>(outcome.Json),outcome.Replayed});
-        }));
+        Write<CreatePopupStall>(e,"popup-stall-create","stock_setup",c=>c.SourceId,c=>c.StallId,(s,w,c,t)=>s.CreatePopupStallAsync(w,c,t));
         Write<UpdatePopupStall>(e,"popup-stall-update","stock_setup",c=>c.SourceId,c=>c.StallId,(s,w,c,t)=>s.UpdatePopupStallAsync(w,c,t));
         Write<LoadPopupStallStock>(e,"popup-stall-load-stock","stock_manage",c=>c.SourceId,c=>c.TransferId,(s,w,c,t)=>s.LoadPopupStallStockAsync(w,c,t));
         Write<ReturnPopupStallStock>(e,"popup-stall-return-stock","stock_manage",c=>c.SourceId,c=>c.TransferId,(s,w,c,t)=>s.ReturnPopupStallStockAsync(w,c,t));

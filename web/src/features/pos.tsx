@@ -1491,7 +1491,7 @@ export function Cashier(c:Context){
  const handoffPanel=(
   <Panel title="Ready for handoff">
    <Freshness q={orders}/>
-   <p className="muted">Paid orders marked <strong>Ready</strong> by Kitchen Board appear here. Confirm handoff once physically handed to the customer.</p>
+   <p className="muted">{isDirectCounterPopUp?<>Paid <strong>Solo Pop-Up Bar</strong> orders appear here for <strong>1-tap handoff</strong> — no Kitchen Board step required.</>:<>Paid orders marked <strong>Ready</strong> by Kitchen Board appear here. Confirm handoff once physically handed to the customer.</>}</p>
    {handoffBlockReason&&(
     <div className="notice compact-notice" role="status" style={{marginBottom:'10px'}}>
      <strong>Handoff permission notice</strong>

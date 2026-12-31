@@ -199,6 +199,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     public Task<MutationOutcome> OpenAsync(BranchScope scope,SalesRequest r,OpenDrawer c,CancellationToken ct=default)=>Run(scope,r,"open",c.ShiftId,c,async(w,s,t)=>{
         Id(c.DrawerId);Id(c.TerminalId);
         var regLabel=await s.One("SELECT COALESCE(NULLIF(trim(label),''),'Drawer '||left(drawer_id::text,8)) FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer AND terminal_id=@terminal AND enabled FOR UPDATE",x=>x.GetString(0),("drawer",c.DrawerId),("terminal",c.TerminalId));
+        await RegisterContextFor(s,c.DrawerId);
         var openActor=CafePosShiftLifecycleAdapter.BuildActor(s.Actor,canOperate:true,canSupervise:false);
         CafePosShiftLifecycleAdapter.RequireTransitionSuccess(CafePosShiftLifecycleAdapter.Engine.OpenShift(
             PosShiftRecord.InitialClosed(),
@@ -261,6 +262,7 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
     {
         var sh=await Own(s,custody);await NoPending(s,sh.Id);
         var regCtx=await RegisterContextFor(s,sh.Drawer);
+        Must(delivery is null||regCtx.OperatingMode!="PopUp","Delivery orders are not supported on pop-up stall registers");
         if(requested is null||requested.Count is <1 or >100||requested.Any(x=>x is null||x.Quantity is <1 or >10000))throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
         var lines=new List<BillLine>();
         Guid firstLoc=Guid.Empty,firstItem=Guid.Empty;

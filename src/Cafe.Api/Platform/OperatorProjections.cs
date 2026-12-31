@@ -69,12 +69,12 @@ public static class OperatorProjections
    (SELECT c.variant_id AS "variantId",c.revision_id AS "revisionId",c.description,c.unit_centavos AS "unitCentavos",
    CASE WHEN c.recipe_version_id IS NULL THEN
      CASE WHEN b.item_id IS NULL OR NOT coalesce(bl.active,false) THEN 0 ELSE floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) END
-   ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=COALESCE({stockLocOverride},c.location_id) AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=COALESCE({stockLocOverride},c.location_id) WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
+   ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
    FROM sales_catalog c
-   LEFT JOIN erp_stock_balance b ON b.branch_id=c.branch_id AND b.location_id=COALESCE({stockLocOverride},c.location_id) AND b.item_id=c.item_id
-   LEFT JOIN erp_location bl ON bl.branch_id=c.branch_id AND bl.location_id=COALESCE({stockLocOverride},c.location_id)
+   LEFT JOIN erp_stock_balance b ON b.branch_id=c.branch_id AND b.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) AND b.item_id=c.item_id
+   LEFT JOIN erp_location bl ON bl.branch_id=c.branch_id AND bl.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id)
    WHERE c.branch_id={branchId} AND c.enabled
-     AND ({allowedMenuJson} IS NULL OR c.variant_id IN (SELECT (v)::uuid FROM jsonb_array_elements_text(CAST({allowedMenuJson} AS jsonb)) v))
+     AND (CAST({allowedMenuJson} AS text) IS NULL OR c.variant_id IN (SELECT (v)::uuid FROM jsonb_array_elements_text(CAST({allowedMenuJson} AS jsonb)) v))
    ORDER BY c.description,c.variant_id LIMIT 200) q
    """,t);
   },ct));
@@ -211,6 +211,11 @@ public static class OperatorProjections
      if(!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))throw new UnauthorizedAccessException();
      var active=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id={branchId} AND drawer_id={drawerId} AND state<>'Closed') AS \"Value\"").SingleAsync(t);
      if(active)throw new InvalidOperationException();
+     if(command.Enabled)
+     {
+      var closedPopup=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_register r JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id WHERE r.branch_id={branchId} AND r.drawer_id={drawerId} AND r.operating_mode='PopUp' AND st.status<>'Active') AS \"Value\"").SingleAsync(t);
+      if(closedPopup)throw new InvalidOperationException("Closed pop-up stall register cannot be re-enabled");
+     }
      var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{(command.Label==null?null:command.Label.Trim())}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
      if(count!=1)throw new InvalidOperationException();
      await w.AppendEventAsync("sales.register-config",JsonSerializer.Serialize(new{drawerId},Json),t);

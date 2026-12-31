@@ -242,14 +242,27 @@ public sealed partial class PostgresErpTransactions
             ("id", stallId));
 
         var salesStats = await s.One("""
+            WITH paid_orders AS (
+              SELECT o.sale_id, (o.bill_snapshot->>'total')::bigint AS total_centavos
+              FROM sales_order o
+              JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+              WHERE o.branch_id=@branch AND sh.drawer_id=@drawer AND o.state<>'Voided'
+                AND COALESCE((SELECT sum(td.applied_centavos) FROM sales_tender td WHERE td.branch_id=o.branch_id AND td.sale_id=o.sale_id AND td.state='Confirmed'), 0) = (o.bill_snapshot->>'total')::bigint
+            ),
+            refunds AS (
+              SELECT
+                COALESCE(sum(r.requested_amount_centavos), 0)::bigint AS total_refund,
+                COALESCE(sum(r.cash_amount_centavos), 0)::bigint AS cash_refund,
+                COALESCE(sum(r.clearing_amount_centavos), 0)::bigint AS clearing_refund
+              FROM erp_historical_refund r
+              JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.original_shift_id
+              WHERE r.branch_id=@branch AND sh.drawer_id=@drawer AND r.state='Executed'
+            )
             SELECT
-              COALESCE(count(*) FILTER (WHERE o.state <> 'Voided'), 0)::int,
-              COALESCE(sum((o.bill_snapshot->>'total')::bigint) FILTER (WHERE o.state <> 'Voided'), 0)::bigint,
-              COALESCE((SELECT sum(td.applied_centavos) FROM sales_tender td JOIN sales_order o2 ON o2.branch_id=td.branch_id AND o2.sale_id=td.sale_id JOIN sales_shift sh2 ON sh2.branch_id=o2.branch_id AND sh2.shift_id=o2.shift_id WHERE td.branch_id=@branch AND sh2.drawer_id=@drawer AND o2.state<>'Voided' AND td.state='Confirmed' AND td.kind='Cash'), 0)::bigint,
-              COALESCE((SELECT sum(td.applied_centavos) FROM sales_tender td JOIN sales_order o2 ON o2.branch_id=td.branch_id AND o2.sale_id=td.sale_id JOIN sales_shift sh2 ON sh2.branch_id=o2.branch_id AND sh2.shift_id=o2.shift_id WHERE td.branch_id=@branch AND sh2.drawer_id=@drawer AND o2.state<>'Voided' AND td.state='Confirmed' AND td.kind<>'Cash'), 0)::bigint
-            FROM sales_order o
-            JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
-            WHERE o.branch_id=@branch AND sh.drawer_id=@drawer
+              (SELECT count(*)::int FROM paid_orders),
+              GREATEST(0, COALESCE((SELECT sum(total_centavos) FROM paid_orders), 0) - (SELECT total_refund FROM refunds))::bigint,
+              GREATEST(0, COALESCE((SELECT sum(td.applied_centavos) FROM sales_tender td JOIN paid_orders po ON po.sale_id=td.sale_id WHERE td.branch_id=@branch AND td.state='Confirmed' AND td.kind='Cash'), 0) - (SELECT cash_refund FROM refunds))::bigint,
+              GREATEST(0, COALESCE((SELECT sum(td.applied_centavos) FROM sales_tender td JOIN paid_orders po ON po.sale_id=td.sale_id WHERE td.branch_id=@branch AND td.state='Confirmed' AND td.kind<>'Cash'), 0) - (SELECT clearing_refund FROM refunds))::bigint
             """,
             r => (Orders: r.GetInt32(0), Gross: r.GetInt64(1), Cash: r.GetInt64(2), Electronic: r.GetInt64(3)),
             ("drawer", stall.DrawerId));
@@ -271,6 +284,18 @@ public sealed partial class PostgresErpTransactions
             netProfit, salesStats.Cash, salesStats.Electronic);
     }
 
+    private static async Task RequireSalesRegisterGovernanceAsync(PlatformWork w, Sql s, bool requireCashPolicy, CancellationToken ct)
+    {
+        var salesEnabled = await s.One(
+            "SELECT EXISTS(SELECT 1 FROM branch_features WHERE \"BranchId\"=@branch AND \"Feature\"='sales' AND \"Enabled\"=true)",
+            r => r.GetBoolean(0));
+        if (!salesEnabled) throw new UnauthorizedAccessException("Sales module must be enabled on this branch");
+        if (!await IamPolicy.HasGrantAsync(w.Db, w.Scope.ActorId, w.Scope.BranchId, "sales", "register.manage", ct))
+            throw new UnauthorizedAccessException("Register management authority (sales:register.manage) is required");
+        if (requireCashPolicy && !await IamPolicy.HasGrantAsync(w.Db, w.Scope.ActorId, w.Scope.BranchId, "sales", "approve-cash-operation", ct))
+            throw new UnauthorizedAccessException("Cash policy authority (sales:approve-cash-operation) is required");
+    }
+
     public Task<ErpResult> CreatePopupStallAsync(PlatformWork w, CreatePopupStall c, CancellationToken ct)
     {
         Scope(w, "stock_setup");
@@ -287,6 +312,7 @@ public sealed partial class PostgresErpTransactions
 
         return Execute(w, "proc_popup_stall_create", c.SourceId, c, async s =>
         {
+            await RequireSalesRegisterGovernanceAsync(w, s, requireCashPolicy: true, ct);
             if (variants is not null)
             {
                 var activeCount = await s.One(
@@ -340,12 +366,25 @@ public sealed partial class PostgresErpTransactions
 
         return Execute(w, "proc_popup_stall_update", c.SourceId, c, async s =>
         {
+            await RequireSalesRegisterGovernanceAsync(w, s, requireCashPolicy: false, ct);
             var cur = await s.One(
-                "SELECT status,location_id,drawer_id,version FROM sales_popup_stall WHERE branch_id=@branch AND stall_id=@id FOR UPDATE",
-                r => (Status: r.GetString(0), Loc: r.GetGuid(1), Drawer: r.GetGuid(2), Version: r.GetInt64(3)),
+                """
+                SELECT st.status,st.location_id,st.drawer_id,st.version,r.fulfillment_style
+                FROM sales_popup_stall st
+                JOIN sales_register r ON r.branch_id=st.branch_id AND r.drawer_id=st.drawer_id
+                WHERE st.branch_id=@branch AND st.stall_id=@id FOR UPDATE OF st, r
+                """,
+                r => (Status: r.GetString(0), Loc: r.GetGuid(1), Drawer: r.GetGuid(2), Version: r.GetInt64(3), FulfillmentStyle: r.GetString(4)),
                 ("id", c.StallId));
             if (cur.Status == "Closed") throw new InvalidOperationException("Closed pop-up stall cannot be edited");
             if (cur.Version != c.ExpectedVersion) throw new InvalidOperationException("Pop-up stall version conflict");
+            if (!string.Equals(cur.FulfillmentStyle, fulfillment, StringComparison.Ordinal))
+            {
+                var hasOpenShift = await s.One(
+                    "SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id=@branch AND drawer_id=@drawer AND state<>'Closed')",
+                    r => r.GetBoolean(0), ("drawer", cur.Drawer));
+                if (hasOpenShift) throw new InvalidOperationException("Close all open pop-up shifts before changing fulfillment style");
+            }
             if (variants is not null)
             {
                 var activeCount = await s.One(
@@ -406,19 +445,21 @@ public sealed partial class PostgresErpTransactions
 
             var planned = new List<(StockKey Src, Balance SrcOld, StockBalance SrcNext, StockKey Dst, Balance DstOld, StockBalance DstNext, long Cost)>();
             long totalCost = 0;
+            bool srcFirst = c.SourceLocationId.CompareTo(stall.Loc) < 0;
             foreach (var line in normalizedLines)
             {
                 var srcKey = new StockKey(c.SourceLocationId, line.ItemId);
                 var dstKey = new StockKey(stall.Loc, line.ItemId);
                 await ActiveKey(s, srcKey);
                 await EnsureNotFrozenByCycleCount(s, srcKey, "transfer");
-                var srcBal = await Load(s, srcKey);
-                var removed = RemoveAvailable(srcBal, line.Quantity);
-
+                await EnsureNotFrozenByCycleCount(s, dstKey, "transfer");
                 await s.Run(
                     "INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@branch,@loc,@item,0,0,0,0,0) ON CONFLICT(branch_id,location_id,item_id) DO NOTHING",
                     ("loc", dstKey.LocationId), ("item", dstKey.ItemId));
-                var dstBal = await Load(s, dstKey);
+                Balance srcBal, dstBal;
+                if (srcFirst) { srcBal = await Load(s, srcKey); dstBal = await Load(s, dstKey); }
+                else { dstBal = await Load(s, dstKey); srcBal = await Load(s, srcKey); }
+                var removed = RemoveAvailable(srcBal, line.Quantity);
                 var dstNext = StockRules.Receive(dstBal.Stock, line.Quantity, removed.CostCentavos);
                 totalCost = checked(totalCost + removed.CostCentavos);
                 planned.Add((srcKey, srcBal, removed.Balance, dstKey, dstBal, dstNext, removed.CostCentavos));
@@ -493,6 +534,8 @@ public sealed partial class PostgresErpTransactions
             Mapping? lossMap = null;
             if (anyWaste)
             {
+                if (!await IamPolicy.HasGrantAsync(w.Db, w.Scope.ActorId, w.Scope.BranchId, "erp", "approve_finance", ct))
+                    throw new UnauthorizedAccessException("Finance approval authority (erp:approve_finance) is required to write off pop-up spoilage waste");
                 var loss = await Mapped(s, "stock_waste");
                 if (loss.Credit != inv.Debit || loss.Debit == loss.Credit)
                     throw new InvalidOperationException("Loss must clear approved inventory control account");
@@ -503,22 +546,34 @@ public sealed partial class PostgresErpTransactions
             var returnPlans = new List<(StockKey Src, Balance SrcOld, StockBalance SrcNext, StockKey Dst, Balance DstOld, StockBalance DstNext, long Cost)>();
             var wastePlans = new List<(StockKey Src, Balance SrcOld, StockBalance SrcNext, long Cost)>();
             long totalReturnCost = 0, totalWasteCost = 0;
+            bool stallFirst = stall.Loc.CompareTo(c.DestinationLocationId) < 0;
 
             foreach (var line in normalizedLines)
             {
                 var stallKey = new StockKey(stall.Loc, line.ItemId);
                 var dstKey = new StockKey(c.DestinationLocationId, line.ItemId);
                 await ActiveKey(s, stallKey);
-                var curBal = await Load(s, stallKey);
+                await EnsureNotFrozenByCycleCount(s, stallKey, "transfer");
+                Balance curBal;
+                Balance? dstBal = null;
+                if (line.ReturnQuantity > 0)
+                {
+                    await EnsureNotFrozenByCycleCount(s, dstKey, "transfer");
+                    await s.Run(
+                        "INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@branch,@loc,@item,0,0,0,0,0) ON CONFLICT(branch_id,location_id,item_id) DO NOTHING",
+                        ("loc", dstKey.LocationId), ("item", dstKey.ItemId));
+                    if (stallFirst) { curBal = await Load(s, stallKey); dstBal = await Load(s, dstKey); }
+                    else { dstBal = await Load(s, dstKey); curBal = await Load(s, stallKey); }
+                }
+                else
+                {
+                    curBal = await Load(s, stallKey);
+                }
 
                 if (line.ReturnQuantity > 0)
                 {
                     var retRemoved = RemoveAvailable(curBal, line.ReturnQuantity);
-                    await s.Run(
-                        "INSERT INTO erp_stock_balance(branch_id,location_id,item_id,quantity,reserved,allocated,value_centavos,version) VALUES(@branch,@loc,@item,0,0,0,0,0) ON CONFLICT(branch_id,location_id,item_id) DO NOTHING",
-                        ("loc", dstKey.LocationId), ("item", dstKey.ItemId));
-                    var dstBal = await Load(s, dstKey);
-                    var dstNext = StockRules.Receive(dstBal.Stock, line.ReturnQuantity, retRemoved.CostCentavos);
+                    var dstNext = StockRules.Receive(dstBal!.Stock, line.ReturnQuantity, retRemoved.CostCentavos);
                     totalReturnCost = checked(totalReturnCost + retRemoved.CostCentavos);
                     returnPlans.Add((stallKey, curBal, retRemoved.Balance, dstKey, dstBal, dstNext, retRemoved.CostCentavos));
                     curBal = new Balance(retRemoved.Balance, curBal.Allocated, checked(curBal.Version + 1));
@@ -580,6 +635,7 @@ public sealed partial class PostgresErpTransactions
 
         return Execute(w, "proc_popup_stall_close", c.SourceId, c, async s =>
         {
+            await RequireSalesRegisterGovernanceAsync(w, s, requireCashPolicy: false, ct);
             var cur = await s.One(
                 "SELECT status,location_id,drawer_id,version FROM sales_popup_stall WHERE branch_id=@branch AND stall_id=@id FOR UPDATE",
                 r => (Status: r.GetString(0), Loc: r.GetGuid(1), Drawer: r.GetGuid(2), Version: r.GetInt64(3)),

@@ -147,7 +147,15 @@ public sealed partial class SalesTransactions
         if(!ok)throw new UnauthorizedAccessException();
         if(limit is <1 or >100||offset<0)throw new ArgumentException("Valid page required");
         var filter=string.IsNullOrWhiteSpace(station)?null:NormalizeStation(station);
-        var orders=await new Sql(w,ct).Read("SELECT sale_id,state,version,bill_snapshot::text FROM sales_order WHERE branch_id=@b AND state IN ('Confirmed','Preparing','Ready') ORDER BY confirmed_at ASC,sale_id ASC LIMIT @limit OFFSET @offset",
+        var orders=await new Sql(w,ct).Read("""
+            SELECT o.sale_id,o.state,o.version,o.bill_snapshot::text
+            FROM sales_order o
+            JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+            JOIN sales_register reg ON reg.branch_id=sh.branch_id AND reg.drawer_id=sh.drawer_id
+            WHERE o.branch_id=@b AND o.state IN ('Confirmed','Preparing','Ready')
+              AND NOT (reg.operating_mode='PopUp' AND reg.fulfillment_style='DirectCounter')
+            ORDER BY o.confirmed_at ASC,o.sale_id ASC LIMIT @limit OFFSET @offset
+            """,
             r=>(Id:r.GetGuid(0),State:r.GetString(1),Version:r.GetInt64(2),Bill:r.GetString(3)),("limit",limit),("offset",offset));
         var result=new List<KitchenStationLine>();
         foreach(var o in orders)
