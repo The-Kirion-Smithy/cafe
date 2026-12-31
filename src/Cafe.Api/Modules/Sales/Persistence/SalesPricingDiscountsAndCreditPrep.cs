@@ -255,6 +255,7 @@ public sealed partial class SalesTransactions
         string channel = c.Channel?.Trim() ?? "Counter";
         Must(channel is "Counter" or "DineIn" or "Takeout" or "Delivery", "Valid order channel required");
         var sh = await Own(s, c.Custody); await NoPending(s, sh.Id);
+        var regCtx = await RegisterContextFor(s, sh.Drawer);
         var pricingDay = c.PricingBusinessDate ?? sh.Day;
         if (c.Lines is null || c.Lines.Count is < 1 or > 100 || c.Lines.Any(x => x is null || x.Quantity is < 1 or > 10000))
             throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
@@ -265,11 +266,13 @@ public sealed partial class SalesTransactions
         {
             var first = group.First(); Id(first.Revision);
             Must(group.All(x => x.Quantity > 0 && x.Revision == first.Revision && SelectionKey(x) == SelectionKey(first)), "Invalid quantities or conflicting revisions");
+            Must(regCtx.AllowedVariants is null || regCtx.AllowedVariants.Contains(first.VariantId), "Product is not enabled on this pop-up stall menu");
             int sold = group.Sum(x => x.Quantity); Must(sold <= 10000, "Quantity limit exceeded");
             var item = await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",
                 x => new Catalog(x.GetGuid(0), x.GetString(1), x.GetInt64(2), x.GetGuid(3), x.GetGuid(4), x.GetDecimal(5), x.IsDBNull(6) ? null : x.GetGuid(6)), ("id", first.VariantId));
             Must(item.Revision == first.Revision && item.Unit > 0, "Invalid/stale catalog revision");
-            if (firstLoc == Guid.Empty) { firstLoc = item.Location; firstItem = item.Item; }
+            var effectiveLoc = regCtx.StockLocationId ?? item.Location;
+            if (firstLoc == Guid.Empty) { firstLoc = effectiveLoc; firstItem = item.Item; }
             Component[] components;
             if (await IsNonStockService(s, first.VariantId)) components = Array.Empty<Component>();
             else if (item.RecipeVersion is Guid recipeId)
@@ -277,16 +280,16 @@ public sealed partial class SalesTransactions
                 var recipe = await s.One("SELECT min_sale_increment,yield_qty,lines_json FROM erp_recipe_version WHERE branch_id=@b AND version_id=@id",
                     x => new Recipe(x.GetDecimal(0), x.GetDecimal(1), JsonSerializer.Deserialize<List<Ingredient>>(x.GetString(2), Json) ?? throw new InvalidOperationException("Missing recipe lines")), ("id", recipeId));
                 var ready = ReadyRecipe.Publish(new RecipeVersion(recipeId, StockStrategy.RecipeDriven, Guid.Empty, recipe.Increment, recipe.Yield, recipe.Ingredients.Select(x => new Demand(x.ItemId, x.Quantity)).ToArray()));
-                components = ready.Freeze(sold).Select(x => new Component(item.Location, x.ItemId, Quantity(x.Quantity))).ToArray();
+                components = ready.Freeze(sold).Select(x => new Component(effectiveLoc, x.ItemId, Quantity(x.Quantity))).ToArray();
                 foreach (var component in components)
                     Must(await s.One("SELECT EXISTS(SELECT 1 FROM erp_location l JOIN erp_item i ON i.branch_id=l.branch_id WHERE l.branch_id=@b AND l.location_id=@loc AND i.item_id=@item AND l.active AND i.active)", x => x.GetBoolean(0), ("loc", component.LocationId), ("item", component.ItemId)), "Inactive recipe component");
             }
-            else components = new[] { new Component(item.Location, item.Item, Quantity(checked(item.PerItem * sold))) };
+            else components = new[] { new Component(effectiveLoc, item.Item, Quantity(checked(item.PerItem * sold))) };
 
             var scheduledUnit = await ResolveScheduledUnitPrice(s, first.VariantId, channel, pricingDay, item.Unit);
             var label = await FreezeMenuLabel(s, first.VariantId); var description = label is null ? item.Description : label.ProductName + " — " + label.Size;
             var station = await FreezeKitchenStation(s, first.VariantId);
-            var modifiers = await FreezeModifiers(s, first, sold);
+            var modifiers = await FreezeModifiers(s, first, sold, regCtx.StockLocationId);
             var unit = checked(scheduledUnit + modifiers.UnitCentavos);
             lines.Add(new BillLine(first.VariantId, first.Revision, description + modifiers.Suffix, sold, unit, checked(unit * sold), item.RecipeVersion, components.Concat(modifiers.Components).ToArray())
             { MenuLabel = label, KitchenStation = station, ModifierRevisionId = modifiers.RevisionId, Modifiers = modifiers.RevisionId is null ? null : modifiers.Options });

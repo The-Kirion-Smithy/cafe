@@ -31,27 +31,81 @@ public static class OperatorProjections
   => DeviceCustody.ResolveAsync(h,w.Db,config,w.Scope,ct);
  public static void MapFirstSlice(RouteGroupBuilder s)
  {
-  s.MapGet("/menu",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",(w,t)=>Query(w,$"""
+  s.MapGet("/menu",(Guid branchId,Guid? drawerId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"menu.read",async(w,t)=>{
+   Guid? resolvedDrawer=drawerId;
+   if(resolvedDrawer is null)
+   {
+    var terminal=await Terminal(h,w,cfg,t);
+    if(terminal is Guid term)
+    {
+     var activeDrawers=await w.Db.Database.SqlQuery<Guid>($"""
+      SELECT drawer_id AS "Value" FROM sales_shift
+      WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={term} AND state<>'Closed' LIMIT 1
+      """).ToListAsync(t);
+     if(activeDrawers.Count==1)resolvedDrawer=activeDrawers[0];
+    }
+   }
+   Guid? stockLocOverride=null;
+   string? allowedMenuJson=null;
+   if(resolvedDrawer is Guid dId)
+   {
+    var regInfo=await w.Db.Database.SqlQuery<string>($"""
+     SELECT coalesce((SELECT jsonb_build_object('loc',r.stock_location_id,'menu',st.menu_variant_ids)::text
+      FROM sales_register r
+      LEFT JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id AND st.status='Active'
+      WHERE r.branch_id={branchId} AND r.drawer_id={dId}),'null') AS "Value"
+     """).SingleAsync(t);
+    using var doc=JsonDocument.Parse(regInfo);
+    if(doc.RootElement.ValueKind==JsonValueKind.Object)
+    {
+     if(doc.RootElement.TryGetProperty("loc",out var locEl)&&locEl.ValueKind==JsonValueKind.String&&Guid.TryParse(locEl.GetString(),out var parsedLoc))
+      stockLocOverride=parsedLoc;
+     if(doc.RootElement.TryGetProperty("menu",out var menuEl)&&menuEl.ValueKind==JsonValueKind.Array&&menuEl.GetArrayLength()>0)
+      allowedMenuJson=menuEl.GetRawText();
+    }
+   }
+   return await Query(w,$"""
    SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.description),'[]'::jsonb)::text AS "Value" FROM
-   (SELECT variant_id AS "variantId",revision_id AS "revisionId",description,unit_centavos AS "unitCentavos",
-   CASE WHEN c.recipe_version_id IS NULL THEN floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=c.location_id AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=c.location_id WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
-   FROM sales_catalog c JOIN erp_stock_balance b USING(branch_id,location_id,item_id)
-   WHERE c.branch_id={branchId} AND c.enabled ORDER BY description,variant_id LIMIT 200) q
-   """,t),ct));
+   (SELECT c.variant_id AS "variantId",c.revision_id AS "revisionId",c.description,c.unit_centavos AS "unitCentavos",
+   CASE WHEN c.recipe_version_id IS NULL THEN
+     CASE WHEN b.item_id IS NULL OR NOT coalesce(bl.active,false) THEN 0 ELSE floor((b.quantity-b.reserved-b.allocated)/c.units_per_item) END
+   ELSE coalesce((SELECT min(CASE WHEN rb.item_id IS NULL OR NOT coalesce(i.active,false) OR NOT coalesce(l.active,false) THEN 0 ELSE floor((rb.quantity-rb.reserved-rb.allocated)*r.yield_qty/(x->>'quantity')::numeric) END) FROM erp_recipe_version r CROSS JOIN LATERAL jsonb_array_elements(r.lines_json::jsonb) x LEFT JOIN erp_stock_balance rb ON rb.branch_id=c.branch_id AND rb.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) AND rb.item_id=(x->>'itemId')::uuid LEFT JOIN erp_item i ON i.branch_id=c.branch_id AND i.item_id=rb.item_id LEFT JOIN erp_location l ON l.branch_id=c.branch_id AND l.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) WHERE r.branch_id=c.branch_id AND r.version_id=c.recipe_version_id),0) END AS "availableQuantity"
+   FROM sales_catalog c
+   LEFT JOIN erp_stock_balance b ON b.branch_id=c.branch_id AND b.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id) AND b.item_id=c.item_id
+   LEFT JOIN erp_location bl ON bl.branch_id=c.branch_id AND bl.location_id=COALESCE(CAST({stockLocOverride} AS uuid),c.location_id)
+   WHERE c.branch_id={branchId} AND c.enabled
+     AND (CAST({allowedMenuJson} AS text) IS NULL OR c.variant_id IN (SELECT (v)::uuid FROM jsonb_array_elements_text(CAST({allowedMenuJson} AS jsonb)) v))
+   ORDER BY c.description,c.variant_id LIMIT 200) q
+   """,t);
+  },ct));
 
   s.MapGet("/registers",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
     SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb)::text AS "Value" FROM
-    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} AND terminal_id={terminal.Value} AND enabled) q
+    (SELECT r.drawer_id AS "drawerId",r.terminal_id AS "terminalId",r.enabled,r.label,
+      r.operating_mode AS "operatingMode",r.stock_location_id AS "stockLocationId",
+      l.name AS "stockLocationName",r.fulfillment_style AS "fulfillmentStyle",
+      st.stall_id AS "stallId",st.name AS "stallName",st.venue AS "stallVenue"
+     FROM sales_register r
+     LEFT JOIN erp_location l ON l.branch_id=r.branch_id AND l.location_id=r.stock_location_id
+     LEFT JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id AND st.status='Active'
+     WHERE r.branch_id={branchId} AND r.terminal_id={terminal.Value} AND r.enabled
+     ORDER BY CASE r.operating_mode WHEN 'Store' THEN 0 ELSE 1 END, r.label NULLS LAST, r.drawer_id) q
     """,t);
   },ct));
 
   s.MapGet("/current-shift",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"shift.read",async(w,t)=>{
    var terminal=await Terminal(h,w,cfg,t);if(terminal is null)return Results.Forbid();
    return await Query(w,$"""
-    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT shift_id AS "shiftId",drawer_id AS "drawerId",terminal_id AS "terminalId",custody_epoch AS epoch,version,state,business_date AS "businessDate",pause_reason AS "pauseReason",paused_at AS "pausedAt",close_reason AS "closeReason",variance_note AS "varianceNote"
-    FROM sales_shift WHERE branch_id={branchId} AND cashier_id={w.Scope.ActorId} AND terminal_id={terminal.Value} AND state<>'Closed') q),'null'::jsonb)::text AS "Value"
+    SELECT coalesce((SELECT to_jsonb(q) FROM (SELECT sh.shift_id AS "shiftId",sh.drawer_id AS "drawerId",sh.terminal_id AS "terminalId",sh.custody_epoch AS epoch,sh.version,sh.state,sh.business_date AS "businessDate",sh.pause_reason AS "pauseReason",sh.paused_at AS "pausedAt",sh.close_reason AS "closeReason",sh.variance_note AS "varianceNote",
+      r.operating_mode AS "operatingMode",r.stock_location_id AS "stockLocationId",l.name AS "stockLocationName",r.fulfillment_style AS "fulfillmentStyle",
+      st.stall_id AS "stallId",st.name AS "stallName",st.venue AS "stallVenue"
+    FROM sales_shift sh
+    JOIN sales_register r ON r.branch_id=sh.branch_id AND r.drawer_id=sh.drawer_id
+    LEFT JOIN erp_location l ON l.branch_id=r.branch_id AND l.location_id=r.stock_location_id
+    LEFT JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id
+    WHERE sh.branch_id={branchId} AND sh.cashier_id={w.Scope.ActorId} AND sh.terminal_id={terminal.Value} AND sh.state<>'Closed') q),'null'::jsonb)::text AS "Value"
     """,t);
   },ct));
 
@@ -104,7 +158,10 @@ public static class OperatorProjections
       THEN 'ConfirmedPayment' ELSE 'AuthorizedCredit' END AS "preparationEvidence",
     (o.bill_snapshot->>'quantity')::int AS quantity, (SELECT coalesce(jsonb_agg(jsonb_build_object('description',x->>'description','quantity',(x->>'quantity')::int)),'[]'::jsonb) FROM jsonb_array_elements(coalesce(nullif(o.bill_snapshot->'lines','null'::jsonb),jsonb_build_array(jsonb_build_object('description',o.bill_snapshot->>'description','quantity',o.bill_snapshot->>'quantity')))) x) AS lines,k.outbox_id AS "outboxId",k.delivered_at AS "deliveredAt"
     FROM sales_order o JOIN sales_ticket k USING(branch_id,sale_id)
+    JOIN sales_shift sh ON sh.branch_id=o.branch_id AND sh.shift_id=o.shift_id
+    JOIN sales_register reg ON reg.branch_id=sh.branch_id AND reg.drawer_id=sh.drawer_id
     WHERE o.branch_id={branchId} AND o.state IN ('Confirmed','Preparing','Ready')
+    AND NOT (reg.operating_mode='PopUp' AND reg.fulfillment_style='DirectCounter')
     AND ((SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=(o.bill_snapshot->>'total')::bigint
       OR EXISTS(SELECT 1 FROM sales_credit_prep_entitlement e
         JOIN erp_open_document d ON d.branch_id=e.branch_id AND d.document_id=e.ar_document_id AND d.kind='AR'
@@ -120,7 +177,14 @@ public static class OperatorProjections
   MapFirstSlice(s);
   s.MapGet("/register-admin",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,IConfiguration cfg,CancellationToken ct)=>Read(branchId,h,a,tx,"register.manage",(w,t)=>Query(w,$"""
     SELECT jsonb_build_object('qualificationTerminalId',CAST({cfg["CAFE_QUALIFICATION_TERMINAL"]} AS text),'registers',coalesce(jsonb_agg(to_jsonb(q)),'[]'::jsonb))::text AS "Value" FROM
-    (SELECT drawer_id AS "drawerId",terminal_id AS "terminalId",enabled,label FROM sales_register WHERE branch_id={branchId} ORDER BY drawer_id LIMIT 200) q
+    (SELECT r.drawer_id AS "drawerId",r.terminal_id AS "terminalId",r.enabled,r.label,
+      r.operating_mode AS "operatingMode",r.stock_location_id AS "stockLocationId",
+      l.name AS "stockLocationName",r.fulfillment_style AS "fulfillmentStyle",
+      st.stall_id AS "stallId",st.name AS "stallName",st.status AS "stallStatus"
+     FROM sales_register r
+     LEFT JOIN erp_location l ON l.branch_id=r.branch_id AND l.location_id=r.stock_location_id
+     LEFT JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id
+     WHERE r.branch_id={branchId} ORDER BY CASE r.operating_mode WHEN 'Store' THEN 0 ELSE 1 END, r.drawer_id LIMIT 200) q
     """,t),ct,true));
 
   s.MapGet("/report",(Guid branchId,HttpContext h,IBranchAccess a,IPlatformTransactions tx,CancellationToken ct)=>Read(branchId,h,a,tx,"report.read",(w,t)=>Query(w,$"""
@@ -147,6 +211,11 @@ public static class OperatorProjections
      if(!await w.Db.Users.AnyAsync(u=>u.Id==scope.ActorId&&u.IsOwner,t))throw new UnauthorizedAccessException();
      var active=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_shift WHERE branch_id={branchId} AND drawer_id={drawerId} AND state<>'Closed') AS \"Value\"").SingleAsync(t);
      if(active)throw new InvalidOperationException();
+     if(command.Enabled)
+     {
+      var closedPopup=await w.Db.Database.SqlQuery<bool>($"SELECT EXISTS(SELECT 1 FROM sales_register r JOIN sales_popup_stall st ON st.branch_id=r.branch_id AND st.drawer_id=r.drawer_id WHERE r.branch_id={branchId} AND r.drawer_id={drawerId} AND r.operating_mode='PopUp' AND st.status<>'Active') AS \"Value\"").SingleAsync(t);
+      if(closedPopup)throw new InvalidOperationException("Closed pop-up stall register cannot be re-enabled");
+     }
      var count=await w.Db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO sales_register(branch_id,drawer_id,terminal_id,enabled,label) VALUES({branchId},{drawerId},{terminal},{command.Enabled},{(command.Label==null?null:command.Label.Trim())}) ON CONFLICT(branch_id,drawer_id) DO UPDATE SET enabled=EXCLUDED.enabled,label=coalesce(EXCLUDED.label,sales_register.label) WHERE sales_register.terminal_id=EXCLUDED.terminal_id",t);
      if(count!=1)throw new InvalidOperationException();
      await w.AppendEventAsync("sales.register-config",JsonSerializer.Serialize(new{drawerId},Json),t);

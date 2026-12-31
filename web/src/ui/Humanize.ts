@@ -92,6 +92,17 @@ const STATUS_MAP:Record<string,string>={
   Booking:'Table / space booking',
   Event:'Private event',
   CoffeeCart:'Coffee cart',
+  Store:'Store mode',
+  PopUp:'Pop-Up mode',
+  DirectCounter:'Solo Pop-Up Bar',
+  KitchenBoard:'Kitchen Board',
+  popup_load_out:'Pop-up load out',
+  popup_load_in:'Pop-up load in',
+  popup_return_out:'Pop-up return out',
+  popup_return_in:'Pop-up return in',
+  popup_waste:'Pop-up teardown waste',
+  Draft:'Draft',
+  Active:'Active',
 
   // Balance adjustment & AR/AP
   BadDebtWriteOff:'Bad debt write-off',

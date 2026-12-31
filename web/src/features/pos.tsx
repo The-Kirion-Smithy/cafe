@@ -57,7 +57,10 @@ export function Cashier(c:Context){
  const shiftReady=shift.data!==undefined&&!shift.error;
  const lifecycle=useRead<CafeShiftLifecycleResponse>(c,'sales',shiftReady?'shift-lifecycle':'','shift.read',true);
  const registers=useRead<Row[]>(c,'sales',shiftReady?'registers':'','shift.read');
- const menu=useRead<Row[]>(c,'sales','menu','menu.read');
+ const [drawer,setDrawer]=useState('');
+ const [openModeFilter,setOpenModeFilter]=useState<'all'|'Store'|'PopUp'>('all');
+ const menuDrawerId=shift.data?.drawerId?str(shift.data.drawerId):drawer;
+ const menu=useRead<Row[]>(c,'sales',menuDrawerId?'menu?drawerId='+encodeURIComponent(menuDrawerId):'menu','menu.read');
  const orders=useRead<Row[]>(c,'sales',shiftReady?'orders':'','orders.read',true);
  const openingPolicies=useRead<Row[]>(c,'erp',qualification?'opening-float-policies':'','shift.read',true,'sales');
  const closingPolicies=useRead<Row[]>(c,'erp',qualification?'closing-disposition-policies':'','shift.read',true,'sales');
@@ -109,7 +112,7 @@ export function Cashier(c:Context){
  const [mobileCartOpen,setMobileCartOpen]=useState(false);
  const [modifierDrawerOpen,setModifierDrawerOpen]=useState(false);
 
- const [drawer,setDrawer]=useState(''),[float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('Opening count verified');
+ const [float,setFloat]=useState(''),[openingEvidence,setOpeningEvidence]=useState('Opening count verified');
  const [openingTransfer,setOpeningTransfer]=useState(''),[openingAdditional,setOpeningAdditional]=useState('');
  const [search,setSearch]=useState(''),[variant,setVariant]=useState(''),[qty,setQty]=useState('1');
  const [saleId,setSaleId]=useState(''),[received,setReceived]=useState(''),[count,setCount]=useState(''),[approval,setApproval]=useState(''),[why,setWhy]=useState('');
@@ -161,8 +164,9 @@ export function Cashier(c:Context){
   }
   if(receiptWizardSaleId){
    const wiz=list.find(r=>r.saleId===receiptWizardSaleId);
-   if(list.length&&(!wiz||wiz.state==='Voided')){
+   if(orders.data!==undefined&&orders.current&&(!wiz||wiz.state==='Voided')){
     setReceiptWizardSaleId('');
+    store(c.scope+'/receipt-wizard',null);
    }
    return;
   }
@@ -177,7 +181,14 @@ export function Cashier(c:Context){
   if(saleId&&!list.some(r=>r.saleId===saleId)&&!submittedCart.current){
    setSaleId('');
   }
- },[orders.data,saleId,receiptWizardSaleId]);
+ },[orders.data,orders.current,saleId,receiptWizardSaleId,c.scope]);
+
+ useEffect(()=>{
+  if(shift.data===null&&receiptWizardSaleId){
+   setReceiptWizardSaleId('');
+   store(c.scope+'/receipt-wizard',null);
+  }
+ },[shift.data,receiptWizardSaleId,c.scope]);
 
  // Deduplicated, non-disruptive Ready order notifications when kitchen marks an order Ready.
  useEffect(()=>{
@@ -224,13 +235,21 @@ export function Cashier(c:Context){
  }
  const activeDiscounts=(discountRules.data??[]).filter(r=>r.enabled===true&&r.requiresApproval!==true);
  const reg=registers.data?.find(r=>r.drawerId===drawer);
+ const activeOperatingMode=str(s?.operatingMode??reg?.operatingMode??'Store');
+ const isPopUpMode=activeOperatingMode==='PopUp';
+ const activeFulfillmentStyle=str(s?.fulfillmentStyle??reg?.fulfillmentStyle??'KitchenBoard');
+ const isDirectCounterPopUp=isPopUpMode&&activeFulfillmentStyle==='DirectCounter';
+ const activeStockLocationName=str(s?.stockLocationName??reg?.stockLocationName??'');
+ const activeStallName=str(s?.stallName??reg?.stallName??'');
+ const activeStallVenue=str(s?.stallVenue??reg?.stallVenue??'');
+ const hasPopUpRegisters=(registers.data??[]).some(r=>r.operatingMode==='PopUp');
  const openingPolicy=openingPolicies.data?.find(r=>r.drawerId===drawer);
  const closingPolicy=closingPolicies.data?.find(r=>r.drawerId===s?.drawerId);
  const item=menu.data?.find(r=>r.variantId===variant);
 
  const deliveryOrderIds=new Set((deliveryStatus.data??[]).map(r=>str(r.saleId)));
  const unpaidOrders=useMemo(()=>(orders.data??[]).filter(r=>r.state==='Confirmed'&&!isOrderPaid(r)),[orders.data]);
- const readyCounterOrders=useMemo(()=>(orders.data??[]).filter(r=>r.state==='Ready'&&isOrderPaid(r)&&!deliveryOrderIds.has(str(r.saleId))),[orders.data,deliveryStatus.data]);
+ const readyCounterOrders=useMemo(()=>(orders.data??[]).filter(r=>(r.state==='Ready'||(isDirectCounterPopUp&&r.state==='Confirmed'))&&isOrderPaid(r)&&!deliveryOrderIds.has(str(r.saleId))),[orders.data,deliveryStatus.data,isDirectCounterPopUp]);
  const historyOrders=useMemo(()=>(orders.data??[]).filter(r=>isOrderPaid(r)||r.state==='Voided').slice().reverse(),[orders.data]);
 
  const order=unpaidOrders.find(r=>r.saleId===saleId)??(saleId?orders.data?.find(r=>r.saleId===saleId&&!isOrderPaid(r)):undefined);
@@ -553,8 +572,21 @@ export function Cashier(c:Context){
 
  const openStepContent=openWizardStep==='register'?(
   <div className="form-stack">
-   <p className="muted">Choose the physical cash register for this shift. Approved float rules ensure starting drawer balances match branch policy.</p>
-   {registers.data?<Pick label="Counter register" rows={registers.data} field="drawerId" display={registerName} value={drawer} set={v=>{setDrawer(v);setOpeningTransfer('');setOpeningAdditional('');}}/>:<Loading q={registers}/>}
+   <p className="muted">Choose whether you are opening a main <strong>Store Mode</strong> counter or a dedicated <strong>Pop-Up Stall Mode</strong> register with its own sub-inventory.</p>
+   {hasPopUpRegisters&&(
+    <div className="segmented-switch" role="group" aria-label="Operating mode filter">
+     <button type="button" className={openModeFilter==='all'?'active':''} aria-pressed={openModeFilter==='all'} onClick={()=>setOpenModeFilter('all')}>All registers ({registers.data?.length??0})</button>
+     <button type="button" className={openModeFilter==='Store'?'active':''} aria-pressed={openModeFilter==='Store'} onClick={()=>{setOpenModeFilter('Store');const firstStore=(registers.data??[]).find(r=>r.operatingMode!=='PopUp');if(firstStore)setDrawer(id(firstStore.drawerId));}}>Store Mode</button>
+     <button type="button" className={openModeFilter==='PopUp'?'active':''} aria-pressed={openModeFilter==='PopUp'} onClick={()=>{setOpenModeFilter('PopUp');const firstPop=(registers.data??[]).find(r=>r.operatingMode==='PopUp');if(firstPop)setDrawer(id(firstPop.drawerId));}}>Pop-Up Mode</button>
+    </div>
+   )}
+   {registers.data?<Pick label="Counter register" rows={registers.data.filter(r=>openModeFilter==='all'||(openModeFilter==='PopUp'?r.operatingMode==='PopUp':r.operatingMode!=='PopUp'))} field="drawerId" display={r=>`${r.operatingMode==='PopUp'?'[Pop-Up Mode] ':'[Store Mode] '}${registerName(r)}${r.operatingMode==='PopUp'&&r.fulfillmentStyle==='DirectCounter'?' · Solo Bar':''}`} value={drawer} set={v=>{setDrawer(v);setOpeningTransfer('');setOpeningAdditional('');}}/>:<Loading q={registers}/>}
+   {reg?.operatingMode==='PopUp'&&(
+    <div className="notice compact-notice popup-mode-notice" style={{marginBottom:0}}>
+     <strong>Pop-Up Stall Mode · {str(reg.stallName||registerName(reg))}</strong>
+     <span>Sub-inventory: <strong>{str(reg.stockLocationName||'Dedicated stall stock')}</strong> · {reg.fulfillmentStyle==='DirectCounter'?'Solo Pop-Up Bar (1-tap serve right on POS)':'2-Person Stall (routes to Kitchen Board)'}. Main store inventory is not affected during sales.</span>
+    </div>
+   )}
    {qualification&&reg&&(
     <>
      <Freshness q={openingPolicies}/>
@@ -985,7 +1017,11 @@ export function Cashier(c:Context){
  const catalogPanel=(
   <section className="panel" aria-label="Touch menu catalog">
    <div className="panel-head" style={{marginBottom:'8px'}}>
-    <div><h2>Menu</h2><Freshness q={menu}/></div>
+    <div>
+     <h2>{isPopUpMode?`Pop-Up Menu · ${activeStallName||activeRegisterLabel}`:'Menu'}</h2>
+     {isPopUpMode&&<p className="muted" style={{margin:'2px 0 0',fontSize:'12.5px'}}>Live availability drawn exclusively from <strong>{activeStockLocationName||'Stall sub-inventory'}</strong>.</p>}
+     <Freshness q={menu}/>
+    </div>
     {qualification&&labels.more&&<MoreRecords label="Labels" q={labels} busy={c.busy}/>}
    </div>
    <div className="pos-toolbar">
@@ -1050,7 +1086,7 @@ export function Cashier(c:Context){
   <div className="form-stack" role="region" aria-label="Payment successful receipt wizard" style={{marginTop:0}}>
    <div className="notice" role="status" style={{borderLeft:'4px solid var(--accent)',background:'var(--accent-soft, #eef7f3)'}}>
     <strong>PAYMENT SUCCESSFUL</strong>
-    <span>Order #{str(wizardOrder.saleId).slice(0,6).toUpperCase()} sent to Kitchen Board. Serve the next customer anytime.</span>
+    <span>{isDirectCounterPopUp?`Order #${str(wizardOrder.saleId).slice(0,6).toUpperCase()} paid on Solo Pop-Up Bar. Tap "Mark served" once handed to the guest.`:`Order #${str(wizardOrder.saleId).slice(0,6).toUpperCase()} sent to Kitchen Board. Serve the next customer anytime.`}</span>
    </div>
    <div className="scope-summary" style={{marginBottom:0}}>
     <div className="panel-head" style={{marginBottom:'6px'}}>
@@ -1088,8 +1124,17 @@ export function Cashier(c:Context){
     )}
     <small className="muted">Internal Non-Fiscal Acknowledgment · Optional paper copy</small>
    </div>
+   {isDirectCounterPopUp&&wizardOrder.state==='Confirmed'&&c.grant('sales','fulfill')&&(
+    <Btn
+     className="primary pos-full-btn"
+     disabled={c.busy}
+     onClick={()=>command('fulfill',()=>({saleId:id(wizardOrder.saleId),version:version(wizardOrder.version)}),{title:'Pop-up order served & stock deducted',onSuccess:()=>finishReceiptWizard()})}
+    >
+     Mark served / Handed off (1-tap)
+    </Btn>
+   )}
    <div className="action-row">
-    <button type="button" className="primary" style={{flex:1}} onClick={()=>setWizardPreviewOpen(true)}>Print Receipt</button>
+    <button type="button" className={isDirectCounterPopUp&&wizardOrder.state==='Confirmed'?'secondary':'primary'} style={{flex:1}} onClick={()=>setWizardPreviewOpen(true)}>Print Receipt</button>
     <button type="button" className="secondary" style={{flex:1}} onClick={finishReceiptWizard}>No, Continue</button>
    </div>
    <ReceiptPreviewModal
@@ -1422,7 +1467,7 @@ export function Cashier(c:Context){
        </div>
       </div>
      )}
-     {c.grant('sales','confirm-delivery')&&(
+     {!isPopUpMode&&c.grant('sales','confirm-delivery')&&(
       <details className="form-stack" style={{marginTop:'6px',padding:'10px 12px',border:'1px solid var(--border)',borderRadius:'10px',background:'var(--bg-subtle, #f8f7f4)'}}>
        <summary style={{cursor:'pointer'}}><strong>Delivery order &amp; rider dispatch (optional)</strong></summary>
        <p className="muted">Server freezes the selected published delivery fee with the cart.</p>
@@ -1454,7 +1499,7 @@ export function Cashier(c:Context){
  const handoffPanel=(
   <Panel title="Ready for handoff">
    <Freshness q={orders}/>
-   <p className="muted">Paid orders marked <strong>Ready</strong> by Kitchen Board appear here. Confirm handoff once physically handed to the customer.</p>
+   <p className="muted">{isDirectCounterPopUp?<>Paid <strong>Solo Pop-Up Bar</strong> orders appear here for <strong>1-tap handoff</strong> — no Kitchen Board step required.</>:<>Paid orders marked <strong>Ready</strong> by Kitchen Board appear here. Confirm handoff once physically handed to the customer.</>}</p>
    {handoffBlockReason&&(
     <div className="notice compact-notice" role="status" style={{marginBottom:'10px'}}>
      <strong>Handoff permission notice</strong>
@@ -1471,7 +1516,7 @@ export function Cashier(c:Context){
        prepState:humanStatus(r.state),
        readyAtFmt:fmtTime(r.readyAt),
       }))}
-     cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState','Kitchen status'],['readyAtFmt','Ready time']]}
+     cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState',isDirectCounterPopUp?'Order status':'Kitchen status'],['readyAtFmt',isDirectCounterPopUp?'Paid time':'Ready time']]}
      action={r=>(
       <Btn
        className="primary compact-btn"
@@ -1482,7 +1527,7 @@ export function Cashier(c:Context){
       </Btn>
      )}
     />
-   ):<EmptyState title="No orders waiting for handoff" message="Orders marked Ready by Kitchen Board appear here automatically."/>:<Loading q={orders}/>}
+   ):<EmptyState title="No orders waiting for handoff" message={isDirectCounterPopUp?'Paid Solo Pop-Up Bar orders appear here automatically for 1-tap handoff.':'Orders marked Ready by Kitchen Board appear here automatically.'}/>:<Loading q={orders}/>}
   </Panel>
  );
 
@@ -1831,12 +1876,18 @@ export function Cashier(c:Context){
      </div>
     </div>
    )}
-   {!unpaired&&<div className={'pos-shift-bar'+(lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
-    <div>
+   {!unpaired&&<div className={'pos-shift-bar'+(isPopUpMode?' popup-mode':'')+(lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
+    <div style={{display:'flex',flexWrap:'wrap',alignItems:'center',gap:'8px'}}>
+     <span className={'mode-pill '+(isPopUpMode?'mode-popup':'mode-store')}>
+      {isPopUpMode?'Pop-Up Mode':'Store Mode'}
+     </span>
      <strong>{s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
+     {isPopUpMode&&activeStockLocationName&&<span className="muted">· Sub-inventory: {activeStockLocationName}{activeStallVenue?` (${activeStallVenue})`:''}</span>}
      <span className="muted">{lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
     </div>
     <div className="lifecycle-shift-actions">
+     {isPopUpMode&&<a href="#/fulfillment/popups" className="secondary-link-btn compact-btn">Stall stock →</a>}
+     {!isPopUpMode&&qualification&&hasPopUpRegisters&&lifecycleSnapshot.currentState==='CLOSED'&&<a href="#/fulfillment/popups" className="secondary-link-btn compact-btn">Pop-Up Stalls →</a>}
      {lifecycleSnapshot.currentState==='CLOSED'&&posTab!=='sell'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
      {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
       <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>

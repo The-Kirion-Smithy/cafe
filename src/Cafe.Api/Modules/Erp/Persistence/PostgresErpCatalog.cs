@@ -166,8 +166,8 @@ public sealed partial class PostgresErpTransactions
     public Task<List<LocationRow>> LocationsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {
         Scope(w,"stock_read");
-        return new Sql(w,ct).Read("SELECT location_id,name,active,version FROM erp_location WHERE branch_id=@branch ORDER BY name,location_id LIMIT @limit OFFSET @offset",
-            r=>new LocationRow(r.GetGuid(0),r.GetString(1),r.GetBoolean(2),r.GetInt64(3)),Page(limit,offset));
+        return new Sql(w,ct).Read("SELECT location_id,name,active,version,location_kind FROM erp_location WHERE branch_id=@branch ORDER BY name,location_id LIMIT @limit OFFSET @offset",
+            r=>new LocationRow(r.GetGuid(0),r.GetString(1),r.GetBoolean(2),r.GetInt64(3),r.GetString(4)),Page(limit,offset));
     }
     public Task<List<ItemRow>> ItemsAsync(PlatformWork w,int limit,int offset,CancellationToken ct)
     {

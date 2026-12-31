@@ -1278,6 +1278,17 @@ button.danger:hover:not(:disabled){background:#7f1d1d}
 .row-pill-inactive{background:#e5e7eb;color:#4b5563}
 .row-pill-warn{background:var(--warn-bg);color:var(--warn-ink)}
 .row-pill-danger{background:var(--danger-bg);color:var(--danger-ink)}
+.mode-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.mode-store{background:var(--accent);color:#fff}
+.mode-popup{background:#b45309;color:#fff}
+.pos-shift-bar.popup-mode{border-color:#d97706;background:#fffbeb}
+.popup-mode-notice{border-left:4px solid #d97706;background:#fffbeb}
+.popup-stock-list{display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;padding-right:2px}
+.popup-stock-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.popup-stock-row.active{border-color:var(--accent);background:var(--accent-soft, #eef7f3)}
+.popup-stock-info{display:flex;flex-direction:column;gap:2px;min-width:180px;flex:1}
+.popup-stock-input{display:flex;align-items:center;gap:6px}
+.popup-stock-input input{width:110px}
 
 
 /* FR-UX-01: Interactive attestation checkbox cards, stepped wizards, charts & settings preview */

@@ -115,7 +115,7 @@ test('G2 role-first landing routes finance-only, cashier, kitchen, buyer, admin,
   assert.equal(landingRouteFrom(mk(['sales', 'erp'], [['sales', 'approve-close'], ['erp', 'finance_read']])), 'owner');
 
   // Consolidated FR-UX-03B canonical subroutes are registered
-  for (const key of ['fulfillment/floor', 'pos/sell', 'pos/handoff', 'pos/open-orders', 'pos/history', 'pos/shift', 'pos/shift-records', 'pos/exceptions']) {
+  for (const key of ['fulfillment/floor', 'fulfillment/popups', 'pos/sell', 'pos/handoff', 'pos/open-orders', 'pos/history', 'pos/shift', 'pos/shift-records', 'pos/exceptions']) {
     assert.ok(SUBROUTE_META[key]?.title, `Missing SUBROUTE_META for ${key}`);
   }
 });

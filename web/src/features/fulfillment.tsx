@@ -12,6 +12,7 @@ import {humanActionName,humanStatus,shortCode} from '../ui/Humanize';
 import { useRead, useErpPages, rowId, Panel, Freshness, Table, Loading, Pick, str, Input, Btn, useModifierSelection, MoreRecords, ModifierFields, bounded, manilaDate } from '../qualification-shared';
 import type { Context } from '../qualification-shared';
 import { MerchantSettlementAndGovernancePanel } from './owner';
+import { PopUpStallsPanel } from './popup-stalls';
 
 
 function manilaInput(v:unknown){if(typeof v!=='string'||!Number.isFinite(Date.parse(v)))return '';return new Date(Date.parse(v)+8*3600000).toISOString().slice(0,16);}
@@ -71,7 +72,11 @@ export function Fulfillment(c:Context){
  async function checkedAction(path:string,grant:string,row:Row,field:string,make:()=>Operation,meta?:Parameters<Context['run']>[1]){if(guard.current||c.busy||!c.grant('sales',grant))return;guard.current=true;setChecking(true);setProblem('');try{const current=await read<Row[]>(c.branch,'sales',path);const match=current.find(r=>r[field]===row[field]);if(!match||match.version!==row.version||('saleVersion'in row&&row.saleVersion!==match.saleVersion)||('state'in row&&row.state!==match.state)){setProblem('Record changed. Refresh and explicitly review the current version before trying again. No command sent.');c.refresh();return;}void c.run(make,meta);}catch(e){setProblem(reason(e));if(e instanceof ApiError&&e.status===401)c.onError(e);}finally{guard.current=false;setChecking(false);}}
  function bookingBody(){if(!selectedResource||selectedResource.enabled!==true)throw Error('Select an enabled resource.');const begins=bookingDate(start),ends=bookingDate(end);if(Date.parse(begins)<=Date.now()||Date.parse(ends)<=Date.parse(begins)||Date.parse(ends)-Date.parse(begins)>31*86400000)throw Error('Choose a future interval up to 31 days.');const n=whole(headcount,10000);if(typeof selectedResource.capacity!=='number'||n>selectedResource.capacity)throw Error('Headcount exceeds resource capacity.');if(notes.length>500)throw Error('Notes maximum 500 characters.');return{bookingId:bookingEdit?id(bookingEdit.bookingId):uid(),resourceId:id(selectedResource.resourceId),resourceVersion:version(selectedResource.version),kind:str(selectedResource.kind),customerName:bounded(customer,160),contact:bounded(contact,100),startsAt:begins,endsAt:ends,headcount:n,location:bounded(venue,500),notes:notes.trim()};}
  const hasFloor=qualification&&(c.grant('sales','menu.read')||c.grant('sales','booking.read'));
+ const hasPopups=qualification&&(c.grant('erp','stock_read')||c.grant('sales','shift.read'));
  const navCategories:SubnavCategory[]=[
+  ...(hasPopups?[{id:'popups',label:'Pop-Up Stalls',items:[
+   {id:'popups',label:'Stalls & sub-inventory'},
+  ]}]:[]),
   {id:'dispatch',label:'Delivery dispatch',items:[
    ...(deliveries.allowed?[{id:'deliveries',label:'Daily deliveries',badge:deliveries.data?.length||undefined}]:[]),
    ...(rates.allowed?[{id:'rates',label:'Delivery rates'}]:[]),
@@ -89,16 +94,17 @@ export function Fulfillment(c:Context){
   ]}]:[]),
  ].filter(cat=>cat.items.length>0);
  const validDests=new Set(navCategories.flatMap(cat=>cat.items.map(i=>i.id)));
- const defaultDest=deliveries.allowed?'deliveries':bookings.allowed?'bookings':rates.allowed?'rates':resources.allowed?'resources':'floor';
+ const defaultDest=deliveries.allowed?'deliveries':hasPopups?'popups':bookings.allowed?'bookings':rates.allowed?'rates':resources.allowed?'resources':'floor';
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
  const selectDest=(dest:string)=>{window.location.hash='#/fulfillment/'+dest;};
- if(!rates.allowed&&!deliveries.allowed&&!resources.allowed&&!bookings.allowed&&!hasFloor){
+ if(!rates.allowed&&!deliveries.allowed&&!resources.allowed&&!bookings.allowed&&!hasFloor&&!hasPopups){
   return <div className="thermal-stack">{problem&&<p role="alert">{problem}</p>}<Panel title="Fulfillment unavailable"><p>No effective fulfillment read grants.</p></Panel></div>;
  }
  return (
   <div className="thermal-stack">
    {problem&&<p role="alert">{problem}</p>}
    <Subnav categories={navCategories} activeId={activeDest} baseRoute="fulfillment" onSelect={selectDest} ariaLabel="Delivery and bookings sections"/>
+   {activeDest==='popups'&&hasPopups&&<PopUpStallsPanel {...c}/>}
    {activeDest==='deliveries'&&deliveries.allowed&&(
     <Panel title="Delivery dispatch and assigned work" subtitle="Select a delivery order to assign a rider, dispatch, confirm completion, or handle supervised return recovery.">
      <Freshness q={deliveries}/>

@@ -475,6 +475,7 @@ export function Erp(c:Context){
    <div className="action-row" style={{justifyContent:'space-between',marginBottom:'10px'}}>
     <CheckCard compact label="Show inactive items & locations (read-only history)" checked={showInactive} onChange={setShowInactive}/>
     <div className="action-row">
+     {qualification&&<a className="secondary-link-btn" href="#/fulfillment/popups">Pop-Up Stalls →</a>}
      <a className="secondary-link-btn" href="#/erp/orders">Purchase orders →</a>
      <a className="secondary-link-btn" href="#/erp/activity">Stock movements →</a>
     </div>

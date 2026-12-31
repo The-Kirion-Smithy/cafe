@@ -485,6 +485,19 @@ public static class ErpWorkspace
         Write<RequestStockOperation>(e,"request-stock-operation","stock_manage",c=>c.SourceId,c=>c.Command?.RequestId??Guid.Empty,(s,w,c,t)=>s.RequestStockOperationAsync(w,c,t));
         Write<ApproveStockOperation>(e,"approve-stock-operation","approve_finance",c=>c.SourceId,c=>c.Command?.RequestId??Guid.Empty,(s,w,c,t)=>s.ApproveStockOperationAsync(w,c,t));
         Write<StockOperation>(e,"post-stock-operation","stock_manage",c=>c.SourceId,c=>c.RequestId,(s,w,c,t)=>s.PostStockOperationAsync(w,c,t));
+        e.MapGet("/popup-stalls",(Guid branchId,int? limit,int? offset,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct)??await Access(http,access,branchId,"shift.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PopupStallsAsync(w,limit??50,offset??0,t),ct));
+        }));
+        e.MapGet("/popup-stalls/{stallId:guid}/summary",(Guid branchId,Guid stallId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct)??await Access(http,access,branchId,"report.read",ct,"sales");
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.PopupStallSummaryAsync(w,stallId,t),ct));
+        }));
+        Write<CreatePopupStall>(e,"popup-stall-create","stock_setup",c=>c.SourceId,c=>c.StallId,(s,w,c,t)=>s.CreatePopupStallAsync(w,c,t));
+        Write<UpdatePopupStall>(e,"popup-stall-update","stock_setup",c=>c.SourceId,c=>c.StallId,(s,w,c,t)=>s.UpdatePopupStallAsync(w,c,t));
+        Write<LoadPopupStallStock>(e,"popup-stall-load-stock","stock_manage",c=>c.SourceId,c=>c.TransferId,(s,w,c,t)=>s.LoadPopupStallStockAsync(w,c,t));
+        Write<ReturnPopupStallStock>(e,"popup-stall-return-stock","stock_manage",c=>c.SourceId,c=>c.TransferId,(s,w,c,t)=>s.ReturnPopupStallStockAsync(w,c,t));
+        Write<ClosePopupStall>(e,"popup-stall-close","stock_manage",c=>c.SourceId,c=>c.StallId,(s,w,c,t)=>s.ClosePopupStallAsync(w,c,t));
         Write<CreatePurchaseBatch>(e,"purchase-batch-request","purchase_request",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.CreatePurchaseBatchAsync(w,c,t));
         Write<ApprovePurchaseBatch>(e,"purchase-batch-approve","approve_purchase",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.ApprovePurchaseBatchAsync(w,c,t));
         Write<OrderPurchaseBatch>(e,"purchase-batch-order","purchase_order",c=>c.SourceId,c=>c.BatchId,(s,w,c,t)=>s.OrderPurchaseBatchAsync(w,c,t));
