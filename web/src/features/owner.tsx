@@ -410,6 +410,7 @@ export function Owner(c:Context){
   if(c.subRoute==='registers')window.location.replace(base+'#/devices/registers');
   else if(c.subRoute==='tables'||c.subRoute==='reservations')window.location.replace(base+'#/fulfillment/floor');
   else if(c.subRoute==='policies')window.location.replace(base+'#/settings/policies');
+  else if(c.subRoute==='approvals'||c.subRoute==='shifts'||c.subRoute==='voids'||c.subRoute==='evidence'||c.subRoute==='drawer-ops')c.refresh();
  },[c.subRoute]);
  const effectiveInboxFilter=approvalLegacyMap[activeDest]??inboxFilter;
  const subnavActiveId=approvalLegacyMap[activeDest]?'approvals':activeDest;
@@ -708,21 +709,23 @@ export function Owner(c:Context){
       subtitle="Independent manager verification · Decision and physical execution remain separate"
       variant="drawer-right"
      >
-      {inboxItem?.kind==='shift'&&(
+      {inboxItem?.kind==='shift'&&(()=>{
+       const shiftRow=(review.data??[]).find(r=>r.shiftId===inboxItem.row.shiftId)??inboxItem.row;
+       return (
        <div className="form-stack" style={{marginTop:0}}>
         <dl className="report-detail">
-         <div><dt>Shift</dt><dd>Shift {shortCode(inboxItem.row.shiftId)}</dd></div>
-         <div><dt>Lifecycle stage</dt><dd>{humanStatus(inboxItem.row.state??'Counted')}</dd></div>
-         <div><dt>Cashier</dt><dd>{typeof inboxItem.row.cashierName==='string'&&inboxItem.row.cashierName.trim()?inboxItem.row.cashierName:'Counted shift'}</dd></div>
-         {typeof inboxItem.row.closeReason==='string'&&inboxItem.row.closeReason.trim()&&<div><dt>Close reason</dt><dd>{inboxItem.row.closeReason}</dd></div>}
-         <div><dt>Expected cash</dt><dd className="mono-num">{money(inboxItem.row.expectedCentavos)}</dd></div>
-         <div><dt>Counted cash</dt><dd className="mono-num">{money(inboxItem.row.actualCentavos)}</dd></div>
-         <div><dt>Variance</dt><dd className="mono-num"><strong>{money(inboxItem.row.varianceCentavos)}</strong></dd></div>
-         {typeof inboxItem.row.varianceNote==='string'&&inboxItem.row.varianceNote.trim()&&<div><dt>Cashier explanation</dt><dd>{inboxItem.row.varianceNote}</dd></div>}
+         <div><dt>Shift</dt><dd>Shift {shortCode(shiftRow.shiftId)}</dd></div>
+         <div><dt>Lifecycle stage</dt><dd>{humanStatus(shiftRow.state??'Counted')}</dd></div>
+         <div><dt>Cashier</dt><dd>{typeof shiftRow.cashierName==='string'&&shiftRow.cashierName.trim()?shiftRow.cashierName:'Counted shift'}</dd></div>
+         {typeof shiftRow.closeReason==='string'&&shiftRow.closeReason.trim()&&<div><dt>Close reason</dt><dd>{shiftRow.closeReason}</dd></div>}
+         <div><dt>Expected cash</dt><dd className="mono-num">{money(shiftRow.expectedCentavos)}</dd></div>
+         <div><dt>Counted cash</dt><dd className="mono-num">{money(shiftRow.actualCentavos)}</dd></div>
+         <div><dt>Variance</dt><dd className="mono-num"><strong>{money(shiftRow.varianceCentavos)}</strong></dd></div>
+         {typeof shiftRow.varianceNote==='string'&&shiftRow.varianceNote.trim()&&<div><dt>Cashier explanation</dt><dd>{shiftRow.varianceNote}</dd></div>}
         </dl>
         <Input label="Approval reason" value={why} set={setWhy} placeholder="e.g. Verified shortage and logged count note"/>
         {(()=>{
-         const shiftDailyExpenses=(closingDailyExpenses.data??[]).filter(e=>e.shiftId===inboxItem.row.shiftId);
+         const shiftDailyExpenses=(closingDailyExpenses.data??[]).filter(e=>e.shiftId===shiftRow.shiftId);
          return <>
           {shiftDailyExpenses.length>0&&(
            <div className="banner-info">
@@ -731,12 +734,12 @@ export function Owner(c:Context){
            </div>
           )}
           <div className="action-row">
-           {inboxItem.row.state==='ClosingAuthorization'&&typeof inboxItem.row.shiftVersion==='number'?(
+           {shiftRow.state==='ClosingAuthorization'&&typeof shiftRow.shiftVersion==='number'?(
             <Btn
              className="primary"
              disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
              onClick={()=>{
-              const target=inboxItem.row;
+              const target=shiftRow;
               void c.run(()=>sales('authorize-close',{shiftId:id(target.shiftId),shiftVersion:version(target.shiftVersion),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim(),dailyExpenseHandovers:shiftDailyExpenses.length>0?shiftDailyExpenses.map(e=>id(e.requestId)):undefined}),{
                title:'Authorize variance and close shift',
                critical:true,
@@ -749,14 +752,14 @@ export function Owner(c:Context){
               });
              }}
             >
-             Authorize &amp; close shift ({money(inboxItem.row.varianceCentavos)})
+             Authorize &amp; close shift ({money(shiftRow.varianceCentavos)})
             </Btn>
            ):(
             <Btn
              className="primary"
              disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
              onClick={()=>{
-              const target=inboxItem.row;
+              const target=shiftRow;
               void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
                title:'Approve shift count & close shift',
                critical:true,
@@ -767,12 +770,12 @@ export function Owner(c:Context){
               });
              }}
             >
-             Approve difference ({money(inboxItem.row.varianceCentavos)})
+             Approve difference ({money(shiftRow.varianceCentavos)})
             </Btn>
            )}
            <button type="button" className="secondary" onClick={()=>setInboxItem(null)}>Cancel</button>
           </div>
-          {inboxItem.row.state==='ClosingAuthorization'&&(
+          {shiftRow.state==='ClosingAuthorization'&&(
            <details className="details-disclosure" style={{marginTop:'6px'}}>
             <summary>Alternative: Approve variance only (cashier finalizes separately)</summary>
             <div style={{marginTop:'8px'}}>
@@ -780,7 +783,7 @@ export function Owner(c:Context){
               className="secondary compact-btn"
               disabled={c.busy||!why.trim()||!c.grant('sales','approve-close')}
               onClick={()=>{
-               const target=inboxItem.row;
+               const target=shiftRow;
                void c.run(()=>sales('approve-close',{shiftId:id(target.shiftId),countVersion:version(target.countVersion),approvalId:uid(),reason:why.trim()}),{
                 title:'Approve shift count variance',
                 critical:true,
@@ -791,7 +794,7 @@ export function Owner(c:Context){
                });
               }}
              >
-              Approve difference only ({money(inboxItem.row.varianceCentavos)})
+              Approve difference only ({money(shiftRow.varianceCentavos)})
              </Btn>
             </div>
            </details>
@@ -799,7 +802,8 @@ export function Owner(c:Context){
          </>;
         })()}
        </div>
-      )}
+       );
+      })()}
 
       {inboxItem?.kind==='expense'&&(
        <div className="form-stack" style={{marginTop:0}}>
