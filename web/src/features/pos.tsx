@@ -164,8 +164,9 @@ export function Cashier(c:Context){
   }
   if(receiptWizardSaleId){
    const wiz=list.find(r=>r.saleId===receiptWizardSaleId);
-   if(list.length&&(!wiz||wiz.state==='Voided')){
+   if(orders.data!==undefined&&orders.current&&(!wiz||wiz.state==='Voided')){
     setReceiptWizardSaleId('');
+    store(c.scope+'/receipt-wizard',null);
    }
    return;
   }
@@ -180,7 +181,14 @@ export function Cashier(c:Context){
   if(saleId&&!list.some(r=>r.saleId===saleId)&&!submittedCart.current){
    setSaleId('');
   }
- },[orders.data,saleId,receiptWizardSaleId]);
+ },[orders.data,orders.current,saleId,receiptWizardSaleId,c.scope]);
+
+ useEffect(()=>{
+  if(shift.data===null&&receiptWizardSaleId){
+   setReceiptWizardSaleId('');
+   store(c.scope+'/receipt-wizard',null);
+  }
+ },[shift.data,receiptWizardSaleId,c.scope]);
 
  // Deduplicated, non-disruptive Ready order notifications when kitchen marks an order Ready.
  useEffect(()=>{
@@ -1508,7 +1516,7 @@ export function Cashier(c:Context){
        prepState:humanStatus(r.state),
        readyAtFmt:fmtTime(r.readyAt),
       }))}
-     cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState','Kitchen status'],['readyAtFmt','Ready time']]}
+     cols={[['orderNum','Order'],['itemsSummary','Items'],['payBadge','Payment'],['prepState',isDirectCounterPopUp?'Order status':'Kitchen status'],['readyAtFmt',isDirectCounterPopUp?'Paid time':'Ready time']]}
      action={r=>(
       <Btn
        className="primary compact-btn"
@@ -1519,7 +1527,7 @@ export function Cashier(c:Context){
       </Btn>
      )}
     />
-   ):<EmptyState title="No orders waiting for handoff" message="Orders marked Ready by Kitchen Board appear here automatically."/>:<Loading q={orders}/>}
+   ):<EmptyState title="No orders waiting for handoff" message={isDirectCounterPopUp?'Paid Solo Pop-Up Bar orders appear here automatically for 1-tap handoff.':'Orders marked Ready by Kitchen Board appear here automatically.'}/>:<Loading q={orders}/>}
   </Panel>
  );
 
