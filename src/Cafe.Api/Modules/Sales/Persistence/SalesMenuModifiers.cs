@@ -80,7 +80,7 @@ public sealed partial class SalesTransactions
     private sealed record FrozenModifier(Guid GroupId,string Group,Guid OptionId,string Option,long UnitCentavos,IReadOnlyList<ModifierIngredient> Ingredients);
     private sealed record FrozenModifiers(Guid? RevisionId,long UnitCentavos,string Suffix,IReadOnlyList<Component> Components,IReadOnlyList<FrozenModifier> Options);
     private static string SelectionKey(CartLine c)=>Digest(new{c.ModifierRevisionId,c.Modifiers});
-    private static async Task<FrozenModifiers> FreezeModifiers(Sql s,CartLine line,int sold)
+    private static async Task<FrozenModifiers> FreezeModifiers(Sql s,CartLine line,int sold,Guid? overrideLocationId=null)
     {
 #if (CAFE_QUALIFICATION_BUSINESS || CAFE_OPERATIONAL_BUSINESS)
         var menu=await ModifierConfiguration(s,line.VariantId);
@@ -99,7 +99,7 @@ public sealed partial class SalesTransactions
             {
                 var option=group.Options.SingleOrDefault(x=>x.OptionId==optionId)??throw new InvalidOperationException("Unknown modifier option");
                 unit=checked(unit+option.PriceCentavos);
-                foreach(var ingredient in option.Ingredients){await RequireModifierStock(s,ingredient.LocationId,ingredient.ItemId);components.Add(new(ingredient.LocationId,ingredient.ItemId,Quantity(checked(ingredient.Quantity*sold))));}
+                foreach(var ingredient in option.Ingredients){var loc=overrideLocationId??ingredient.LocationId;await RequireModifierStock(s,loc,ingredient.ItemId);components.Add(new(loc,ingredient.ItemId,Quantity(checked(ingredient.Quantity*sold))));}
                 frozen.Add(new(group.GroupId,group.Name,option.OptionId,option.Name,option.PriceCentavos,option.Ingredients));
             }
         }

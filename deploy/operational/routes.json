@@ -2326,6 +2326,74 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stall-close",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stall-create",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stall-load-stock",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stall-return-stock",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_manage",
+      "scope": "named"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stall-update",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_setup",
+      "scope": "named"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stalls",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "shift.read"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/business/branches/{branchId:guid}/erp/popup-stalls/{stallId:guid}/summary",
+      "admitted": true,
+      "feature": "erp",
+      "action": "stock_read",
+      "scope": "named",
+      "alsoAllow": [
+        {
+          "feature": "sales",
+          "action": "report.read"
+        }
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/business/branches/{branchId:guid}/erp/post-stock-operation",
       "admitted": true,
       "feature": "erp",

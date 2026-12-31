@@ -47,15 +47,16 @@ const SCREEN_GUIDES:Record<RouteId,ScreenGuide>={
     ],
   },
   fulfillment:{
-    title:'Delivery & bookings',
-    purpose:'Manage dining floor tables, dispatch delivery riders, and schedule event or coffee-cart reservations.',
+    title:'Delivery, pop-ups & bookings',
+    purpose:'Run Pop-Up Stalls with dedicated sub-inventory, manage dining floor tables, dispatch delivery riders, and schedule event bookings.',
     roles:['Delivery Driver','Cashier','Shift Manager','Owner'],
     steps:[
+      'Use Pop-Up Stalls to create a temporary stall node, transfer stock out of Main Inventory into the stall, sell in Pop-Up Mode on POS, and return leftovers for event P&L.',
       'Use Floor tables & reservations to add café tables and track seated guests.',
       'Use Daily deliveries to assign a rider, mark orders out for delivery, and confirm customer drop-off.',
-      'Use Reservation calendar and Booking deposits for private events or catering bookings.',
     ],
     next:[
+      {label:'Pop-Up Stalls',href:'#/fulfillment/popups'},
       {label:'Point of sale',href:'#/pos/sell'},
       {label:'Kitchen board',href:'#/kitchen'},
     ],

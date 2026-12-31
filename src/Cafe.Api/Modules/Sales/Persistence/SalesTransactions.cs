@@ -239,9 +239,28 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         await Task.CompletedTask;return true;
 #endif
     }
+    private sealed record RegisterContext(string OperatingMode,Guid? StockLocationId,string FulfillmentStyle,HashSet<Guid>? AllowedVariants);
+    private static async Task<RegisterContext> RegisterContextFor(Sql s,Guid drawerId)
+    {
+        var reg=await s.One("SELECT operating_mode,stock_location_id,fulfillment_style FROM sales_register WHERE branch_id=@b AND drawer_id=@drawer",
+            x=>(Mode:x.GetString(0),Loc:x.IsDBNull(1)?(Guid?)null:x.GetGuid(1),Fulfill:x.GetString(2)),("drawer",drawerId));
+        if(reg.Mode!="PopUp")return new(reg.Mode,reg.Loc,reg.Fulfill,null);
+        var stallRows=await s.Read("SELECT status,menu_variant_ids::text FROM sales_popup_stall WHERE branch_id=@b AND drawer_id=@drawer",
+            x=>(Status:x.GetString(0),Menu:x.IsDBNull(1)?null:x.GetString(1)),("drawer",drawerId));
+        Must(stallRows.Count==1&&stallRows[0].Status=="Active","Pop-up stall is not active");
+        HashSet<Guid>? allowed=null;
+        if(!string.IsNullOrWhiteSpace(stallRows[0].Menu))
+        {
+            var list=JsonSerializer.Deserialize<List<Guid>>(stallRows[0].Menu!,Json);
+            if(list is {Count:>0})allowed=list.ToHashSet();
+        }
+        return new(reg.Mode,reg.Loc,reg.Fulfill,allowed);
+    }
+
     private async Task<object> FreezeCart(PlatformWork w,Sql s,SalesRequest r,Custody custody,Guid sale,IReadOnlyList<CartLine> requested,CancellationToken t,DeliveryFee? delivery=null)
     {
         var sh=await Own(s,custody);await NoPending(s,sh.Id);
+        var regCtx=await RegisterContextFor(s,sh.Drawer);
         if(requested is null||requested.Count is <1 or >100||requested.Any(x=>x is null||x.Quantity is <1 or >10000))throw new ArgumentException("Cart requires 1–100 valid lines with quantity 1–10000");
         var lines=new List<BillLine>();
         Guid firstLoc=Guid.Empty,firstItem=Guid.Empty;
@@ -250,25 +269,27 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         {
             var first=group.First();Id(first.Revision);
             Must(group.All(x=>x.Quantity>0&&x.Revision==first.Revision&&SelectionKey(x)==SelectionKey(first)),"Invalid quantities or conflicting revisions");
+            Must(regCtx.AllowedVariants is null||regCtx.AllowedVariants.Contains(first.VariantId),"Product is not enabled on this pop-up stall menu");
             int sold=group.Sum(x=>x.Quantity);Must(sold<=10000,"Quantity limit exceeded");
             var item=await s.One("SELECT revision_id,description,unit_centavos,location_id,item_id,units_per_item,recipe_version_id FROM sales_catalog WHERE branch_id=@b AND variant_id=@id AND enabled FOR SHARE",x=>new Catalog(x.GetGuid(0),x.GetString(1),x.GetInt64(2),x.GetGuid(3),x.GetGuid(4),x.GetDecimal(5),x.IsDBNull(6)?null:x.GetGuid(6)),("id",first.VariantId));
             Must(item.Revision==first.Revision&&item.Unit>0,"Invalid/stale catalog revision");
-            if(firstLoc==Guid.Empty){firstLoc=item.Location;firstItem=item.Item;}
+            var effectiveLoc=regCtx.StockLocationId??item.Location;
+            if(firstLoc==Guid.Empty){firstLoc=effectiveLoc;firstItem=item.Item;}
             Component[] components;
             if(await IsNonStockService(s,first.VariantId))components=Array.Empty<Component>();
             else if(item.RecipeVersion is Guid recipeId)
             {
                 var recipe=await s.One("SELECT min_sale_increment,yield_qty,lines_json FROM erp_recipe_version WHERE branch_id=@b AND version_id=@id",x=>new Recipe(x.GetDecimal(0),x.GetDecimal(1),JsonSerializer.Deserialize<List<Ingredient>>(x.GetString(2),Json)??throw new InvalidOperationException("Missing recipe lines")),("id",recipeId));
                 var ready=ReadyRecipe.Publish(new RecipeVersion(recipeId,StockStrategy.RecipeDriven,Guid.Empty,recipe.Increment,recipe.Yield,recipe.Ingredients.Select(x=>new Demand(x.ItemId,x.Quantity)).ToArray()));
-                components=ready.Freeze(sold).Select(x=>new Component(item.Location,x.ItemId,Quantity(x.Quantity))).ToArray();
+                components=ready.Freeze(sold).Select(x=>new Component(effectiveLoc,x.ItemId,Quantity(x.Quantity))).ToArray();
                 foreach(var component in components)
                     Must(await s.One("SELECT EXISTS(SELECT 1 FROM erp_location l JOIN erp_item i ON i.branch_id=l.branch_id WHERE l.branch_id=@b AND l.location_id=@loc AND i.item_id=@item AND l.active AND i.active)",x=>x.GetBoolean(0),("loc",component.LocationId),("item",component.ItemId)),"Inactive recipe component");
             }
-            else components=new[]{new Component(item.Location,item.Item,Quantity(checked(item.PerItem*sold)))};
+            else components=new[]{new Component(effectiveLoc,item.Item,Quantity(checked(item.PerItem*sold)))};
             var label=await FreezeMenuLabel(s,first.VariantId);var description=label is null?item.Description:label.ProductName+" — "+label.Size;
             if(delivery is not null)await RequireDeliveryChannelEnabled(s,first.VariantId);
             var station=await FreezeKitchenStation(s,first.VariantId);
-            var modifiers=await FreezeModifiers(s,first,sold);var unit=checked(item.Unit+modifiers.UnitCentavos);
+            var modifiers=await FreezeModifiers(s,first,sold,regCtx.StockLocationId);var unit=checked(item.Unit+modifiers.UnitCentavos);
             lines.Add(new BillLine(first.VariantId,first.Revision,description+modifiers.Suffix,sold,unit,checked(unit*sold),item.RecipeVersion,components.Concat(modifiers.Components).ToArray())
                 {MenuLabel=label,KitchenStation=station,ModifierRevisionId=modifiers.RevisionId,Modifiers=modifiers.RevisionId is null?null:modifiers.Options});
         }
@@ -406,7 +427,27 @@ public sealed partial class SalesTransactions(IPlatformTransactions tx,IErpTrans
         await Bump(s,o,to);await w.AppendEventAsync("sales."+action,JsonSerializer.Serialize(new{saleId=o.Id},Json),t);if(action=="ready")return new KitchenView(o.Id,checked(o.Version+1),to);return View(o,to);
     },ct);
     public Task<MutationOutcome> ReadyAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Advance(scope,r,c,"ready","Preparing","Ready",ct);
-    public Task<MutationOutcome> FulfillAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Advance(scope,r,c,"fulfill","Ready","Fulfilled",ct);
+    public Task<MutationOutcome> FulfillAsync(BranchScope scope,SalesRequest r,KitchenStep c,CancellationToken ct=default)=>Run(scope,r,"fulfill",c.SaleId,c,async(w,s,t)=>{
+        var o=await OrderBy(s,c.SaleId);Must(o.Version==c.Version,"State/version conflict");await Paid(s,o);await NoPending(s,o.Shift);
+        if(o.Bill.Delivery is not null)throw new InvalidOperationException("Delivery requires actual dispatch and delivery confirmation");
+        if(o.State=="Ready")
+        {
+            await Bump(s,o,"Fulfilled");await w.AppendEventAsync("sales.fulfill",JsonSerializer.Serialize(new{saleId=o.Id},Json),t);
+            return View(o,"Fulfilled");
+        }
+        // Solo Pop-Up Bar (DirectCounter): allow 1-tap serve & stock consumption directly from Confirmed paid order.
+        var sh=await ShiftBy(s,o.Shift);
+        var regCtx=await RegisterContextFor(s,sh.Drawer);
+        Must(o.State=="Confirmed"&&sh.State=="Open"&&regCtx.OperatingMode=="PopUp"&&regCtx.FulfillmentStyle=="DirectCounter","State/version conflict");
+        await s.Change("UPDATE sales_ticket SET delivered_at=COALESCE(delivered_at,now()),delivered_by=COALESCE(delivered_by,@actor),delivery_source=COALESCE(delivery_source,@source) WHERE branch_id=@b AND sale_id=@id",("actor",s.Actor),("source",r.SourceId),("id",o.Id));
+        if(await HasStockReservation(s,o.Id))
+        {
+            var consumed=await erp.ConsumeAsync(w,new FinishReservation(r.SourceId,o.Id,sh.Day),t);Must(consumed.CostCentavos==0||consumed.JournalId.HasValue,"Missing COGS");
+        }
+        await Bump(s,o,"Fulfilled");
+        await w.AppendEventAsync("sales.fulfill",JsonSerializer.Serialize(new{saleId=o.Id,directCounter=true},Json),t);
+        return View(o,"Fulfilled");
+    },ct);
 
     // Counting projection does not expose expected cash or movements, including replay responses.
     public Task<ShiftView> BlindViewAsync(BranchScope scope,Custody c,CancellationToken ct=default)

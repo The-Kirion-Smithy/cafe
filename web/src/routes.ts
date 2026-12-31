@@ -114,6 +114,7 @@ export const SUBROUTE_META:Record<string,{title:string;summary:string}>={
   'settings/printers':{title:'Terminal printers & queue',summary:'Configure 58/80mm printer bindings, queue test prints, and inspect closed shift print history.'},
   'settings/policies':{title:'Branch operational policies',summary:'Review and publish company defaults, credit, discount, cash discrepancy, settlement, procurement and stock policies.'},
   'fulfillment/floor':{title:'Floor tables & reservations',summary:'Configure dining room tables, track active seating, transfer table orders, and manage table bookings.'},
+  'fulfillment/popups':{title:'Pop-Up Stalls & Sub-Inventory',summary:'Create pop-up market stalls with dedicated sub-inventory drawn from main stock, curated menus, and event P&L.'},
   'fulfillment/deliveries':{title:'Daily deliveries',summary:'Assign riders, dispatch ready orders, and confirm completed deliveries.'},
   'fulfillment/rates':{title:'Delivery rates',summary:'Configure delivery fee rates frozen onto orders at checkout.'},
   'fulfillment/bookings':{title:'Reservation calendar',summary:'Schedule room and coffee cart bookings in Asia/Manila time.'},

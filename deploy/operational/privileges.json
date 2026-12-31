@@ -155,6 +155,8 @@
     "sales_order",
     "sales_order_draft",
     "sales_order_pricing",
+    "sales_popup_stall",
+    "sales_popup_stall_transfer",
     "sales_price_schedule",
     "sales_register",
     "sales_reversal",
@@ -456,6 +458,7 @@
       "active",
       "branch_id",
       "location_id",
+      "location_kind",
       "name",
       "version"
     ],
@@ -1774,6 +1777,41 @@
       "net_total_centavos",
       "sale_id"
     ],
+    "sales_popup_stall": [
+      "branch_id",
+      "closed_at",
+      "created_at",
+      "created_by",
+      "drawer_id",
+      "ends_on",
+      "location_id",
+      "menu_variant_ids",
+      "name",
+      "notes",
+      "stall_id",
+      "starts_on",
+      "status",
+      "terminal_id",
+      "venue",
+      "version"
+    ],
+    "sales_popup_stall_transfer": [
+      "actor",
+      "branch_id",
+      "business_date",
+      "created_at",
+      "destination_location_id",
+      "direction",
+      "line_count",
+      "reason",
+      "source_location_id",
+      "stall_id",
+      "transfer_cost_centavos",
+      "transfer_id",
+      "transfer_journal_id",
+      "waste_cost_centavos",
+      "waste_journal_id"
+    ],
     "sales_price_schedule": [
       "actor",
       "branch_id",
@@ -1792,7 +1830,10 @@
       "branch_id",
       "drawer_id",
       "enabled",
+      "fulfillment_style",
       "label",
+      "operating_mode",
+      "stock_location_id",
       "terminal_id"
     ],
     "sales_reversal": [
@@ -2049,6 +2090,7 @@
     ],
     "erp_location": [
       "active",
+      "location_kind",
       "name",
       "version"
     ],
@@ -2235,9 +2277,23 @@
       "updated_by",
       "version"
     ],
+    "sales_popup_stall": [
+      "closed_at",
+      "ends_on",
+      "menu_variant_ids",
+      "name",
+      "notes",
+      "starts_on",
+      "status",
+      "venue",
+      "version"
+    ],
     "sales_register": [
       "enabled",
-      "label"
+      "fulfillment_style",
+      "label",
+      "operating_mode",
+      "stock_location_id"
     ],
     "sales_shift": [
       "close_initiated_at",
