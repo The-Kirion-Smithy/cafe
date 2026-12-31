@@ -417,22 +417,24 @@ export function App(){
       </aside>
       <main id="main" ref={mainRef} tabIndex={-1}>
         {(()=>{
-          const meta=screenMeta(route,subRoute,active?.name);
-          const showParentTag=!!active?.name&&meta.title!==active.name;
+          const effectiveRoute=(!session&&route!=='status')?'login':route;
+          const displayActive=routes.find(x=>x.id===effectiveRoute);
+          const meta=screenMeta(effectiveRoute,effectiveRoute===route?subRoute:'',displayActive?.name);
+          const showParentTag=!!displayActive?.name&&meta.title!==displayActive.name;
           return <>
             <nav className="breadcrumb" aria-label="Breadcrumb">
               <span>Cafe ERP</span>
               <span aria-hidden="true">/</span>
-              <span>{active?.group??'Workspace'}</span>
-              {active?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${route}`}>{active.name}</a>:<span className="breadcrumb-current">{active.name}</span>}</>}
+              <span>{displayActive?.group??'Workspace'}</span>
+              {displayActive?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${effectiveRoute}`}>{displayActive.name}</a>:<span className="breadcrumb-current">{displayActive.name}</span>}</>}
               {showParentTag&&<><span aria-hidden="true">/</span><span className="breadcrumb-current">{meta.title}</span></>}
             </nav>
-            {route!=='login'&&(
+            {effectiveRoute!=='login'&&(
               <div className="page-title">
                 <div className="page-title-main">
                   <div className="page-title-row">
                     <h1>{meta.title}</h1>
-                    {showParentTag&&<span className="page-module-tag">{active?.name}</span>}
+                    {showParentTag&&<span className="page-module-tag">{displayActive?.name}</span>}
                   </div>
                   {meta.summary&&<p className="page-subtitle">{meta.summary}</p>}
                 </div>

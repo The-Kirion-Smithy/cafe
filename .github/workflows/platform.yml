@@ -74,6 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          dotnet build src/Cafe.Api/Cafe.Api.csproj -c Release --no-restore
           dotnet run --no-build -c Release --project src/Cafe.Api -- --migrate
           ASPNETCORE_URLS=http://127.0.0.1:5080 dotnet run --no-build -c Release --project src/Cafe.Api > evidence/host.log 2>&1 &
           trap 'kill $! || true' EXIT

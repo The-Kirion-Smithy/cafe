@@ -14,17 +14,30 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  await expect(page.getByRole('link',{name:/Users & roles/})).toBeVisible();
  for(const width of [320,768,1440]){
   await page.setViewportSize({width,height:900});await page.goto('/#/owner');
-  await expect(page.getByRole('heading',{name:'Overview & approvals',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:/^(Business overview|Dashboard & approvals|Overview & approvals)$/})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
   await page.screenshot({path:info.outputPath('owner-'+width+'.png'),fullPage:true});
  }
  await page.goto('/#/admin');
- await expect(page.getByText('Role permissions')).toBeVisible();
- await page.getByLabel('Role name').fill(name);await page.getByRole('checkbox',{name:'Read committed outbox'}).check();await page.getByRole('button',{name:'Create role',exact:true}).click();
- await expect(page.getByRole('button',{name:'Edit '+name})).toBeVisible();
- await page.getByLabel('Username',{exact:true}).fill(user);await page.getByLabel('Display name').fill('QA cashier '+suffix);
- await page.getByLabel('Initial password').fill(secret);const roleSelect=page.getByRole('combobox',{name:'Role',exact:true});await expect(roleSelect.getByRole('option',{name,exact:true})).toHaveCount(1);await roleSelect.selectOption({label:name});
- await page.getByRole('button',{name:'Create user'}).click();await expect(page.getByText('QA cashier '+suffix,{exact:true})).toBeVisible();
+ await page.getByRole('tab',{name:/Roles & permissions/}).click();
+ await expect(page.getByRole('heading',{name:'Branch roles',exact:true})).toBeVisible();
+ await page.getByLabel('Role name').fill(name);
+ await page.locator('details summary',{hasText:'Terminal Pairing & Platform'}).click();
+ await page.getByLabel('View platform event log').check();
+ await page.getByRole('button',{name:'Create role',exact:true}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Create role',exact:true}).click();
+ await expect(page.getByText(name,{exact:true})).toBeVisible();
+ await page.getByRole('tab',{name:/Staff accounts/}).click();
+ await page.getByRole('button',{name:'+ Add staff member'}).click();
+ const addDialog=page.getByRole('dialog');
+ await addDialog.getByLabel(/Full name/).fill('QA cashier '+suffix);
+ await addDialog.getByLabel(/Username/).fill(user);
+ const roleSelect=addDialog.getByRole('combobox',{name:'Role',exact:true});
+ await expect(roleSelect.getByRole('option',{name,exact:true})).toHaveCount(1);
+ await roleSelect.selectOption({label:name});
+ await addDialog.getByLabel(/Initial password/).fill(secret);
+ await addDialog.getByRole('button',{name:'Create staff account'}).click();
+ await expect(page.getByText('QA cashier '+suffix,{exact:true})).toBeVisible();
  const branches=await (await page.request.get('/api/v1/platform/branches')).json();
  const branch=branches[0].branchId;
  expect((await page.request.put('/api/v1/platform/branches/'+branch+'/iam/features/platform',{data:{enabled:false}})).status()).toBe(400);

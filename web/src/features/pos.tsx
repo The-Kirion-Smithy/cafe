@@ -51,10 +51,13 @@ function OrderDraftsPanel({c,cart,menu}:{c:Context;cart:CartSelection[];menu:Row
 
 export function Cashier(c:Context){
  const shift=useRead<Row|null>(c,'sales','current-shift','shift.read',true);
- const lifecycle=useRead<CafeShiftLifecycleResponse>(c,'sales','shift-lifecycle','shift.read',true);
- const registers=useRead<Row[]>(c,'sales','registers','shift.read');
+ const isPairingError=shift.errorStatus===403||/pair|custody|terminal|device|unpaired|revoked/i.test(shift.error);
+ const unpaired=!!shift.error&&isPairingError;
+ const shiftReady=shift.data!==undefined&&!shift.error;
+ const lifecycle=useRead<CafeShiftLifecycleResponse>(c,'sales',shiftReady?'shift-lifecycle':'','shift.read',true);
+ const registers=useRead<Row[]>(c,'sales',shiftReady?'registers':'','shift.read');
  const menu=useRead<Row[]>(c,'sales','menu','menu.read');
- const orders=useRead<Row[]>(c,'sales','orders','orders.read',true);
+ const orders=useRead<Row[]>(c,'sales',shiftReady?'orders':'','orders.read',true);
  const openingPolicies=useRead<Row[]>(c,'erp',qualification?'opening-float-policies':'','shift.read',true,'sales');
  const closingPolicies=useRead<Row[]>(c,'erp',qualification?'closing-disposition-policies':'','shift.read',true,'sales');
  const closingDailyExpenses=useRead<Row[]>(c,'erp',qualification?'closing-daily-expenses':'','shift.read',true,'sales');
@@ -91,13 +94,13 @@ export function Cashier(c:Context){
  const canElectronicPay=c.grant('sales','electronic-confirm');
  const canLegacyEvidence=c.grant('sales','evidence-submit');
  const canVoidUnpaid=c.grant('sales','void-unpaid');
- const tenders=useRead<Row[]>(c,'sales',canCart?'tenders':'','orders.read',true);
- const drawerOps=useRead<Row[]>(c,'sales',c.grant('sales','drawer-operation-complete')?'drawer-operations':'','shift.read',true);
- const approvals=useRead<Row[]>(c,'sales',canCart?'approvals':'','shift.read',true);
- const refundApprovals=useRead<Row[]>(c,'sales','mixed-reversal-approvals','mixed-reversal-intent',true);
- const refundPending=useRead<Row[]>(c,'sales','mixed-reversal-pending','mixed-reversal-complete',true);
+ const tenders=useRead<Row[]>(c,'sales',canCart&&shiftReady?'tenders':'','orders.read',true);
+ const drawerOps=useRead<Row[]>(c,'sales',shiftReady&&c.grant('sales','drawer-operation-complete')?'drawer-operations':'','shift.read',true);
+ const approvals=useRead<Row[]>(c,'sales',canCart&&shiftReady?'approvals':'','shift.read',true);
+ const refundApprovals=useRead<Row[]>(c,'sales',shiftReady?'mixed-reversal-approvals':'','mixed-reversal-intent',true);
+ const refundPending=useRead<Row[]>(c,'sales',shiftReady?'mixed-reversal-pending':'','mixed-reversal-complete',true);
  const deliveryRates=useRead<Row[]>(c,'sales','delivery-rates','delivery-rates.read',true);
- const deliveryStatus=useRead<Row[]>(c,'sales','delivery-status','orders.read',true);
+ const deliveryStatus=useRead<Row[]>(c,'sales',shiftReady?'delivery-status':'','orders.read',true);
 
  const [deliveryRate,setDeliveryRate]=useState(''),[recipient,setRecipient]=useState(''),[contact,setContact]=useState(''),[address,setAddress]=useState('');
  const [channel,setChannel]=useState('GCASH'),[evidence,setEvidence]=useState(''),[tenderAmount,setTenderAmount]=useState(''),[electronicVerified,setElectronicVerified]=useState(false);
@@ -1685,9 +1688,20 @@ export function Cashier(c:Context){
   },
  ];
 
- const isPairingError=shift.errorStatus===403||/pair|custody|terminal|device|unpaired|revoked/i.test(shift.error);
-
  function renderPosDest(){
+  if(unpaired&&posTab!=='shift-records'){
+   return (
+    <Panel title="Counter terminal pairing required">
+     <EmptyState
+      title="This browser is not paired to a counter register"
+      message="Paste an owner-issued 5-minute pairing code in the banner above, or open Terminals & pairing to bind this browser to a cash register before opening shifts or viewing live counter orders."
+     />
+     <div className="action-row" style={{marginTop:'12px'}}>
+      <a href="#/devices" className="primary-link-btn">Open Terminals &amp; pairing →</a>
+     </div>
+    </Panel>
+   );
+  }
   switch(posTab){
    case 'handoff':return handoffPanel;
    case 'open-orders':return openAndParkedPanel;
@@ -1771,24 +1785,30 @@ export function Cashier(c:Context){
      </div>
     </div>
    )}
-   <div className={'pos-shift-bar'+(lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
+   <div className={'pos-shift-bar'+(unpaired||lifecycleSnapshot.currentState==='CLOSED'?' closed':lifecycleSnapshot.currentState==='PAUSED'?' paused':closeStep!=='NONE'?' closing':'')}>
     <div>
-     <strong>{s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
-     <span className="muted">{lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
+     <strong>{unpaired?'Counter pairing required':s?`${activeRegisterLabel} · ${lifecycleSnapshot.stateLabel} (${str(s.businessDate)})`:lifecycleSnapshot.stateLabel}</strong>
+     <span className="muted">{unpaired?' · Pair this browser to unlock shifts & counter sales':lifecycleSnapshot.blindPhase?' · Blind count confidentiality active':lifecycleSnapshot.operationalSurface==='UNLOCKED'?' · Counter unlocked':' · Counter locked'}</span>
     </div>
     <div className="lifecycle-shift-actions">
-     {lifecycleSnapshot.currentState==='CLOSED'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
-     {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
-      <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>
-     )}
-     {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
-      <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>Close Shift…</button>
-     )}
-     {lifecycleSnapshot.currentState==='PAUSED'&&canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
-      <Btn className="primary compact-btn" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>Resume Shift</Btn>
-     )}
-     {closeStep!=='NONE'&&posTab!=='sell'&&posTab!=='shift'&&(
-      <button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Continue Closeout</button>
+     {unpaired?(
+      <a href="#/devices" className="primary-link-btn compact-btn">Pair terminal →</a>
+     ):(
+      <>
+       {lifecycleSnapshot.currentState==='CLOSED'&&posTab!=='sell'&&<button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Open Shift</button>}
+       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'PAUSE_SHIFT')&&(
+        <button type="button" className="secondary compact-btn" disabled={c.busy} onClick={()=>{setPauseReason('Lunch break');setPauseDialogOpen(true);}}>Pause Shift</button>
+       )}
+       {lifecycleSnapshot.currentState==='ACTIVE'&&canPerformAction(lifecycleSnapshot,'INITIATE_CLOSE')&&(
+        <button type="button" className="primary compact-btn" disabled={c.busy} onClick={()=>{setCloseReason('End of shift');setIsEmergencyOutage(false);setInitiateCloseOpen(true);}}>Close Shift…</button>
+       )}
+       {lifecycleSnapshot.currentState==='PAUSED'&&canPerformAction(lifecycleSnapshot,'RESUME_SHIFT')&&(
+        <Btn className="primary compact-btn" disabled={c.busy} onClick={()=>command('resume',()=>({custody:custody()}),{title:'Resume shift'})}>Resume Shift</Btn>
+       )}
+       {closeStep!=='NONE'&&posTab!=='sell'&&posTab!=='shift'&&(
+        <button type="button" className="primary compact-btn" onClick={()=>setPosTab('sell')}>Continue Closeout</button>
+       )}
+      </>
      )}
     </div>
    </div>

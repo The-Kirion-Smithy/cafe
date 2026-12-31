@@ -134,11 +134,11 @@ jobs:
           export CAFE_TEST_OPERATOR_PASSWORD='Synthetic-CI-user-2026!'
           source deploy/start-qualification.sh
           python3 deploy/qualification-http.py --expect-modules --seed-browser | tee evidence-operations/fixture.txt
-          test -f tests/browser/operations.spec.ts
+          test -f tests/browser/pilot-operations.spec.ts
           cd web
-          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
+          PLAYWRIGHT_JSON_OUTPUT_FILE="$PWD/../evidence-operations/browser.json" npm run test:browser -- pilot-operations.spec.ts --reporter=line,json | tee ../evidence-operations/browser.txt
           python3 -c 'import json; s=json.load(open("../evidence-operations/browser.json"))["stats"]; assert s["expected"]>=2 and s["unexpected"]==0 and s["skipped"]==0 and s["flaky"]==0'
-          python3 ../deploy/verify-browser-evidence.py operations ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
+          python3 ../deploy/verify-browser-evidence.py pilot ../evidence-operations/browser.json ../tests/browser/test-results ./test-results
       - name: Capture synthetic browser host logs
         if: always()
         shell: bash
