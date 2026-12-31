@@ -147,7 +147,7 @@ export function Administration({actor,branch,subRoute,refresh,onError}:Props){
   const [busy,setBusy]=useState(false);
   const [epoch,setEpoch]=useState(0);
   const [tab,setTab]=useState(subRoute&&['staff','modules','roles'].includes(subRoute)?subRoute:'staff');
-  useEffect(()=>{if(subRoute&&['staff','modules','roles'].includes(subRoute))setTab(subRoute);},[subRoute]);
+  useEffect(()=>{setTab(subRoute&&['staff','modules','roles'].includes(subRoute)?subRoute:'staff');},[subRoute]);
   const [addUserOpen,setAddUserOpen]=useState(false);
   const [resetTarget,setResetTarget]=useState<{actorId:string;username:string;displayName:string}|null>(null);
   const [resetPasswordVal,setResetPasswordVal]=useState('');

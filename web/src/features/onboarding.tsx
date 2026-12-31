@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useState,type ChangeEvent} from 'react';
 import {businessEnabled as qualification,operational} from '../qualification-mode';
 import {execute,erp,register,uid,id,version,cents,quantity,type Row} from '../qualification-api';
-import {Btn,Freshness,Input,Loading,Panel,Pick,Table,useRead,useErpPages,rowId,str,baseUnit,stockAmount,businessDate,registerName} from '../qualification-shared';
+import {Btn,Freshness,Input,Loading,MoreRecords,Panel,Pick,Table,useRead,useErpPages,rowId,str,baseUnit,stockAmount,businessDate,registerName} from '../qualification-shared';
 import type {Context} from '../qualification-shared';
 import {iam,reason,withSessionLock} from '../iam';
 import {ConfirmDialog} from '../ui/Dialog';
@@ -81,13 +81,13 @@ export function OnboardingWorkspace(c:Context){
   const [previewErr,setPreviewErr]=useState('');
   const [previewBusy,setPreviewBusy]=useState(false);
 
-  // Step 6: Unified 1-step opening stock intake
+  // Step 6: Unified 1-step opening stock intake (routed through c.run for durable recovery & idempotency)
   const [recvLoc,setRecvLoc]=useState('');
   const [recvItem,setRecvItem]=useState('');
   const [recvQty,setRecvQty]=useState('');
   const [recvCost,setRecvCost]=useState('');
   const [recvDay,setRecvDay]=useState(manilaToday);
-  const [recvBusy,setRecvBusy]=useState(false);
+  const [preparedKey,setPreparedKey]=useState<{locId:string;itemId:string;version:number}|null>(null);
   const [recvErr,setRecvErr]=useState('');
   const [recvMsg,setRecvMsg]=useState('');
 
@@ -97,7 +97,7 @@ export function OnboardingWorkspace(c:Context){
   })();
   const [activeStep,setActiveStepState]=useState<number|null>(parsedHashStep);
   useEffect(()=>{
-    if(parsedHashStep!==null)setActiveStepState(parsedHashStep);
+    setActiveStepState(parsedHashStep);
   },[parsedHashStep]);
   function setActiveStep(step:number){
     setActiveStepState(step);
@@ -159,41 +159,58 @@ export function OnboardingWorkspace(c:Context){
 
   const canImport=entityKind==='Parties'?c.grant('erp','party_write'):c.grant('erp','stock_setup');
   const previewRows=Array.isArray(preview?.rows)?preview.rows as Row[]:[];
+  const stockFullyLoaded=stock.current&&!stock.error&&!stock.more;
   const chosenStockBalance=recvLoc&&recvItem?allStocks.find(s=>s.locationId===recvLoc&&s.itemId===recvItem):undefined;
+  const matchingPrepared=preparedKey&&preparedKey.locId===recvLoc&&preparedKey.itemId===recvItem?preparedKey:null;
   const enabledRegisters=(regAdmin.data?.registers??[]).filter(r=>r.enabled===true);
   const canCreateRegister=c.grant('sales','register.manage')&&(operational||!!regAdmin.data?.qualificationTerminalId);
 
   async function receiveOpeningStockUnified(){
-    if(!recvLoc||!recvItem||!recvQty.trim()||!recvCost.trim()||!recvDay||recvBusy)return;
-    setRecvBusy(true);setRecvErr('');setRecvMsg('');
+    if(!recvLoc||!recvItem||!recvQty.trim()||!recvCost.trim()||!recvDay||c.busy||!stockFullyLoaded)return;
+    setRecvErr('');setRecvMsg('');
+    let qtyNum:number,costCent:number,dayVal:string,locId:string,itemId:string;
     try{
-      const qtyNum=quantity(recvQty.trim());
-      const costCent=cents(recvCost.trim());
-      const dayVal=businessDate(recvDay);
-      const locId=id(recvLoc),itemId=id(recvItem);
-      const iName=itemLabel(itemId),lName=locLabel(locId),unitStr=baseUnit(items.data,itemId)??'units';
-      let expectedVer:number;
-      if(chosenStockBalance){
-        expectedVer=version(chosenStockBalance.version);
-      }else{
-        const prep=await execute(c.branch,erp('stock-key',{key:{locationId:locId,itemId}}));
-        expectedVer=typeof prep.result?.version==='number'?prep.result.version:0;
-      }
-      await execute(c.branch,erp('receive',{
+      qtyNum=quantity(recvQty.trim());
+      costCent=cents(recvCost.trim());
+      dayVal=businessDate(recvDay);
+      locId=id(recvLoc);
+      itemId=id(recvItem);
+    }catch(e){
+      setRecvErr(e instanceof Error?e.message:reason(e));
+      return;
+    }
+    const iName=itemLabel(itemId),lName=locLabel(locId),unitStr=baseUnit(items.data,itemId)??'units';
+    let expectedVer:number;
+    if(chosenStockBalance){
+      expectedVer=version(chosenStockBalance.version);
+    }else if(matchingPrepared){
+      expectedVer=matchingPrepared.version;
+    }else{
+      const prep=await c.run(
+        ()=>erp('stock-key',{key:{locationId:locId,itemId}}),
+        {title:`Link ${iName} to ${lName}`}
+      );
+      if(!prep)return;
+      expectedVer=typeof prep.result?.version==='number'?prep.result.version:0;
+      setPreparedKey({locId,itemId,version:expectedVer});
+    }
+    const rec=await c.run(
+      ()=>erp('receive',{
         key:{locationId:locId,itemId},
         quantity:qtyNum,
         costCentavos:costCent,
         expectedVersion:expectedVer,
         businessDate:dayVal,
-      }));
-      setRecvMsg(`Received ${qtyNum} ${unitStr} of ${iName} into ${lName}.`);
-      setRecvQty('');setRecvCost('');
-      c.refresh();
-    }catch(e){
-      setRecvErr(e instanceof Error?e.message:reason(e));
-    }finally{
-      setRecvBusy(false);
-    }
+      }),
+      {
+        title:`Opening stock received — ${iName}`,
+        onSuccess:()=>{
+          setRecvMsg(`Received ${qtyNum} ${unitStr} of ${iName} into ${lName}.`);
+          setRecvQty('');setRecvCost('');setPreparedKey(null);
+        },
+      }
+    );
+    if(!rec)return;
   }
 
   async function toggleModule(feature:string,enabled:boolean){
@@ -645,12 +662,20 @@ export function OnboardingWorkspace(c:Context){
               <button type="button" className="primary compact-btn" onClick={()=>setActiveStep(4)}>Go to Step 4 · Bookkeeping →</button>
             </div>
           )}
+          <Freshness q={stock}/>
+          <MoreRecords label="Stock balances" q={stock} busy={c.busy}/>
           {recvErr&&<div className="notice" role="alert"><strong>Could not receive opening stock</strong><span>{recvErr}</span></div>}
           {recvMsg&&<div className="notice" role="status" style={{background:'var(--ok-bg)',color:'var(--ok-ink)',borderColor:'#93bda6'}}>{recvMsg}</div>}
+          {matchingPrepared&&!chosenStockBalance&&(
+            <div className="notice" role="status">
+              <strong>Storage link ready</strong>
+              <span>{itemLabel(matchingPrepared.itemId)} is linked to {locLabel(matchingPrepared.locId)}. Submit below to finish receiving the starting quantity.</span>
+            </div>
+          )}
           <div className="form-stack">
             <div className="form-stack form-grid-2" style={{marginTop:0}}>
-              <Pick label="Active storage area" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={recvLoc} set={v=>{setRecvLoc(v);setRecvErr('');}}/>
-              <Pick label="Active ingredient / item" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={recvItem} set={v=>{setRecvItem(v);setRecvErr('');}}/>
+              <Pick label="Active storage area" rows={activeLocations} field="locationId" display={r=>str(r.name)} value={recvLoc} set={v=>{setRecvLoc(v);setPreparedKey(null);setRecvErr('');}}/>
+              <Pick label="Active ingredient / item" rows={activeItems} field="itemId" display={r=>`${str(r.name)} (${str(r.baseUnit)})`} value={recvItem} set={v=>{setRecvItem(v);setPreparedKey(null);setRecvErr('');}}/>
             </div>
             {chosenStockBalance&&(
               <p className="muted" style={{margin:0}}>
@@ -665,10 +690,10 @@ export function OnboardingWorkspace(c:Context){
             <div className="action-row">
               <Btn
                 className="primary"
-                disabled={c.busy||recvBusy||!accountingReady||!recvLoc||!recvItem||!recvQty.trim()||!recvCost.trim()||!recvDay||!c.grant('erp','execute')||(!chosenStockBalance&&!c.grant('erp','stock_setup'))}
+                disabled={c.busy||!stockFullyLoaded||!accountingReady||!recvLoc||!recvItem||!recvQty.trim()||!recvCost.trim()||!recvDay||!c.grant('erp','execute')||(!chosenStockBalance&&!matchingPrepared&&!c.grant('erp','stock_setup'))}
                 onClick={()=>void receiveOpeningStockUnified()}
               >
-                {recvBusy?'Receiving stock…':'Receive opening stock'}
+                {c.submitting?'Receiving stock…':'Receive opening stock'}
               </Btn>
             </div>
           </div>

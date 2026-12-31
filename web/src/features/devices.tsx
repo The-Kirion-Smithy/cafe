@@ -16,7 +16,7 @@ export function Devices(c:Context){
   const [regDrawer,setRegDrawer]=useState(false),[editingReg,setEditingReg]=useState<Row|null>(null),[regLabel,setRegLabel]=useState('');
   const initialTab=c.subRoute&&['registers','issue','pair'].includes(c.subRoute)?c.subRoute:(owner?'issue':canRegisters?'registers':'pair');
   const [tab,setTab]=useState(initialTab);
-  useEffect(()=>{if(c.subRoute&&['registers','issue','pair'].includes(c.subRoute))setTab(c.subRoute);},[c.subRoute]);
+  useEffect(()=>{setTab(c.subRoute&&['registers','issue','pair'].includes(c.subRoute)?c.subRoute:(owner?'issue':canRegisters?'registers':'pair'));},[c.subRoute,owner,canRegisters]);
   const lock=useRef(false),live=useRef(true);
   const path='/platform/branches/'+encodeURIComponent(c.branch)+'/devices';
 

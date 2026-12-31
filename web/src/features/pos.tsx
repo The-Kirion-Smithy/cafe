@@ -403,9 +403,7 @@ export function Cashier(c:Context){
  const settledShiftRef=useRef<string|null>(null);
  const settledShift=s===undefined?null:s===null?'none':str(s.state);
  useEffect(()=>{
-  if(c.subRoute&&['sell','handoff','open-orders','history','shift','shift-records','exceptions'].includes(c.subRoute)){
-   setPosTabOverride(c.subRoute);
-  }
+  setPosTabOverride(c.subRoute&&['sell','handoff','open-orders','history','shift','shift-records','exceptions'].includes(c.subRoute)?c.subRoute:null);
  },[c.subRoute]);
  useEffect(()=>{
   if(settledShift===null)return;
@@ -424,9 +422,11 @@ export function Cashier(c:Context){
    if(prev==='none'&&settledShift==='Open'){
     setJustClosedShift(false);
     setPosTabOverride('sell');
+    if(window.location.hash==='#/pos/shift')window.location.replace(window.location.pathname+window.location.search+'#/pos/sell');
    }else if((prev==='Counted'||prev==='ClosingAuthorization')&&settledShift==='none'){
     setJustClosedShift(true);
     setPosTabOverride('sell');
+    if(window.location.hash==='#/pos/shift')window.location.replace(window.location.pathname+window.location.search+'#/pos/sell');
    }
   }
  },[settledShift]);

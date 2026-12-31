@@ -64,8 +64,9 @@ export function SettingsWorkspace(c:Context){
  const [policyEnabled,setPolicyEnabled]=useState(true);
  const [policyReason,setPolicyReason]=useState('Branch operational adjustment');
 
- // Cash & Shift Float Policy editors (canonical Settings home)
+ // Cash & Shift Float Policy editors (canonical Settings home, with snapshotted expectedRevisionId)
  const [floatDrawer,setFloatDrawer]=useState('');
+ const [floatExpectedRev,setFloatExpectedRev]=useState<string|null>(null);
  const [floatMode,setFloatMode]=useState('FixedFloat');
  const [floatAmount,setFloatAmount]=useState('2000.00');
  const [floatExtra,setFloatExtra]=useState(false);
@@ -73,10 +74,18 @@ export function SettingsWorkspace(c:Context){
  const [floatReason,setFloatReason]=useState('Update register opening float policy');
 
  const [closeDrawer,setCloseDrawer]=useState('');
+ const [closeExpectedRev,setCloseExpectedRev]=useState<string|null>(null);
  const [closeMode,setCloseMode]=useState('FullTurnover');
  const [closeRetained,setCloseRetained]=useState('0.00');
  const [closeEnabled,setCloseEnabled]=useState(true);
  const [closeReason,setCloseReason]=useState('Update register closing cash policy');
+
+ const floatReadReady=openingFloatPolicies.current&&!openingFloatPolicies.error&&openingRegisters.current&&!openingRegisters.error;
+ const closeReadReady=closingDispPolicies.current&&!closingDispPolicies.error&&openingRegisters.current&&!openingRegisters.error;
+ const liveFloatRev=floatDrawer?((openingFloatPolicies.data??[]).find(x=>x.drawerId===floatDrawer)?.revisionId as string|undefined)??null:null;
+ const liveCloseRev=closeDrawer?((closingDispPolicies.data??[]).find(x=>x.drawerId===closeDrawer)?.revisionId as string|undefined)??null:null;
+ const floatStale=!!floatDrawer&&floatReadReady&&liveFloatRev!==floatExpectedRev;
+ const closeStale=!!closeDrawer&&closeReadReady&&liveCloseRev!==closeExpectedRev;
 
  useEffect(()=>{
   setFooterDraft(savedFooter);
@@ -535,6 +544,9 @@ export function SettingsWorkspace(c:Context){
 
      {qualification&&c.grant('sales','approve-cash-operation')&&(
       <Panel title="Cash & shift policies" subtitle="Configure each register’s required opening float and closing cash handover rules.">
+       <Freshness q={openingRegisters}/>
+       <Freshness q={openingFloatPolicies}/>
+       <Freshness q={closingDispPolicies}/>
        <div className="operational-grid">
         <div className="form-stack">
          <h3>Opening cash float</h3>
@@ -547,12 +559,14 @@ export function SettingsWorkspace(c:Context){
           set={v=>{
            setFloatDrawer(v);
            const prior=openingFloatPolicies.data?.find(x=>x.drawerId===v);
+           setFloatExpectedRev(typeof prior?.revisionId==='string'?prior.revisionId:null);
            setFloatMode(str(prior?.fundingMode??'FixedFloat'));
            setFloatAmount(typeof prior?.amountCentavos==='number'?(prior.amountCentavos/100).toFixed(2):'2000.00');
            setFloatExtra(prior?.allowAdditionalFunding===true);
            setFloatEnabled(prior?prior.enabled===true:true);
           }}
          />
+         {floatStale&&<div className="notice" role="alert"><strong>Policy changed on server</strong><span>Another manager updated this register’s opening float while you were editing. Re-select the register above to review current values before saving.</span></div>}
          <label>Opening funding mode
           <select value={floatMode} onChange={e=>setFloatMode(e.target.value)}>
            <option value="FixedFloat">Fixed float</option>
@@ -565,19 +579,18 @@ export function SettingsWorkspace(c:Context){
          <label className="check-card compact"><input type="checkbox" checked={floatEnabled} onChange={e=>setFloatEnabled(e.target.checked)}/><span>Policy enabled</span></label>
          <Input label="Opening float note" value={floatReason} set={setFloatReason}/>
          <Btn
-          disabled={c.busy||!floatDrawer||!floatAmount.trim()||!floatReason.trim()}
+          disabled={c.busy||!floatReadReady||floatStale||!floatDrawer||!floatAmount.trim()||!floatReason.trim()}
           onClick={()=>{
-           const prior=openingFloatPolicies.data?.find(x=>x.drawerId===floatDrawer);
            void c.run(()=>erp('opening-float-policy',{
             revisionId:uid(),
             drawerId:id(floatDrawer),
-            expectedRevisionId:prior?id(prior.revisionId):null,
-            amountCentavos:cents(floatAmount),
+            expectedRevisionId:floatExpectedRev,
+            amountCentavos:cents(floatAmount.trim()),
             fundingMode:floatMode,
             allowAdditionalFunding:floatExtra,
             enabled:floatEnabled,
             reason:bounded(floatReason,160),
-           }),{title:'Opening cash float policy saved'});
+           }),{title:'Opening cash float policy saved',onSuccess:()=>{setFloatDrawer('');setFloatExpectedRev(null);}});
           }}
          >
           Save opening float policy
@@ -595,11 +608,13 @@ export function SettingsWorkspace(c:Context){
           set={v=>{
            setCloseDrawer(v);
            const prior=closingDispPolicies.data?.find(x=>x.drawerId===v);
+           setCloseExpectedRev(typeof prior?.revisionId==='string'?prior.revisionId:null);
            setCloseMode(str(prior?.mode??'FullTurnover'));
            setCloseRetained(typeof prior?.retainedFloatCentavos==='number'?(prior.retainedFloatCentavos/100).toFixed(2):'0.00');
            setCloseEnabled(prior?prior.enabled===true:true);
           }}
          />
+         {closeStale&&<div className="notice" role="alert"><strong>Policy changed on server</strong><span>Another manager updated this register’s closing policy while you were editing. Re-select the register above to review current values before saving.</span></div>}
          <label>Closing cash mode
           <select value={closeMode} onChange={e=>setCloseMode(e.target.value)}>
            <option value="FullTurnover">Full turnover (empty drawer)</option>
@@ -612,18 +627,17 @@ export function SettingsWorkspace(c:Context){
          <label className="check-card compact"><input type="checkbox" checked={closeEnabled} onChange={e=>setCloseEnabled(e.target.checked)}/><span>Policy enabled</span></label>
          <Input label="Closing policy note" value={closeReason} set={setCloseReason}/>
          <Btn
-          disabled={c.busy||!closeDrawer||!closeReason.trim()||(closeMode==='RetainedFloat'&&!closeRetained.trim())}
+          disabled={c.busy||!closeReadReady||closeStale||!closeDrawer||!closeReason.trim()||(closeMode==='RetainedFloat'&&!closeRetained.trim())}
           onClick={()=>{
-           const prior=closingDispPolicies.data?.find(x=>x.drawerId===closeDrawer);
            void c.run(()=>erp('closing-disposition-policy',{
             revisionId:uid(),
             drawerId:id(closeDrawer),
-            expectedRevisionId:prior?id(prior.revisionId):null,
+            expectedRevisionId:closeExpectedRev,
             mode:closeMode,
-            retainedFloatCentavos:closeMode==='RetainedFloat'?cents(closeRetained):0,
+            retainedFloatCentavos:closeMode==='RetainedFloat'?cents(closeRetained.trim()):0,
             enabled:closeEnabled,
             reason:bounded(closeReason,160),
-           }),{title:'Closing cash policy saved'});
+           }),{title:'Closing cash policy saved',onSuccess:()=>{setCloseDrawer('');setCloseExpectedRev(null);}});
           }}
          >
           Save closing cash policy

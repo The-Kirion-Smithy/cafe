@@ -370,10 +370,10 @@ export function App(){
         </div>
         <div className="top-status">
           {branch&&branches.length===1&&<span className="branch-chip">{branch.name}</span>}
-          <span className={'pill '+(value[1].state==='ok'?'status-delivered':value[1].state==='checking'?'':'status-pending')} title="Server & database connectivity">
+          <span className={'pill top-health-pill '+(value[1].state==='ok'?'status-delivered':value[1].state==='checking'?'':'status-pending')} title="Server & database connectivity">
             {value[1].state==='ok'?'Online':value[1].state==='checking'?'Checking…':'Degraded'}
           </span>
-          {session&&<button type="button" className="secondary compact-btn" aria-label="Open workspace guide" onClick={()=>setGuideOpen(true)}>? Guide</button>}
+          {session&&<button type="button" className="secondary compact-btn top-guide-btn" aria-label="Open workspace guide" onClick={()=>setGuideOpen(true)}>?<span className="guide-label"> Guide</span></button>}
           {session?<a className="secondary-link-btn" href="#/account/security" aria-label={'Account security for '+session.displayName}>{session.displayName}</a>:<span className="pill actor-pill">Unauthenticated</span>}
           {session&&<button type="button" className="secondary compact-btn" disabled={busy} onClick={()=>void logout()}>Sign out</button>}
         </div>

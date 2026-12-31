@@ -406,9 +406,10 @@ export function Owner(c:Context){
  const defaultDest=report.allowed?'overview':recoveryAccess&&!review.allowed&&!voidCandidates.allowed&&!evidence.allowed&&!drawerReview.allowed?'recovery':hasAnyApproval?'approvals':(qualification&&c.grant('erp','finance_read'))?'settlements':(navCategories[0]?.items[0]?.id??'overview');
  const activeDest=c.subRoute&&validDests.has(c.subRoute)?c.subRoute:defaultDest;
  useEffect(()=>{
-  if(c.subRoute==='registers')window.location.hash='#/devices/registers';
-  else if(c.subRoute==='tables'||c.subRoute==='reservations')window.location.hash='#/fulfillment/floor';
-  else if(c.subRoute==='policies')window.location.hash='#/settings/policies';
+  const base=window.location.pathname+window.location.search;
+  if(c.subRoute==='registers')window.location.replace(base+'#/devices/registers');
+  else if(c.subRoute==='tables'||c.subRoute==='reservations')window.location.replace(base+'#/fulfillment/floor');
+  else if(c.subRoute==='policies')window.location.replace(base+'#/settings/policies');
  },[c.subRoute]);
  const effectiveInboxFilter=approvalLegacyMap[activeDest]??inboxFilter;
  const subnavActiveId=approvalLegacyMap[activeDest]?'approvals':activeDest;
@@ -455,6 +456,7 @@ export function Owner(c:Context){
      {id:'voids',label:'Order cancellations',count:voidCandidates.data?.length??0,hint:'Unpaid customer orders waiting manager void approval'},
      {id:'evidence',label:'Payment evidence',count:evidence.data?.length??0,hint:'Legacy clearing confirmations awaiting verification'},
      {id:'drawer-ops',label:'Drawer movements',count:drawerOpsCount,hint:'Pending cash drops or payouts needing completion'},
+     {id:'expenses',label:'Petty cash expenses',count:pendingExpenses.length,hint:'Cashier petty cash requests awaiting manager approval'},
      {id:'reversals',label:'Mixed reversals',count:financeCandidates.data?.length??0,hint:'Pre-prep full tender reversal approvals'},
     ].filter(x=>x.count>0);
 
@@ -608,9 +610,15 @@ export function Owner(c:Context){
          {drawerOpsCount>0&&<span className="ws-tab-badge">{drawerOpsCount}</span>}
         </button>
        )}
+       {pendingExpensesQ.allowed&&(
+        <button type="button" className={'inbox-filter-btn'+(effectiveInboxFilter==='expenses'?' active':'')} onClick={()=>{setInboxFilter('expenses');if(activeDest!=='approvals')selectDest('approvals');}}>
+         <span>Petty cash</span>
+         {pendingExpenses.length>0&&<span className="ws-tab-badge">{pendingExpenses.length}</span>}
+        </button>
+       )}
        {qualification&&(
         <button type="button" className="inbox-filter-btn" onClick={()=>selectDest('expenses')}>
-         <span>Expenses &amp; float →</span>
+         <span>Expense policies →</span>
         </button>
        )}
        {financeCustody&&(
@@ -697,6 +705,7 @@ export function Owner(c:Context){
        inboxItem?.kind==='shift'?`Review shift variance · ${shortCode(inboxItem.row.shiftId)}`:
        inboxItem?.kind==='void'?`Approve cancellation · ${shortCode(inboxItem.row.saleId)}`:
        inboxItem?.kind==='evidence'?`Verify payment proof · ${str(inboxItem.row.channel)}`:
+       inboxItem?.kind==='expense'?`Review petty cash expense · ${str(inboxItem.row.description)}`:
        inboxItem?.kind==='drawer-cancel'?'Review pending drawer movement':
        `Authorize drawer movement · ${str(inboxItem?.row.cashierName)}`
       }

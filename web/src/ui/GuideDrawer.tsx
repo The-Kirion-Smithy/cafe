@@ -314,14 +314,24 @@ export function GuideDrawer({
       size="lg"
     >
       <div className="form-stack" style={{marginTop:0}}>
-        <div className="pill-tabs" role="tablist" aria-label="Guide sections">
-          <button type="button" role="tab" aria-selected={tab==='screen'} className={tab==='screen'?'active':''} onClick={()=>setTab('screen')}>This screen</button>
-          <button type="button" role="tab" aria-selected={tab==='daily'} className={tab==='daily'?'active':''} onClick={()=>setTab('daily')}>Daily café playbook</button>
-          <button type="button" role="tab" aria-selected={tab==='glossary'} className={tab==='glossary'?'active':''} onClick={()=>setTab('glossary')}>Plain-English glossary</button>
+        <div
+          className="pill-tabs"
+          role="tablist"
+          aria-label="Guide sections"
+          onKeyDown={e=>{
+            const order:('screen'|'daily'|'glossary')[]=['screen','daily','glossary'];
+            const idx=order.indexOf(tab);
+            if(e.key==='ArrowRight'){e.preventDefault();setTab(order[(idx+1)%order.length]);}
+            else if(e.key==='ArrowLeft'){e.preventDefault();setTab(order[(idx+order.length-1)%order.length]);}
+          }}
+        >
+          <button type="button" id="guide-tab-screen" role="tab" aria-selected={tab==='screen'} aria-controls="guide-panel-screen" className={tab==='screen'?'active':''} onClick={()=>setTab('screen')}>This screen</button>
+          <button type="button" id="guide-tab-daily" role="tab" aria-selected={tab==='daily'} aria-controls="guide-panel-daily" className={tab==='daily'?'active':''} onClick={()=>setTab('daily')}>Daily café playbook</button>
+          <button type="button" id="guide-tab-glossary" role="tab" aria-selected={tab==='glossary'} aria-controls="guide-panel-glossary" className={tab==='glossary'?'active':''} onClick={()=>setTab('glossary')}>Plain-English glossary</button>
         </div>
 
         {tab==='screen'&&(
-          <div className="form-stack" style={{marginTop:'4px'}}>
+          <div id="guide-panel-screen" role="tabpanel" aria-labelledby="guide-tab-screen" className="form-stack" style={{marginTop:'4px'}}>
             <div className="review-confirm-box">
               <span className="eyebrow">CURRENT SCREEN</span>
               <h3 style={{margin:'4px 0 6px'}}>{guide.title}</h3>
@@ -360,7 +370,7 @@ export function GuideDrawer({
         )}
 
         {tab==='daily'&&(
-          <div className="form-stack" style={{marginTop:'4px'}}>
+          <div id="guide-panel-daily" role="tabpanel" aria-labelledby="guide-tab-daily" className="form-stack" style={{marginTop:'4px'}}>
             <p className="muted" style={{margin:0}}>How every role works together from opening the café to closing the books:</p>
             <div className="inbox-list">
               {DAILY_PLAYBOOK.map(item=>(
@@ -380,7 +390,7 @@ export function GuideDrawer({
         )}
 
         {tab==='glossary'&&(
-          <div className="form-stack" style={{marginTop:'4px'}}>
+          <div id="guide-panel-glossary" role="tabpanel" aria-labelledby="guide-tab-glossary" className="form-stack" style={{marginTop:'4px'}}>
             <p className="muted" style={{margin:0}}>Simple explanations for common café POS, inventory, and accounting terms:</p>
             <dl className="guide-glossary">
               {GLOSSARY.map(g=>(

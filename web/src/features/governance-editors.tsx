@@ -54,7 +54,12 @@ function PolicyEditor({c,spec}:{c:Context;spec:Spec}){
     :f.type==='percent'&&typeof v==='number'?String(v/100)
     :v==null?'':String(v);
   }
-  if(spec.selector==='company'){const v=JSON.parse(str(current?.defaultValueJson));d.value=typeof v==='boolean'?v:String(v);d.locked=current?.centrallyLocked===true;}
+  if(spec.selector==='company'){
+   let v:unknown=str(current?.defaultValueJson);
+   try{v=JSON.parse(str(current?.defaultValueJson));}catch{}
+   d.value=typeof v==='boolean'?v:String(v??'');
+   d.locked=current?.centrallyLocked===true;
+  }
   setDraft(d);setExpected((spec.selector==='company'?current?.companyRevisionId:current?.revisionId) as string??null);setWhy(`Update ${spec.name.toLowerCase()}`);setOpen(true);
  }
  function command():Row{
