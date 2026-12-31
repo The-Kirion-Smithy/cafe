@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {test,expect,type Browser} from '../../web/node_modules/@playwright/test';
 
 const base=process.env.CAFE_BROWSER_BASE_URL;
@@ -71,18 +72,33 @@ test('actual pilot HTTPS unpaired POS guard, terminal pairing, FORGE shift lifec
 
   const o=owner.page,p=cashier.page,k=kitchen.page,m=manager.page;
 
-  // 1. Unpaired cashier POS shows clean pairing guidance, zero stacked Access denied alerts, no no-op Open Shift button, and zero mobile overflow
-  await p.goto('/#/pos');
-  await expect(p.getByText('Counter pairing required',{exact:true})).toBeVisible();
-  await expect(p.getByText('This browser is not paired to a counter register',{exact:true})).toBeVisible();
-  await expect(p.getByText('Access denied. Permissions may have changed.')).toHaveCount(0);
-  await expect(p.getByRole('button',{name:'Open Shift',exact:true})).toHaveCount(0);
-  await p.setViewportSize({width:390,height:844});
-  expect(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
-  await p.screenshot({path:info.outputPath('pilot-pos-unpaired-390.png'),fullPage:true});
-  await p.setViewportSize({width:1440,height:900});
+  // 1. Owner publishes an enabled ₱100.00 FixedFloat opening-float policy for Front counter and issues a 5-minute pairing code for ci-cashier.
+  // Issuing a device row disables the CAFE_QUALIFICATION_TERMINAL fallback so ci-cashier genuinely exercises the unpaired 403 guard first.
+  const branches=await (await o.request.get('/api/v1/platform/branches')).json();
+  const branchId:string=branches[0].branchId;
+  const openRegs=await (await o.request.get('/api/v1/qualification/branches/'+branchId+'/erp/opening-registers')).json();
+  const frontDrawerId:string=openRegs.find((r:{enabled:boolean})=>r.enabled).drawerId;
+  const csrfToken=(await (await o.request.get('/api/v1/auth/csrf')).json()).token;
+  const policyRevisionId=randomUUID();
+  const policyRes=await o.request.post('/api/v1/qualification/branches/'+branchId+'/erp/opening-float-policy',{
+   headers:{'X-CSRF-TOKEN':csrfToken},
+   data:{
+    key:randomUUID(),
+    command:{
+     sourceId:policyRevisionId,
+     revisionId:policyRevisionId,
+     drawerId:frontDrawerId,
+     expectedRevisionId:null,
+     amountCentavos:10000,
+     enabled:true,
+     reason:'Pilot qualification opening float policy',
+     fundingMode:'FixedFloat',
+     allowAdditionalFunding:false,
+    },
+   },
+  });
+  expect(policyRes.status()).toBe(200);
 
-  // 2. Owner issues a 5-minute pairing code for ci-cashier on Front counter
   await o.goto('/#/devices');
   await expect(o.getByRole('heading',{name:'Issue a 5-minute pairing code (Branch Owner)',exact:true})).toBeVisible();
   await o.getByRole('combobox',{name:'Staff member (cashier)',exact:true}).selectOption({label:'ci-cashier (@ci-cashier)'});
@@ -94,6 +110,17 @@ test('actual pilot HTTPS unpaired POS guard, terminal pairing, FORGE shift lifec
   const pairingCode=await issuedInput.inputValue();
   expect(pairingCode).toMatch(/^[a-f0-9-]{36}\.[a-f0-9]{64}$/i);
 
+  // 2. Unpaired cashier POS shows clean pairing guidance, zero stacked Access denied alerts, no no-op Open Shift button, and zero mobile overflow
+  await p.goto('/#/pos');
+  await expect(p.getByText('Counter pairing required',{exact:true})).toBeVisible({timeout:15000});
+  await expect(p.getByText('This browser is not paired to a counter register',{exact:true})).toBeVisible();
+  await expect(p.getByText('Access denied. Permissions may have changed.')).toHaveCount(0);
+  await expect(p.getByRole('button',{name:'Open Shift',exact:true})).toHaveCount(0);
+  await p.setViewportSize({width:390,height:844});
+  expect(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+  await p.screenshot({path:info.outputPath('pilot-pos-unpaired-390.png'),fullPage:true});
+  await p.setViewportSize({width:1440,height:900});
+
   // 3. Cashier pairs inline right from POS -> locked Register Closed Open Shift wizard appears
   await p.getByLabel('One-time pairing credential').fill(pairingCode);
   await p.getByRole('button',{name:'Pair this browser',exact:true}).click();
@@ -103,6 +130,7 @@ test('actual pilot HTTPS unpaired POS guard, terminal pairing, FORGE shift lifec
   // 4. Cashier completes progressive 3-step Open Shift wizard -> counter unlocks
   await p.getByRole('button',{name:'Next: Count opening float →',exact:true}).click();
   await p.getByLabel('Physical opening cash counted (PHP)',{exact:true}).fill('100.00');
+  await p.getByLabel('Opening count note / reference',{exact:true}).fill('Pilot opening float count');
   await p.getByRole('button',{name:'Next: Review & open →',exact:true}).click();
   await p.getByRole('button',{name:'Open shift',exact:true}).click();
   await expect(p.getByRole('heading',{name:'Menu',exact:true})).toBeVisible({timeout:15000});
@@ -147,21 +175,22 @@ test('actual pilot HTTPS unpaired POS guard, terminal pairing, FORGE shift lifec
   await p.getByRole('button',{name:'Review blind count →',exact:true}).click();
   await p.getByRole('button',{name:'Submit blind count',exact:true}).click();
   await expect(p.getByText('Expected cash',{exact:true})).toBeVisible({timeout:15000});
-  await p.getByLabel(/Variance explanation|Variance note/i).fill('1 PHP coin short during pilot verification');
+  await p.getByLabel('Variance explanation note',{exact:true}).fill('1 PHP coin short during pilot verification');
   await p.getByRole('button',{name:'Request supervisor authorization',exact:true}).click();
-  await expect(p.getByText('Waiting for supervisor authorization')).toBeVisible({timeout:15000});
+  await expect(p.getByText('Awaiting independent supervisor authorization',{exact:true})).toBeVisible({timeout:15000});
 
   // 9. Independent Manager authorizes variance and closes shift atomically
   await m.goto('/#/owner/approvals');
-  await expect(m.getByText('₱199.00')).toBeVisible({timeout:15000});
-  await m.getByRole('button',{name:/Review/i}).first().click();
+  await expect(m.getByText(/Counted ₱199\.00/)).toBeVisible({timeout:15000});
+  await m.getByRole('button',{name:'Review',exact:true}).first().click();
   await m.getByLabel('Approval reason',{exact:true}).fill('Verified 1 PHP coin shortage');
-  await m.getByRole('button',{name:/Authorize & close shift/}).click();
-  await m.getByRole('dialog').getByRole('button',{name:'Authorize & close shift',exact:true}).click();
+  await m.getByRole('button',{name:/^Authorize & close shift \(/}).click();
+  await m.getByRole('button',{name:'Authorize & close shift',exact:true}).click();
+  await expect(m.getByText(/Counted ₱199\.00/)).toHaveCount(0,{timeout:15000});
   await m.screenshot({path:info.outputPath('pilot-manager-close.png'),fullPage:true});
 
   // 10. Cashier counter is immediately re-locked in Register Closed state
-  await p.reload();
+  await p.goto('/#/pos');
   await expect(p.getByText('Register Closed').first()).toBeVisible({timeout:15000});
   await expect(p.getByRole('heading',{name:'Menu',exact:true})).toHaveCount(0);
  }finally{

@@ -182,7 +182,7 @@ jobs:
           dotnet workload install ${{ matrix.workload }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet workload list | Out-File evidence-native/workloads.txt
-          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:TargetFrameworks=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
+          dotnet build clients/Cafe.Native/Cafe.Native.csproj -c Release -f ${{ matrix.tfm }} "-p:CafeNativeTargetFramework=${{ matrix.tfm }}" -p:NuGetAudit=true -p:NuGetAuditMode=all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()

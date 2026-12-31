@@ -26,7 +26,7 @@ test('actual HTTPS IAM: login, create role and user, deny nonowner, logout',asyn
  await page.getByLabel('View platform event log').check();
  await page.getByRole('button',{name:'Create role',exact:true}).click();
  await page.getByRole('dialog').getByRole('button',{name:'Create role',exact:true}).click();
- await expect(page.getByText(name,{exact:true})).toBeVisible();
+ await expect(page.getByRole('tabpanel').getByText(name,{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:/Staff accounts/}).click();
  await page.getByRole('button',{name:'+ Add staff member'}).click();
  const addDialog=page.getByRole('dialog');
