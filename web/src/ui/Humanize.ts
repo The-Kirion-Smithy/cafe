@@ -56,7 +56,7 @@ const STATUS_MAP:Record<string,string>={
   DiscrepancyReview:'Variance review needed',
   PendingApproval:'Awaiting approval',
   ApprovalStale:'Approval expired — re-approve',
-  approval_stale:'Approver signed out — re-approve',
+  approval_stale:'Approver signed out — new request required',
   Approved:'Approved',
   Rejected:'Rejected',
   Recorded:'Recorded',

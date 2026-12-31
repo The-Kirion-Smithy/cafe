@@ -318,7 +318,7 @@ export function Cashier(c:Context){
   setCartError('');
  }
 
- function applySelectedWithModifiers(){
+ function applySelectedWithModifiers():boolean{
   try{
    if(!item)throw Error('Choose a product.');
    const n=quantity(qty);
@@ -339,7 +339,8 @@ export function Cashier(c:Context){
    };
    setCart(x=>prior?x.map(v=>v.variantId===variantId?line:v):[...x,line]);
    setCartError('');
-  }catch(e){setCartError(e instanceof Error?e.message:'Unable to update item');}
+   return true;
+  }catch(e){setCartError(e instanceof Error?e.message:'Unable to update item');return false;}
  }
 
  function stepCartQty(variantId:string,delta:number){
@@ -457,13 +458,16 @@ export function Cashier(c:Context){
  const selectedRate=deliveryRates.data?.find(r=>r.revisionId===deliveryRate&&r.enabled===true);
  const estimate=cart.reduce<number|null>((sum,line)=>{if(sum===null||line.unitCentavos===null)return null;const next=sum+line.unitCentavos*line.quantity;return Number.isSafeInteger(next)?next:null;},0);
  const selectedDiscountRule=selectedDiscount?activeDiscounts.find(d=>str(d.ruleId)===selectedDiscount):undefined;
- const discountPreviewCentavos=estimate!==null&&selectedDiscountRule
+ const rawDiscountPreview=estimate!==null&&selectedDiscountRule
   ?(typeof selectedDiscountRule.percentageBps==='number'&&selectedDiscountRule.percentageBps>0
    ?Math.round(estimate*selectedDiscountRule.percentageBps/10000)
    :typeof selectedDiscountRule.fixedCentavos==='number'&&selectedDiscountRule.fixedCentavos>0
     ?Math.min(estimate,selectedDiscountRule.fixedCentavos)
     :0)
   :0;
+ const discountPreviewCentavos=typeof selectedDiscountRule?.maxDiscountCentavos==='number'&&selectedDiscountRule.maxDiscountCentavos>0
+  ?Math.min(rawDiscountPreview,selectedDiscountRule.maxDiscountCentavos)
+  :rawDiscountPreview;
  const netEstimate=estimate!==null?Math.max(0,estimate-discountPreviewCentavos):null;
  const totalCartQty=cart.reduce((sum,l)=>sum+l.quantity,0);
  const floatCents=tryCents(float),countCents=tryCents(count),receivedCents=tryCents(received),electronicCents=tryCents(tenderAmount);
@@ -1024,9 +1028,10 @@ export function Cashier(c:Context){
     {item&&(
      <div className="form-stack" style={{marginTop:0}}>
       <ModifierFields selection={modifierSelection}/>
-      <Input label="Quantity" type="number" value={qty} set={setQty} inputMode="numeric"/>
+      <label>Quantity<input aria-label="Quantity" type="number" min={1} max={10000} inputMode="numeric" value={qty} onChange={e=>setQty(e.target.value)}/></label>
+      {cartError&&<p role="alert" className="field-error">{cartError}</p>}
       <div className="action-row">
-       <Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={()=>{applySelectedWithModifiers();setModifierDrawerOpen(false);}}>Apply options to cart</Btn>
+       <Btn disabled={c.busy||s?.state!=='Open'||!modifierChoices.current} onClick={()=>{if(applySelectedWithModifiers())setModifierDrawerOpen(false);}}>Apply options to cart</Btn>
        <button type="button" className="secondary" onClick={()=>setModifierDrawerOpen(false)}>Cancel</button>
       </div>
      </div>
@@ -1722,7 +1727,8 @@ export function Cashier(c:Context){
     <div className="thermal-stack">
      <div className="lifecycle-lock-banner closed" role="status">
       <div>
-       <strong>Counter pairing required — This browser is not paired to a counter register</strong>
+       <strong>Counter pairing required</strong>
+       <p style={{margin:'4px 0 0',fontWeight:600}}>This browser is not paired to a counter register</p>
        <p className="muted" style={{margin:'4px 0 0'}}>Paste an owner-issued 5-minute pairing code above or open Terminals &amp; pairing to unlock shift custody and counter sales.</p>
       </div>
       <a href="#/devices" className="secondary-link-btn">Open Terminals &amp; pairing →</a>
@@ -1758,7 +1764,7 @@ export function Cashier(c:Context){
        <div className="pos-mobile-cart-bar" role="region" aria-label="Mobile order summary">
         <div>
          <small>{wizardOrder?'Payment confirmed':order?`Order #${str(order.saleId).slice(0,6).toUpperCase()}`:`${totalCartQty} ${totalCartQty===1?'item':'items'} in cart`}</small>
-         <strong>{wizardOrder?money(wizardOrder.totalCentavos):order?money(remaining??order.totalCentavos):money(estimate)}</strong>
+         <strong>{wizardOrder?money(wizardOrder.totalCentavos):order?money(remaining??order.totalCentavos):money(netEstimate)}</strong>
         </div>
         <button type="button" onClick={()=>setMobileCartOpen(true)}>
          {wizardOrder?'View receipt':order?'Continue payment':'View order & pay'}

@@ -160,7 +160,7 @@ function SupplierDisbursements(c:Context){
 
 
 function InventoryLots(c:Context){
- const [asOf,setAsOf]=useState(()=>new Date().toISOString().slice(0,10)),[horizon,setHorizon]=useState('7'),[includeDepleted,setIncludeDepleted]=useState(false);
+ const [asOf,setAsOf]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[horizon,setHorizon]=useState('7'),[includeDepleted,setIncludeDepleted]=useState(false);
  const [mv,setMv]=useState(''),[code,setCode]=useState(''),[qty,setQty]=useState(''),[mfg,setMfg]=useState(''),[exp,setExp]=useState('');
  const [lotId,setLotId]=useState(''),[outMv,setOutMv]=useState(''),[depKind,setDepKind]=useState('consume'),[depQty,setDepQty]=useState(''),[depReason,setDepReason]=useState('');
  const [lotDrawer,setLotDrawer]=useState<''|'register'|'deplete'>('');
@@ -274,7 +274,7 @@ export function Erp(c:Context){
  const [partyPrior,setPartyPrior]=useState<Row|null>(null);
  const grouped=useErpPages(c,'purchase-batches','procurement_read',rowId('batchId'),true);
  const groupedLine=(v:unknown)=>grouped.data?.some(r=>Array.isArray(r.lineIds)&&r.lineIds.includes(v))??false;
- const stock=useErpPages(c,'stock','stock_read',stockRowId),parties=useErpPages(c,'parties','party_read',rowId('partyId')),prs=useErpPages(c,'purchase-requests','procurement_read',rowId('requestId')),pos=useErpPages(c,'purchase-orders','procurement_read',rowId('orderId')),rrs=useErpPages(c,'receiving-reports','procurement_read',rowId('receiptId')),invoices=useErpPages(c,'supplier-invoices','procurement_read',rowId('invoiceId')),docs=useErpPages(c,'documents','finance_read',rowId('documentId')),moves=useRead<Row[]>(c,'erp','movements','stock_read');
+ const stock=useErpPages(c,'stock','stock_read',stockRowId),parties=useErpPages(c,'parties','party_read',rowId('partyId')),prs=useErpPages(c,'purchase-requests','procurement_read',rowId('requestId')),pos=useErpPages(c,'purchase-orders','procurement_read',rowId('orderId')),rrs=useErpPages(c,'receiving-reports','procurement_read',rowId('receiptId')),invoices=useErpPages(c,'supplier-invoices','finance_read',rowId('invoiceId')),docs=useErpPages(c,'documents','finance_read',rowId('documentId')),moves=useRead<Row[]>(c,'erp','movements','stock_read');
  const [stockId,setStockId]=useState(''),[party,setParty]=useState(''),[name,setName]=useState(''),[supplier,setSupplier]=useState(true),[customer,setCustomer]=useState(false),[active,setActive]=useState(true),[stockQty,setStockQty]=useState(''),[cost,setCost]=useState(''),[day,setDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[vendor,setVendor]=useState(''),[req,setReq]=useState(''),[po,setPo]=useState(''),[rr,setRr]=useState(''),[doc,setDoc]=useState(''),[reference,setReference]=useState('');
  const [requestQty,setRequestQty]=useState(''),[requestBudget,setRequestBudget]=useState(''),[orderTotal,setOrderTotal]=useState(''),[receiveQty,setReceiveQty]=useState(''),[purchaseStockId,setPurchaseStockId]=useState(''),[stockSearch,setStockSearch]=useState(''),[stockLocation,setStockLocation]=useState(''),[stockTypeFilter,setStockTypeFilter]=useState('all'),[showInactive,setShowInactive]=useState(false),[receiveDay,setReceiveDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceDay,setInvoiceDay]=useState(()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila'}).format(new Date())),[invoiceAmount,setInvoiceAmount]=useState('');
  const [settlementAmount,setSettlementAmount]=useState(''),[settlementDay,setSettlementDay]=useState('');
@@ -512,7 +512,7 @@ export function Erp(c:Context){
    {c.grant('erp','ap_invoice')&&c.grant('erp','procurement_read')&&<button type="button" className="secondary" disabled={c.busy} onClick={()=>setMatchOpen(true)}>Match to order &amp; receipt</button>}
   </div>
  }>
-  <Freshness q={prs}/><MoreRecords label="Purchase requests" q={prs} busy={c.busy}/><MoreRecords label="Purchase orders" q={pos} busy={c.busy}/><MoreRecords label="Receiving reports" q={rrs} busy={c.busy}/>
+  <Freshness q={prs}/><MoreRecords label="Purchase requests" q={prs} busy={c.busy}/><MoreRecords label="Purchase orders" q={pos} busy={c.busy}/><MoreRecords label="Receiving reports" q={rrs} busy={c.busy}/><MoreRecords label="Supplier invoices" q={invoices} busy={c.busy}/>
   {pos.data||prs.data?<>
    {openPrs.length>0&&(
     <>
@@ -1008,6 +1008,7 @@ export function Erp(c:Context){
    <InvoiceMatch c={c} open={matchOpen} onClose={()=>setMatchOpen(false)} receipts={unmatchedRrs} orders={pos.data??[]} parties={partyRows} current={rrs.current&&pos.current&&!rrs.error&&!pos.error}/>
    <Dialog open={drawer==='invoice'} onClose={()=>setDrawer('')} title="4. Match supplier invoice" variant="drawer-right">
     <div className="form-stack">
+     {invoices.more&&<p className="muted" role="status">Showing unmatched receipts against the first {invoices.data?.length??0} loaded supplier invoices. Load more supplier invoices on the Orders screen if an older matched receipt still appears.</p>}
      <Pick label="Receiving report" rows={unmatchedRrs} field="receiptId" display={r=>stockAmount(r.quantity,baseUnit(items.data,pos.data?.find(o=>o.orderId===r.orderId)?.itemId))+' · '+money(r.costCentavos)+' · '+receiptIdentity(r)} value={rr} set={v=>{setRr(v);setReference('');setInvoiceAmount('');}}/>
      {receipt&&<p className="muted">Receipt value: {money(receipt.costCentavos)} · received {str(receipt.businessDate)}.</p>}
      <Input label="Supplier invoice reference" value={reference} set={setReference}/>
