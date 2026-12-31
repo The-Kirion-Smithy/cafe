@@ -429,7 +429,7 @@ export function App(){
               {displayActive?.name&&<><span aria-hidden="true">/</span>{showParentTag?<a href={`#/${effectiveRoute}`}>{displayActive.name}</a>:<span className="breadcrumb-current">{displayActive.name}</span>}</>}
               {showParentTag&&<><span aria-hidden="true">/</span><span className="breadcrumb-current">{meta.title}</span></>}
             </nav>
-            {effectiveRoute!=='login'&&(
+            {effectiveRoute!=='login'&&!restricted&&(
               <div className="page-title">
                 <div className="page-title-main">
                   <div className="page-title-row">
