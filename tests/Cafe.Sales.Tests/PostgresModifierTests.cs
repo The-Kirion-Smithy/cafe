@@ -37,5 +37,24 @@ public sealed partial class PostgresSalesTests
         Assert.Equal(0m,await f.Scalar<decimal>("SELECT reserved FROM erp_stock_balance WHERE branch_id=@b"));
         Assert.Equal(300m,await f.Scalar<decimal>("SELECT sum(debit_centavos-credit_centavos) FROM erp_journal_line WHERE branch_id=@b AND account_id=@id",("id",f.Cogs)));
     }
+
+    [Fact]
+    public async Task Optional_modifiers_allow_direct_unmodified_cart_tap_while_rejecting_stale_revision()
+    {
+        await using var f=await Fixture.Create();await f.Open();
+        await f.Sql("""INSERT INTO branch_grants("Id","ActorId","BranchId","Feature","Action") VALUES(@id,@actor,@b,'erp','catalog_write')""",("id",Id()),("actor",f.Manager));
+        await f.Sql("INSERT INTO erp_item(branch_id,item_id,name,base_unit,active,version) VALUES(@b,@i,'Coffee','each',true,0); INSERT INTO erp_location(branch_id,location_id,name,active,version) VALUES(@b,@l,'Bar',true,0)",("i",f.Stock.ItemId),("l",f.Stock.LocationId));
+        var revision=Id();var group=Id();var option=Id();
+        await f.ConfigureModifiers(new PublishModifiers(revision,f.Variant,revision,null,new[]{new ModifierGroup(group,"Add-ons",0,1,new[]{new ModifierOption(option,"Extra Shot",3500,new[]{new ModifierIngredient(f.Stock.LocationId,f.Stock.ItemId,0.5m)})})}));
+
+        // Direct tap with no modifiers and null ModifierRevisionId succeeds when all groups are optional (Minimum == 0)
+        var directLine=new CartLine(f.Variant,f.Revision,1);
+        var sale=Read<SaleView>(await f.Call("confirm-cart",(s,a)=>s.ConfirmCartAsync(a,Request(),new ConfirmCart(f.At(1),Id(),new[]{directLine}))));
+        Assert.Equal(10000,sale.TotalCentavos);
+
+        // Passing an explicit stale non-null ModifierRevisionId still fails closed
+        var staleLine=new CartLine(f.Variant,f.Revision,1){ModifierRevisionId=Id()};
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Call("confirm-cart",(s,a)=>s.ConfirmCartAsync(a,Request(),new ConfirmCart(f.At(1),Id(),new[]{staleLine}))));
+    }
 }
 #endif

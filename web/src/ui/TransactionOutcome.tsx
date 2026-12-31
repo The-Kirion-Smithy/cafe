@@ -313,7 +313,34 @@ export function formatTransactionOutcome(op:Operation,receipt:Receipt,meta?:Tran
   if(pathKey==='approve_void'){
     return {
       title:'Cancellation approved',
-      message:`Manager authorization recorded. Cashier can now complete cancellation in Point of Sale${replayNote}.`,
+      message:`Manager authorization recorded. Keep this manager session signed in on your device while the cashier clicks Confirm cancel unpaid order in Point of Sale${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='approve-mixed-reversal'){
+    return {
+      title:'Full order reversal authorized (Step 1 of 2)',
+      message:`Manager approval recorded. Keep this manager session signed in while the cashier completes the reversal under Point of Sale → More → Expenses & Reversals${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='approve-stock-operation'){
+    return {
+      title:'Stock adjustment approved (Step 1 of 2)',
+      message:`Manager approval recorded. Keep this manager session signed in while the requester clicks Post approved in Inventory → Waste, transfers & returns${replayNote}.`,
+      replayed:receipt.replayed,
+      auditRef,
+    };
+  }
+  if(pathKey==='expense-decision'){
+    const approved=r.state==='Approved';
+    return {
+      title:approved?'Petty cash approved (Step 1 of 2)':'Petty cash decision recorded',
+      message:approved
+        ?`Manager approval recorded. Keep this manager session signed in while the cashier takes cash from drawer under Point of Sale → More → Expenses & Reversals${replayNote}.`
+        :`Petty cash request decision recorded${replayNote}.`,
       replayed:receipt.replayed,
       auditRef,
     };

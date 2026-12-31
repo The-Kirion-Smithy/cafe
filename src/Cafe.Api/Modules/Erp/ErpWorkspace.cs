@@ -467,7 +467,10 @@ public static class ErpWorkspace
         Read<OpenDocumentRow>(e,"documents","finance_read",(s,w,n,o,t)=>s.DocumentsAsync(w,n,o,t));
         Read<AllocationRow>(e,"allocations","finance_read",(s,w,n,o,t)=>s.AllocationsAsync(w,n,o,t));
         Read<JournalRow>(e,"journals","journal_read",(s,w,n,o,t)=>s.JournalsAsync(w,n,o,t));
-        Read<MovementRow>(e,"movements","stock_read",(s,w,n,o,t)=>s.MovementsAsync(w,n,o,t));
+        e.MapGet("/movements",(Guid branchId,int? limit,int? offset,string? direction,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
+            var scope=await Access(http,access,branchId,"stock_read",ct);
+            return scope is null?Results.Forbid():Results.Ok(await tx.ExecuteAsync(scope,(w,t)=>service.MovementsAsync(w,limit??50,offset??0,t,direction),ct));
+        }));
         e.MapGet("/credit-policy",(Guid branchId,HttpContext http,IBranchAccess access,IPlatformTransactions tx,PostgresErpTransactions service,CancellationToken ct)=>Safe(async()=>{
             var scope=await Access(http,access,branchId,"finance_read",ct);
             if(scope is null)return Results.Forbid();

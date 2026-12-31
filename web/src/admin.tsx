@@ -104,7 +104,7 @@ function humanAction(action:string):string{
   return action.replace(/[._-]+/g,' ').replace(/^\w/,ch=>ch.toUpperCase());
 }
 
-export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','void-unpaid','exchange-cancel','drawer-operation-intent','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
+export const CASHIER_SALES_ACTIONS=['shift.read','open','close','count','blind-view','menu.read','orders.read','confirm','confirm-cart','confirm-delivery','delivery-assign','cash-intent','cash-complete','electronic-confirm','evidence-submit','fulfill','void-unpaid','exchange-cancel','mixed-reversal-intent','mixed-reversal-complete','drawer-operation-intent','drawer-operation-complete','delivery-rates.read','delivery.read','booking-resources.read','booking.read'];
 
 const ROLE_PRESETS:Record<'Cashier'|'Kitchen'|'Manager'|'Buyer'|'Driver'|'Accountant',{label:string;desc:string;match:(p:Permission)=>boolean}>={
   Cashier:{

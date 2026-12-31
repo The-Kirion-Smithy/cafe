@@ -107,7 +107,7 @@ public static class CartProjections
    AND NOT EXISTS(SELECT 1 FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Pending')
    AND NOT EXISTS(SELECT 1 FROM sales_exchange e WHERE e.branch_id=o.branch_id AND e.sale_id=o.sale_id AND e.state='Pending')
    AND (SELECT coalesce(sum(t.applied_centavos),0) FROM sales_tender t WHERE t.branch_id=o.branch_id AND t.sale_id=o.sale_id AND t.state='Confirmed')=0
-   AND NOT EXISTS(SELECT 1 FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) WHERE a.branch_id=o.branch_id AND a.sale_id=o.sale_id AND a.action='void' AND a.consumed_at IS NULL AND a.expires_at>now() AND c.shift_version=o.version)
+   AND NOT EXISTS(SELECT 1 FROM sales_approval a JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sessions ses ON ses."Id"=a.approved_session_id WHERE a.branch_id=o.branch_id AND a.sale_id=o.sale_id AND a.action='void' AND a.consumed_at IS NULL AND a.expires_at>now() AND c.shift_version=o.version AND NOT ses."Revoked" AND ses."ExpiresAt">now())
    ORDER BY o.confirmed_at DESC,o.sale_id LIMIT 100) q
    """,t),ct));
 

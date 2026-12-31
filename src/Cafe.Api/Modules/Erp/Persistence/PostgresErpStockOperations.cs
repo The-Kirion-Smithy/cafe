@@ -157,9 +157,12 @@ public sealed partial class PostgresErpTransactions
         return s.Read("""
             SELECT q.requester_id,q.command_json,
                 CASE WHEN x.request_id IS NOT NULL THEN 'posted' WHEN a.approval_id IS NULL THEN 'pending'
-                  WHEN a.consumed_at IS NOT NULL THEN 'consumed' WHEN a.expires_at<=now() THEN 'expired' ELSE 'approved' END,
+                  WHEN a.consumed_at IS NOT NULL THEN 'consumed' WHEN a.expires_at<=now() THEN 'expired'
+                  WHEN ses."Id" IS NULL OR ses."Revoked" OR ses."ExpiresAt"<=now() THEN 'approval_stale'
+                  ELSE 'approved' END,
                 q.created_at,a.expires_at
             FROM erp_stock_command q LEFT JOIN erp_finance_approval a USING(branch_id,approval_id)
+            LEFT JOIN sessions ses ON ses."Id"=a.approved_session_id
             LEFT JOIN erp_stock_command_result x USING(branch_id,request_id)
             WHERE q.branch_id=@branch AND ((@manager AND q.requester_id<>@actor) OR (NOT @manager AND q.requester_id=@actor))
             ORDER BY q.created_at DESC,q.request_id LIMIT @limit OFFSET @offset

@@ -211,7 +211,7 @@ public sealed partial class SalesTransactions
             var request=await ExpenseBy(s,c.RequestId);var sh=await ShiftBy(s,request.Shift);
             Must(request.Requester!=s.Actor&&sh.Cashier==request.Requester&&sh.Epoch==request.Epoch&&sh.Terminal==request.Terminal&&sh.State=="Open"&&sh.Version==c.ShiftVersion,"Independent current custody decision required");
             Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_drawer_operation WHERE branch_id=@b AND operation_id=@id) OR EXISTS(SELECT 1 FROM sales_expense_decision WHERE branch_id=@b AND request_id=@id AND kind IN ('Rejected','Withdrawn'))",x=>x.GetBoolean(0),("id",c.RequestId)),"Expense already terminal or in physical execution");
-            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_decision d JOIN sales_approval a USING(branch_id,approval_id) JOIN sales_approval_context c USING(branch_id,approval_id) WHERE d.branch_id=@b AND d.request_id=@id AND a.expires_at>now() AND a.consumed_at IS NULL AND c.shift_version=@version)",x=>x.GetBoolean(0),("id",c.RequestId),("version",sh.Version)),"Live approval already exists");
+            Must(!await s.One("SELECT EXISTS(SELECT 1 FROM sales_expense_decision d JOIN sales_approval a USING(branch_id,approval_id) JOIN sales_approval_context c USING(branch_id,approval_id) JOIN sessions ses ON ses.\"Id\"=a.approved_session_id WHERE d.branch_id=@b AND d.request_id=@id AND a.expires_at>now() AND a.consumed_at IS NULL AND c.shift_version=@version AND NOT ses.\"Revoked\" AND ses.\"ExpiresAt\">now())",x=>x.GetBoolean(0),("id",c.RequestId),("version",sh.Version)),"Live approval already exists");
             if(c.Approve)
             {
                 await ApproveDrawerOperationCore(s,new(sh.Id,sh.Version,c.RequestId,"Expense",request.Amount,Id(c.ApprovalId??Guid.Empty),request.Reason));
@@ -265,12 +265,13 @@ public sealed partial class SalesTransactions
                 WHEN o.state='Pending' THEN 'PhysicalPending' WHEN o.state='Cancelled' THEN 'Cancelled'
                 WHEN h.request_id IS NOT NULL THEN 'HandedOver'
                 WHEN d.kind IN ('Rejected','Withdrawn') THEN d.kind WHEN d.kind='Approved' THEN
-                    CASE WHEN a.expires_at>now() AND a.consumed_at IS NULL AND ac.shift_version=sh.version AND sh.state='Open' THEN 'Approved' ELSE 'ApprovalStale' END
+                    CASE WHEN a.expires_at>now() AND a.consumed_at IS NULL AND ac.shift_version=sh.version AND sh.state='Open' AND ses."Id" IS NOT NULL AND NOT ses."Revoked" AND ses."ExpiresAt">now() THEN 'Approved' ELSE 'ApprovalStale' END
                 ELSE 'Pending' END,d.approval_id,j.journal_id,r.schedule_revision_id,r.scheduled_business_date,r.carried_from_request_id,h.request_id IS NOT NULL
             FROM sales_expense_request r JOIN sales_expense_category c ON c.branch_id=r.branch_id AND c.category_id=r.category_id
             JOIN sales_shift sh ON sh.branch_id=r.branch_id AND sh.shift_id=r.shift_id
             LEFT JOIN LATERAL (SELECT d.kind,d.approval_id FROM sales_expense_decision d WHERE d.branch_id=r.branch_id AND d.request_id=r.request_id ORDER BY d.created_at DESC,d.source_id DESC LIMIT 1) d ON true
             LEFT JOIN sales_approval a ON a.branch_id=r.branch_id AND a.approval_id=d.approval_id
+            LEFT JOIN sessions ses ON ses."Id"=a.approved_session_id
             LEFT JOIN sales_approval_context ac ON ac.branch_id=a.branch_id AND ac.approval_id=a.approval_id
             LEFT JOIN sales_drawer_operation o ON o.branch_id=r.branch_id AND o.operation_id=r.request_id
             LEFT JOIN erp_journal j ON j.branch_id=r.branch_id AND j.source_event_id=r.request_id AND j.subject_id=r.request_id AND j.posting_type='cash_expense'

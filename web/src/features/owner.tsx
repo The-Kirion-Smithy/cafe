@@ -363,7 +363,8 @@ export function Owner(c:Context){
  const [inboxFilter,setInboxFilter]=useState<'all'|'shifts'|'voids'|'evidence'|'drawer-ops'|'expenses'|'reversals'>('all');
  const [inboxItem,setInboxItem]=useState<{kind:'shift'|'void'|'evidence'|'drawer-cancel'|'drawer-new'|'expense';row:Row}|null>(null);
  const financeCandidates=useRead<Row[]>(c,'erp','mixed-reversal-candidates','approve_finance',true);
- const financeCustody=financeCandidates.data!==undefined;
+ const canApproveFinance=c.grant('erp','approve_finance');
+ const financeCustody=canApproveFinance||financeCandidates.data!==undefined;
  const evidence=useRead<Row[]>(c,'sales','evidence-queue','evidence-resolve',true),voidCandidates=useRead<Row[]>(c,'sales','void-candidates','approve_void',true),drawerReview=useRead<Row[]>(c,'sales','drawer-review','approve-cash-operation',true),journalDetail=useRead<{header:Row;lines:Row[]}>(c,'erp',journal?'journals/'+journal:'','journal_read');
  const pendingExpensesQ=useRead<Row[]>(c,'erp',qualification?'expense-requests?limit=50&offset=0':'','approve-cash-operation',true,'sales');
  const pendingExpenses=(pendingExpensesQ.data??[]).filter(r=>['Pending','ApprovalStale'].includes(str(r.state)));
@@ -545,7 +546,7 @@ export function Owner(c:Context){
            {label:'Opening float',value:totalFloat,tone:'neutral'},
            {label:'Expected cash',value:totalExpected,tone:'primary'},
            {label:'Counted cash',value:totalActual,tone:'accent'},
-           {label:'Net variance',value:Math.abs(totalVariance),tone:totalVariance===0?'accent':totalVariance<0?'danger':'warn'},
+           {label:totalVariance<0?'Net shortage':totalVariance>0?'Net overage':'Net variance',value:Math.abs(totalVariance),tone:totalVariance===0?'accent':totalVariance<0?'danger':'warn'},
           ]}
           reconciliationNote={`Counted ${money(totalActual)} − Expected ${money(totalExpected)} = ${money(totalVariance)} net variance.`}
           emptyMessage="No closed shifts found inside the selected timeframe."
